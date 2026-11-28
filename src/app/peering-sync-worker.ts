@@ -59,6 +59,16 @@ export const PEERING_INVOICE_MAX_PENDING_EVENTS = 100
 export const PEERING_INVOICE_MAX_PENDING_EVENT_BYTES = 2 * 1024 * 1024
 export const PEERING_SYNC_MAX_SCOPE_SPLIT_DEPTH = 20
 
+interface QueuedInvoiceEvent {
+  event: Event
+  size: number
+}
+
+interface InvoiceEventQueue {
+  events: QueuedInvoiceEvent[]
+  bytes: number
+}
+
 const eventShapeSchema = z
   .object({
     id: idSchema,
@@ -132,13 +142,13 @@ class PeeringPeerSession {
   private stateDirty = false
   private readonly pendingEvents: Event[] = []
   private pendingEventBytes = 0
-  private invoiceQueueSize = 0
-  private invoiceQueueBytes = 0
+  private invoiceQueue: InvoiceEventQueue = { events: [], bytes: 0 }
+  private invoiceDraining = false
+  private invoiceIdleResolvers: Array<() => void> = []
   private drainingEvents = false
   private readonly persistEvents: (events: Event[]) => Promise<number>
   private stateHeartbeatTimer: NodeJS.Timeout | undefined
   private advertisement: PeeringAdvertisement | undefined
-  private invoiceHandling: Promise<void> = Promise.resolve()
 
   public constructor(
     private readonly peer: PeeringPeer,
@@ -319,11 +329,66 @@ class PeeringPeerSession {
     }
   }
 
-  /** Reconnect recovery starts a fresh chain instead of inheriting old backlog. */
+  /**
+   * Drop every waiting event and switch to a fresh queue. A wallet call that is
+   * already running is left alone; the single dispatcher will pick up the new
+   * queue when it returns.
+   */
   private resetInvoiceQueue(): void {
-    this.invoiceQueueSize = 0
-    this.invoiceQueueBytes = 0
-    this.invoiceHandling = Promise.resolve()
+    this.invoiceQueue = { events: [], bytes: 0 }
+    this.notifyInvoiceIdle()
+  }
+
+  private waitForInvoiceQueueIdle(): Promise<void> {
+    if (!this.invoiceDraining && this.invoiceQueue.events.length === 0) {
+      return Promise.resolve()
+    }
+
+    return new Promise((resolve) => this.invoiceIdleResolvers.push(resolve))
+  }
+
+  private notifyInvoiceIdle(): void {
+    if (this.invoiceDraining || this.invoiceQueue.events.length > 0) {
+      return
+    }
+
+    const waiters = this.invoiceIdleResolvers
+    this.invoiceIdleResolvers = []
+    for (const resolve of waiters) {
+      resolve()
+    }
+  }
+
+  private async drainInvoiceQueue(): Promise<void> {
+    if (this.invoiceDraining) {
+      return
+    }
+
+    this.invoiceDraining = true
+    try {
+      while (!this.stopped) {
+        const queue = this.invoiceQueue
+        const item = queue.events.shift()
+        if (!item) {
+          if (queue !== this.invoiceQueue) {
+            continue
+          }
+          this.notifyInvoiceIdle()
+          return
+        }
+
+        // Count only waiting work, not the single uncancellable wallet call.
+        queue.bytes = Math.max(0, queue.bytes - item.size)
+        try {
+          await this.handleInvoiceEvent(item.event)
+        } catch (error) {
+          logger.error('unable to handle a queued peering invoice from %s: %o', this.peer.relayUrl, error)
+        }
+      }
+    } finally {
+      this.invoiceDraining = false
+      this.notifyInvoiceIdle()
+    }
   }
 
   /**
@@ -351,9 +416,10 @@ class PeeringPeerSession {
 
     await connection.subscribe([filter], (event) => {
       const size = Buffer.byteLength(JSON.stringify(event))
+      const queue = this.invoiceQueue
       if (
-        this.invoiceQueueSize >= PEERING_INVOICE_MAX_PENDING_EVENTS ||
-        this.invoiceQueueBytes + size > PEERING_INVOICE_MAX_PENDING_EVENT_BYTES
+        queue.events.length >= PEERING_INVOICE_MAX_PENDING_EVENTS ||
+        queue.bytes + size > PEERING_INVOICE_MAX_PENDING_EVENT_BYTES
       ) {
         logger.warn('peer %s invoice backlog exceeded; reconnecting', this.peer.relayUrl)
         this.connection?.close()
@@ -361,23 +427,14 @@ class PeeringPeerSession {
         return
       }
 
-      this.invoiceQueueSize += 1
-      this.invoiceQueueBytes += size
-      // Keep the queue alive after a malformed event or a rejected handler.
-      this.invoiceHandling = this.invoiceHandling
-        .then(() => this.handleInvoiceEvent(event))
-        .catch((error) => {
-          logger.error('unable to queue a peering invoice from %s: %o', this.peer.relayUrl, error)
-        })
-        .finally(() => {
-          this.invoiceQueueSize = Math.max(0, this.invoiceQueueSize - 1)
-          this.invoiceQueueBytes = Math.max(0, this.invoiceQueueBytes - size)
-        })
+      queue.events.push({ event, size })
+      queue.bytes += size
+      void this.drainInvoiceQueue()
     })
 
     // Let the invoice reach the buyer service before opening a paid feed, but
     // do not wait forever if the invoice queue overflow closed the connection.
-    await Promise.race([this.invoiceHandling, connection.waitForClose()])
+    await Promise.race([this.waitForInvoiceQueueIdle(), connection.waitForClose()])
   }
 
   private async handleInvoiceEvent(event: Event): Promise<void> {

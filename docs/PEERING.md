@@ -304,9 +304,11 @@ payment hash, so a redelivered event or a reconnect never pays twice.
 
 Invoice events queue behind the wallet call. The buyer bounds that queue at
 100 events or 2 MiB; exceeding either closes the peering connection so the
-worker reconnects instead of growing memory without limit. The seller exposes
-its current open invoice again on reconnect, and payment-hash dedupe prevents
-a second payment.
+worker reconnects instead of growing memory without limit. Pending events are
+discarded on reconnect and the new queue starts fresh; at most one
+uncancellable wallet call remains in flight. The seller exposes its current
+open invoice again on reconnect, and payment-hash dedupe prevents a second
+payment.
 
 Auto-pay is opt-in and requires a per-peer budget:
 

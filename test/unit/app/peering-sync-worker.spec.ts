@@ -570,20 +570,28 @@ describe('PeeringSyncWorker', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
+    const calls: any[][] = []
     const buyerService = {
-      handleInvoice: async () => gate,
+      handleInvoice: async (...args: any[]) => {
+        calls.push(args)
+        return gate
+      },
     }
     const invoiceEvent = await makePaidInvoiceEvent()
 
     startWorker([], { terms, buyerService })
     await waitFor(() => typeof connection.invoiceOnEvent === 'function')
 
-    for (let index = 0; index <= PEERING_INVOICE_MAX_PENDING_EVENTS; index += 1) {
+    for (let index = 0; index <= PEERING_INVOICE_MAX_PENDING_EVENTS + 1; index += 1) {
       connection.invoiceOnEvent?.(invoiceEvent)
     }
 
     await waitFor(() => connection.closeCalls > 0)
     release?.()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    // The in-flight call finishes, but the 99 queued events were discarded.
+    expect(calls).to.have.length(1)
   })
 
   it('closes the connection when the invoice backlog bytes are exceeded', async () => {
