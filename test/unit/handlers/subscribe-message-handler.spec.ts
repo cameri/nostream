@@ -1005,50 +1005,69 @@ describe('SubscribeMessageHandler', () => {
       expect(webSocketOnMessageStub).to.have.been.calledWithExactly(['EOSE', subscriptionId])
     })
 
-    it('ends event stream if error occurs', async () => {
+    it('rejects if the event stream errors', async () => {
       const error = new Error('mistakes were made')
       isClientSubscribedToEventStub.returns(always(true))
 
-      const fetch = () => (handler as any).fetchAndSend(subscriptionId, filters)
-
-      const promise = fetch()
+      const promise = (handler as any).fetchAndSend(subscriptionId, filters)
 
       stream.emit('error', error)
 
-      const closeSpy = sandbox.spy()
-      stream.once('close', closeSpy)
-
       await expect(promise).to.eventually.be.rejectedWith(error)
-      expect(closeSpy).to.have.been.called
     })
 
-    it('destroys event stream if aborted', async () => {
+    it('rejects with the abort error the event stream raises', async () => {
       const error = new Error('aborted')
       error.name = 'AbortError'
       isClientSubscribedToEventStub.returns(always(true))
 
-      const fetch = () => (handler as any).fetchAndSend(subscriptionId, filters)
-      const destroySpy = sandbox.spy(stream, 'destroy')
-
-      const promise = fetch()
+      const promise = (handler as any).fetchAndSend(subscriptionId, filters)
 
       stream.emit('error', error)
 
       await expect(promise).to.eventually.be.rejectedWith(error)
-      expect(destroySpy).to.have.been.called
     })
 
-    it('aborts and destroys the event stream when abort() is called', async () => {
+    it('destroys the event stream at once when abort() is called mid-stream', async () => {
       isClientSubscribedToEventStub.returns(always(true))
-
-      const destroySpy = sandbox.spy(stream, 'destroy')
+      const source = new PassThrough({ objectMode: true })
 
       const promise = (handler as any).fetchAndSend(subscriptionId, filters)
+      source.pipe(stream)
+      source.write(toDbEvent(event))
 
       handler.abort()
 
-      await expect(promise).to.eventually.be.rejected
-      expect(destroySpy).to.have.been.called
+      await expect(promise).to.eventually.be.rejected.and.have.property('name', 'AbortError')
+      expect(stream.destroyed).to.equal(true)
+    })
+
+    // #1243: knex hands out its stream before it holds a connection. Destroying the stream in
+    // that window strands the connection it is handed later, so the destroy waits for knex to
+    // pipe its query in.
+    it('waits for the query to be piped in before destroying an event stream aborted early', async () => {
+      isClientSubscribedToEventStub.returns(always(true))
+
+      const promise = (handler as any).fetchAndSend(subscriptionId, filters)
+      handler.abort()
+
+      await expect(promise).to.eventually.be.rejected.and.have.property('name', 'AbortError')
+      expect(stream.destroyed).to.equal(false)
+
+      new PassThrough({ objectMode: true }).pipe(stream)
+      await new Promise((resolve) => process.nextTick(resolve))
+
+      expect(stream.destroyed).to.equal(true)
+    })
+
+    it('does not start a query when the handler was aborted before it got there', async () => {
+      handler.abort()
+
+      await expect((handler as any).fetchAndSend(subscriptionId, filters)).to.eventually.be.rejected.and.have.property(
+        'name',
+        'AbortError',
+      )
+      expect(eventRepositoryFindByFiltersStub).not.to.have.been.called
     })
   })
 
