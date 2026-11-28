@@ -55,14 +55,33 @@ const whenCursorCanClose = (source: QuerySource | undefined, fn: () => void): vo
 export const abortableQueryStream = (query: Readable, signal: AbortSignal): Readable => {
   let attached = false
   let source: QuerySource | undefined
+  let sourceEnded = false
   query.once('pipe', (piped: QuerySource) => {
     attached = true
     source = piped
+    piped.once('end', () => {
+      sourceEnded = true
+    })
+    piped.once('close', () => {
+      sourceEnded = true
+    })
   })
 
   const output = new PassThrough({ objectMode: true })
 
-  const destroyQuery = () => whenCursorCanClose(source, () => query.destroy())
+  const destroyQuery = () =>
+    whenCursorCanClose(source, () => {
+      // knex releases the connection twice over a query's life: from `ensureConnection`'s finally
+      // when the query stream ends, and from its own stream's 'close'. Destroying a stream whose
+      // query already ended fires that 'close' a second time, and tarn matches a release by
+      // resource identity, so the connection can be freed again after the pool has handed it to
+      // another request — two requests then share one client. Only destroy a query that is still
+      // running, so the connection is released by the path that owns it.
+      if (query.destroyed || query.readableEnded || sourceEnded) {
+        return
+      }
+      query.destroy()
+    })
 
   const release = () => {
     if (query.destroyed || query.readableEnded) {

@@ -161,6 +161,34 @@ describe('abortableQueryStream', () => {
     expect(state.sourceDestroyed).to.equal(true)
   })
 
+  it('does not release the connection again when the query ends while the abort waits for its cursor', async () => {
+    const { stream, attach, state } = fakeKnexStream()
+    const controller = new AbortController()
+
+    const done = pipeline(abortableQueryStream(stream, controller.signal), drain())
+    const source = attach('busy')
+    // knex releases from `ensureConnection`'s finally too, when the query stream ends.
+    const releaseFromFinally = () => {
+      state.released += 1
+    }
+    source.once('end', releaseFromFinally)
+
+    controller.abort()
+    await expect(done).to.eventually.be.rejected.and.have.property('name', 'AbortError')
+    await tick()
+
+    // The query ends by itself before the poll that waits for the cursor fires: the connection is
+    // already back in the pool, so a destroy now would release it a second time, and tarn matches
+    // a release by identity — a connection it has since handed to another request would be freed
+    // under that request.
+    source.cursor = { state: 'done' }
+    source.emit('end')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    expect(state.released).to.equal(1)
+    expect(stream.destroyed).to.equal(false)
+  })
+
   it('is already aborted when handed an aborted signal, without touching an unattached query', async () => {
     const { stream, attach, state } = fakeKnexStream()
     const controller = new AbortController()
