@@ -9,6 +9,35 @@ import {
 
 const REQUEST_TIMEOUT_MS = 15_000
 
+// A delivery is a POST whose only interesting part is the status code: nothing
+// reads the response body. Axios would otherwise advertise every encoding it can
+// decode, gunzip whatever a receiver sends back, and buffer the result, so a small
+// compressed body that decodes to hundreds of megabytes would be charged to this
+// worker's heap for a value nobody consumes. Three settings close that: the adapter
+// aborts once the bytes received reach `maxContentLength`, `decompress: false`
+// stops a receiver's `content-encoding` from being acted on, and an explicit
+// `accept-encoding: identity` stops axios from inviting one in the first place.
+export const MAX_RESPONSE_BYTES = 64 * 1024
+
+// Request bodies are built here and bounded at a few kilobytes; this is a guard
+// against a future caller passing something larger, not a limit today's payloads
+// approach.
+export const MAX_REQUEST_BYTES = 64 * 1024
+
+const deliveryRequestOptions = (headers: Record<string, string> = {}) => ({
+  timeout: REQUEST_TIMEOUT_MS,
+  headers: { ...headers, 'accept-encoding': 'identity' },
+  maxContentLength: MAX_RESPONSE_BYTES,
+  maxBodyLength: MAX_REQUEST_BYTES,
+  decompress: false,
+  // `responseType` defaults to json, and axios would parse the body before
+  // returning. An explicit empty transform list keeps the bytes raw, so a
+  // receiver that answers with HTML or gzip cannot fail a delivery that already
+  // succeeded by status.
+  transformResponse: [],
+  validateStatus: (status: number) => status >= 200 && status < 300,
+})
+
 export const deliverToTarget = async (
   target: OperatorNotificationTarget,
   envelope: OperatorNotificationEnvelope,
@@ -39,11 +68,7 @@ const deliverHttp = async (target: OperatorNotificationTarget, envelope: Operato
     headers['x-nostream-signature'] = `sha256=${digest}`
   }
 
-  await axios.post(target.url, body, {
-    timeout: REQUEST_TIMEOUT_MS,
-    headers,
-    validateStatus: (status) => status >= 200 && status < 300,
-  })
+  await axios.post(target.url, body, deliveryRequestOptions(headers))
 }
 
 const deliverDiscord = async (
@@ -59,10 +84,7 @@ const deliverDiscord = async (
   await axios.post(
     target.url,
     { content },
-    {
-      timeout: REQUEST_TIMEOUT_MS,
-      validateStatus: (status) => status >= 200 && status < 300,
-    },
+    deliveryRequestOptions(),
   )
 }
 
@@ -85,10 +107,7 @@ const deliverSlack = async (target: OperatorNotificationTarget, envelope: Operat
         },
       ],
     },
-    {
-      timeout: REQUEST_TIMEOUT_MS,
-      validateStatus: (status) => status >= 200 && status < 300,
-    },
+    deliveryRequestOptions(),
   )
 }
 
@@ -110,10 +129,7 @@ const deliverTelegram = async (
       text,
       disable_web_page_preview: true,
     },
-    {
-      timeout: REQUEST_TIMEOUT_MS,
-      validateStatus: (status) => status >= 200 && status < 300,
-    },
+    deliveryRequestOptions(),
   )
 }
 
