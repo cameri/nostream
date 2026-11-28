@@ -39,7 +39,10 @@ const deliveryRequestOptions = (headers: Record<string, string> = {}) => ({
 
 const discardResponseBody = async (data: unknown): Promise<void> => {
   const body = data as
-    | (NodeJS.ReadableStream & { destroy?: () => void; removeAllListeners?: () => void })
+    | (NodeJS.ReadableStream & {
+        destroy?: () => void
+        off?: (event: string, listener: (...args: never[]) => void) => void
+      })
     | undefined
 
   if (!body || typeof body.on !== 'function') {
@@ -48,8 +51,25 @@ const discardResponseBody = async (data: unknown): Promise<void> => {
 
   await new Promise<void>((resolve) => {
     let drained = 0
+    let finished = false
+
+    const onData = (chunk: { length: number }) => {
+      drained += chunk.length
+      if (drained >= RESPONSE_DRAIN_LIMIT_BYTES) {
+        finish()
+      }
+    }
+
+    // Only this function's listeners are removed: the rest of the stream's
+    // bookkeeping belongs to Node and axios.
     const finish = () => {
-      body.removeAllListeners?.()
+      if (finished) {
+        return
+      }
+      finished = true
+      body.off?.('data', onData as (...args: never[]) => void)
+      body.off?.('end', finish)
+      body.off?.('error', finish)
       body.on?.('error', () => {
         // the socket is being dropped on purpose
       })
@@ -57,12 +77,7 @@ const discardResponseBody = async (data: unknown): Promise<void> => {
       resolve()
     }
 
-    body.on('data', (chunk: { length: number }) => {
-      drained += chunk.length
-      if (drained >= RESPONSE_DRAIN_LIMIT_BYTES) {
-        finish()
-      }
-    })
+    body.on('data', onData)
     body.on('end', finish)
     body.on('error', finish)
   })
