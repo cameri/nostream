@@ -4,7 +4,11 @@ import { Event } from '../../../src/@types/event'
 import { PeeringPeerSyncState } from '../../../src/@types/peering'
 import { IEventRepository, ReconciliationItem } from '../../../src/@types/repositories'
 import { Settings } from '../../../src/@types/settings'
-import { PeeringSyncWorker } from '../../../src/app/peering-sync-worker'
+import {
+  PEERING_INVOICE_MAX_PENDING_EVENT_BYTES,
+  PEERING_INVOICE_MAX_PENDING_EVENTS,
+  PeeringSyncWorker,
+} from '../../../src/app/peering-sync-worker'
 import { getPublicKey, identifyEvent, isEventMatchingFilter, signEvent } from '../../../src/utils/event'
 import { PeeringFetchOverflowError } from '../../../src/utils/peering-connection'
 import { PeeringSyncStateStore } from '../../../src/utils/peering-sync-state'
@@ -558,6 +562,48 @@ describe('PeeringSyncWorker', () => {
     expect(calls[0][0].pubkey).to.equal(peerPubkey)
     expect(calls[0][1].terms).to.deep.equal(terms)
     expect(calls[0][2].id).to.equal(invoiceEvent.id)
+  })
+
+  it('closes the connection when the invoice backlog count is exceeded', async () => {
+    const terms = [{ amount: 250_000_000, unit: 'msats', period: 2592000 }]
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const buyerService = {
+      handleInvoice: async () => gate,
+    }
+    const invoiceEvent = await makePaidInvoiceEvent()
+
+    startWorker([], { terms, buyerService })
+    await waitFor(() => typeof connection.invoiceOnEvent === 'function')
+
+    for (let index = 0; index <= PEERING_INVOICE_MAX_PENDING_EVENTS; index += 1) {
+      connection.invoiceOnEvent?.(invoiceEvent)
+    }
+
+    await waitFor(() => connection.closeCalls > 0)
+    release?.()
+  })
+
+  it('closes the connection when the invoice backlog bytes are exceeded', async () => {
+    const terms = [{ amount: 250_000_000, unit: 'msats', period: 2592000 }]
+    const buyerService = {
+      handleInvoice: async () => new Promise<void>(() => undefined),
+    }
+    const invoiceEvent = await makePaidInvoiceEvent()
+    const hugeEvent = {
+      ...invoiceEvent,
+      content: 'x'.repeat(PEERING_INVOICE_MAX_PENDING_EVENT_BYTES),
+    }
+
+    startWorker([], { terms, buyerService })
+    await waitFor(() => typeof connection.invoiceOnEvent === 'function')
+
+    connection.invoiceOnEvent?.(invoiceEvent)
+    connection.invoiceOnEvent?.(hugeEvent)
+
+    await waitFor(() => connection.closeCalls > 0)
   })
 
   it('keeps processing invoices after a malformed event', async () => {
