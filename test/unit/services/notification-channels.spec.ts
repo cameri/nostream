@@ -215,6 +215,39 @@ describe('notification-channels response handling', () => {
     expect(serverFinished).to.equal(false)
   })
 
+  it('closes the response stream of a failed delivery instead of leaving its socket open', async () => {
+    let bodyFinished = false
+    let closedBeforeTheBodyEnded = false
+    respond = (_request, response) => {
+      response.writeHead(500, { 'content-type': 'text/plain' })
+      response.on('close', () => {
+        if (!bodyFinished) {
+          closedBeforeTheBodyEnded = true
+        }
+      })
+      response.write(Buffer.alloc(8 * 1024, 0x61))
+      setTimeout(() => {
+        bodyFinished = true
+        try {
+          response.end('tail')
+        } catch {
+          // the client has already dropped this socket
+        }
+      }, 400)
+    }
+
+    let error: Error | undefined
+    try {
+      await deliverToTarget(target() as any, envelope)
+    } catch (caught) {
+      error = caught as Error
+    }
+
+    expect(error).to.be.instanceOf(Error)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(closedBeforeTheBodyEnded).to.equal(true)
+  })
+
   it('does not decompress a compressed response', async () => {
     const decoded = Buffer.alloc(4 * 64 * 1024, 0x62)
     const encoded = zlib.gzipSync(decoded)

@@ -69,8 +69,16 @@ const discardResponseBody = async (data: unknown): Promise<void> => {
 }
 
 const postDelivery = async (url: string, body: unknown, headers?: Record<string, string>): Promise<void> => {
-  const response = await axios.post(url, body, deliveryRequestOptions(headers))
-  await discardResponseBody(response?.data)
+  try {
+    const response = await axios.post(url, body, deliveryRequestOptions(headers))
+    await discardResponseBody(response?.data)
+  } catch (error) {
+    // A rejected status settles with its body still attached and unread, so without
+    // this the socket stays open for every failed attempt — and every retry of it.
+    const rejected = (error as { response?: { data?: unknown } } | undefined)?.response
+    await discardResponseBody(rejected?.data)
+    throw error
+  }
 }
 
 export const deliverToTarget = async (
