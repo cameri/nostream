@@ -215,7 +215,10 @@ describe('notification-channels response handling', () => {
     expect(serverFinished).to.equal(false)
   })
 
-  it('does not wait forever on a receiver that answers and then stalls', async () => {
+  // The drain deadline is two seconds, so this test is slower than mocha's default.
+  it('does not wait forever on a receiver that answers and then stalls', async function () {
+    this.timeout(6_000)
+
     // A streamed response settles at its headers, so the request timeout is already
     // spent when the drain starts: the drain carries its own deadline.
     respond = (_request, response) => {
@@ -227,7 +230,7 @@ describe('notification-channels response handling', () => {
     await deliverToTarget(target() as any, envelope)
     const elapsed = Date.now() - startedAt
 
-    expect(elapsed).to.be.below(5_000)
+    expect(elapsed).to.be.below(4_000)
     expect(requests).to.have.lengthOf(1)
   })
 
