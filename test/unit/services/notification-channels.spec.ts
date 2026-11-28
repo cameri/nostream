@@ -10,7 +10,7 @@ const axios = require('axios')
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { OperatorNotificationEventType } = require('../../../src/@types/operator-notifications')
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { MAX_RESPONSE_BYTES, deliverToTarget, validateTargetConfig } = require('../../../src/services/notification-channels')
+const { deliverToTarget, validateTargetConfig } = require('../../../src/services/notification-channels')
 
 chai.use(sinonChai)
 
@@ -104,6 +104,11 @@ describe('notification-channels', () => {
 })
 
 describe('notification-channels response handling', () => {
+  // What a receiver answers is kept well away from what a delivery means: the body
+  // is never buffered, so these bodies are sized against what an early copy of this
+  // change would have capped rather than against anything the code now reads.
+  const LARGE_BODY_BYTES = 256 * 1024
+
   let server: http.Server
   let url: string
   let requests: http.IncomingMessage[]
@@ -121,12 +126,12 @@ describe('notification-channels response handling', () => {
     server = http.createServer((request, response) => {
       requests.push(request)
       response.on('error', () => {
-        // the delivery aborts the request when a body runs past the cap
+        // an oversized response is dropped from this side once it has been drained
       })
       respond(request, response)
     })
     server.on('clientError', () => {
-      // a destroyed socket is the expected ending for the oversized cases
+      // dropping the socket is how a drained response ends
     })
 
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -145,10 +150,10 @@ describe('notification-channels response handling', () => {
     expect(requests[0].headers['accept-encoding']).to.equal('identity')
   })
 
-  it('sends a request body larger than the response cap in full', async () => {
+  it('sends a request body larger than any response it would read in full', async () => {
     // A settings change carries the changed values, so a blacklist edit alone can
-    // produce a body well past 64 KiB. Capping the request would drop those
-    // deliveries silently, which is why only the response side is bounded.
+    // produce a body well past this size. Capping the request would drop those
+    // deliveries, which is why the request side stays unbounded.
     const body = { ...envelope, data: { blacklist: Array.from({ length: 2_000 }, () => 'a'.repeat(64)) } }
     let received = 0
     respond = (request, response) => {
@@ -163,17 +168,17 @@ describe('notification-channels response handling', () => {
 
     await deliverToTarget(target() as any, body)
 
-    expect(JSON.stringify(body).length).to.be.above(MAX_RESPONSE_BYTES)
+    expect(JSON.stringify(body).length).to.be.above(64 * 1024)
     expect(received).to.equal(JSON.stringify(body).length)
   })
 
-  it('aborts a response that runs past the cap instead of buffering it', async () => {
+  it('reports a 2xx as sent when the response body is larger than it will read', async () => {
     respond = (_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' })
       const chunk = Buffer.alloc(8 * 1024, 0x61)
       let written = 0
       const write = () => {
-        while (written < 4 * MAX_RESPONSE_BYTES) {
+        while (written < LARGE_BODY_BYTES) {
           if (!response.write(chunk)) {
             response.once('drain', write)
             return
@@ -185,20 +190,34 @@ describe('notification-channels response handling', () => {
       write()
     }
 
-    let error: Error | undefined
-    try {
-      await deliverToTarget(target() as any, envelope)
-    } catch (caught) {
-      error = caught as Error
-    }
+    await deliverToTarget(target() as any, envelope)
 
-    expect(error?.message).to.match(new RegExp(`maxContentLength size of ${MAX_RESPONSE_BYTES} exceeded`))
+    expect(requests).to.have.lengthOf(1)
   })
 
-  it('does not decompress a response, so a small compressed body cannot inflate into the cap', async () => {
-    const decoded = Buffer.alloc(4 * MAX_RESPONSE_BYTES, 0x62)
+  it('stops reading the body once it has drained enough, rather than waiting for the end', async () => {
+    let serverFinished = false
+    respond = (_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.write(Buffer.alloc(8 * 1024, 0x61))
+      setTimeout(() => {
+        serverFinished = true
+        try {
+          response.end('tail')
+        } catch {
+          // the client has already dropped this socket
+        }
+      }, 200)
+    }
+
+    await deliverToTarget(target() as any, envelope)
+
+    expect(serverFinished).to.equal(false)
+  })
+
+  it('does not decompress a compressed response', async () => {
+    const decoded = Buffer.alloc(4 * 64 * 1024, 0x62)
     const encoded = zlib.gzipSync(decoded)
-    expect(encoded.length).to.be.below(MAX_RESPONSE_BYTES)
 
     respond = (_request, response) => {
       response.writeHead(200, { 'content-encoding': 'gzip', 'content-type': 'application/json' })

@@ -9,15 +9,17 @@ import {
 
 const REQUEST_TIMEOUT_MS = 15_000
 
-// A delivery is a POST whose only interesting part is the status code: nothing
-// reads the response body. Axios would otherwise advertise every encoding it can
-// decode, gunzip whatever a receiver sends back, and buffer the result, so a small
-// compressed body that decodes to hundreds of megabytes would be charged to this
-// worker's heap for a value nobody consumes. Three settings close that: the adapter
-// aborts once the bytes received reach `maxContentLength`, `decompress: false`
-// stops a receiver's `content-encoding` from being acted on, and an explicit
-// `accept-encoding: identity` stops axios from inviting one in the first place.
-export const MAX_RESPONSE_BYTES = 64 * 1024
+// A delivery is a POST whose only interesting part is the status code. Axios would
+// otherwise advertise every encoding it can decode, gunzip whatever a receiver sends
+// back and buffer the whole result, so a small compressed body that decodes to
+// hundreds of megabytes would be charged to this worker's heap for a value nobody
+// consumes. The response is therefore taken as a stream and discarded here, and
+// `accept-encoding: identity` stops a receiver from compressing it in the first place.
+//
+// Discarding is bounded rather than deferred: a receiver only owes us a status, and
+// making the delivery fail because its body is large would record a notification it
+// accepted as failed, which the outbox then retries — a duplicate.
+const RESPONSE_DRAIN_LIMIT_BYTES = 8 * 1024
 
 // The request side is deliberately left unbounded: a `settings.changed` envelope
 // carries the changed values, so editing a blacklist alone can produce a body far
@@ -26,15 +28,50 @@ export const MAX_RESPONSE_BYTES = 64 * 1024
 const deliveryRequestOptions = (headers: Record<string, string> = {}) => ({
   timeout: REQUEST_TIMEOUT_MS,
   headers: { ...headers, 'accept-encoding': 'identity' },
-  maxContentLength: MAX_RESPONSE_BYTES,
+  // Success is the status and only the status. `stream` settles as soon as the
+  // headers arrive, so no body is ever buffered or parsed — which also means a
+  // receiver answering with HTML, gzip or a large echo cannot fail a delivery it
+  // already accepted.
+  responseType: 'stream' as const,
   decompress: false,
-  // `responseType` defaults to json, and axios would parse the body before
-  // returning. An explicit empty transform list keeps the bytes raw, so a
-  // receiver that answers with HTML or gzip cannot fail a delivery that already
-  // succeeded by status.
-  transformResponse: [],
   validateStatus: (status: number) => status >= 200 && status < 300,
 })
+
+const discardResponseBody = async (data: unknown): Promise<void> => {
+  const body = data as
+    | (NodeJS.ReadableStream & { destroy?: () => void; removeAllListeners?: () => void })
+    | undefined
+
+  if (!body || typeof body.on !== 'function') {
+    return
+  }
+
+  await new Promise<void>((resolve) => {
+    let drained = 0
+    const finish = () => {
+      body.removeAllListeners?.()
+      body.on?.('error', () => {
+        // the socket is being dropped on purpose
+      })
+      body.destroy?.()
+      resolve()
+    }
+
+    body.on('data', (chunk: { length: number }) => {
+      drained += chunk.length
+      if (drained >= RESPONSE_DRAIN_LIMIT_BYTES) {
+        finish()
+      }
+    })
+    body.on('end', finish)
+    body.on('error', finish)
+  })
+}
+
+const postDelivery = async (url: string, body: unknown, headers?: Record<string, string>): Promise<void> => {
+  const response = await axios.post(url, body, deliveryRequestOptions(headers))
+  await discardResponseBody(response?.data)
+}
 
 export const deliverToTarget = async (
   target: OperatorNotificationTarget,
@@ -66,7 +103,7 @@ const deliverHttp = async (target: OperatorNotificationTarget, envelope: Operato
     headers['x-nostream-signature'] = `sha256=${digest}`
   }
 
-  await axios.post(target.url, body, deliveryRequestOptions(headers))
+  await postDelivery(target.url, body, headers)
 }
 
 const deliverDiscord = async (
@@ -79,11 +116,7 @@ const deliverDiscord = async (
 
   const content = `[${envelope.event}] ${envelope.relay}\n\`\`\`json\n${JSON.stringify(envelope.data, null, 2).slice(0, 1800)}\n\`\`\``
 
-  await axios.post(
-    target.url,
-    { content },
-    deliveryRequestOptions(),
-  )
+  await postDelivery(target.url, { content })
 }
 
 const deliverSlack = async (target: OperatorNotificationTarget, envelope: OperatorNotificationEnvelope): Promise<void> => {
@@ -91,22 +124,18 @@ const deliverSlack = async (target: OperatorNotificationTarget, envelope: Operat
     throw new Error('Slack notification target requires webhook url')
   }
 
-  await axios.post(
-    target.url,
-    {
-      text: `[${envelope.event}] ${envelope.relay}`,
-      blocks: [
-        {
-          type: 'section',
-          text: {
-            type: 'mrkdwn',
-            text: `*${envelope.event}* on \`${envelope.relay}\`\n\`\`\`${JSON.stringify(envelope.data).slice(0, 2800)}\`\`\``,
-          },
+  await postDelivery(target.url, {
+    text: `[${envelope.event}] ${envelope.relay}`,
+    blocks: [
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*${envelope.event}* on \`${envelope.relay}\`\n\`\`\`${JSON.stringify(envelope.data).slice(0, 2800)}\`\`\``,
         },
-      ],
-    },
-    deliveryRequestOptions(),
-  )
+      },
+    ],
+  })
 }
 
 const deliverTelegram = async (
@@ -120,15 +149,11 @@ const deliverTelegram = async (
   const text = `[${envelope.event}] ${envelope.relay}\n${JSON.stringify(envelope.data).slice(0, 3500)}`
   const url = `https://api.telegram.org/bot${target.botToken}/sendMessage`
 
-  await axios.post(
-    url,
-    {
-      chat_id: target.chatId,
-      text,
-      disable_web_page_preview: true,
-    },
-    deliveryRequestOptions(),
-  )
+  await postDelivery(url, {
+    chat_id: target.chatId,
+    text,
+    disable_web_page_preview: true,
+  })
 }
 
 export const validateTargetConfig = (target: OperatorNotificationTarget): string | undefined => {
