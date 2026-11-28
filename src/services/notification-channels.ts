@@ -19,16 +19,14 @@ const REQUEST_TIMEOUT_MS = 15_000
 // `accept-encoding: identity` stops axios from inviting one in the first place.
 export const MAX_RESPONSE_BYTES = 64 * 1024
 
-// Request bodies are built here and bounded at a few kilobytes; this is a guard
-// against a future caller passing something larger, not a limit today's payloads
-// approach.
-export const MAX_REQUEST_BYTES = 64 * 1024
+// The request side is deliberately left unbounded: a `settings.changed` envelope
+// carries the changed values, so editing a blacklist alone can produce a body far
+// past any small cap, and capping it would drop deliveries that work today.
 
 const deliveryRequestOptions = (headers: Record<string, string> = {}) => ({
   timeout: REQUEST_TIMEOUT_MS,
   headers: { ...headers, 'accept-encoding': 'identity' },
   maxContentLength: MAX_RESPONSE_BYTES,
-  maxBodyLength: MAX_REQUEST_BYTES,
   decompress: false,
   // `responseType` defaults to json, and axios would parse the body before
   // returning. An explicit empty transform list keeps the bytes raw, so a

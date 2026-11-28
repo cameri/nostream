@@ -145,6 +145,28 @@ describe('notification-channels response handling', () => {
     expect(requests[0].headers['accept-encoding']).to.equal('identity')
   })
 
+  it('sends a request body larger than the response cap in full', async () => {
+    // A settings change carries the changed values, so a blacklist edit alone can
+    // produce a body well past 64 KiB. Capping the request would drop those
+    // deliveries silently, which is why only the response side is bounded.
+    const body = { ...envelope, data: { blacklist: Array.from({ length: 2_000 }, () => 'a'.repeat(64)) } }
+    let received = 0
+    respond = (request, response) => {
+      request.on('data', (chunk: Buffer) => {
+        received += chunk.length
+      })
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end('{"ok":true}')
+      })
+    }
+
+    await deliverToTarget(target() as any, body)
+
+    expect(JSON.stringify(body).length).to.be.above(MAX_RESPONSE_BYTES)
+    expect(received).to.equal(JSON.stringify(body).length)
+  })
+
   it('aborts a response that runs past the cap instead of buffering it', async () => {
     respond = (_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' })
