@@ -21,6 +21,11 @@ const REQUEST_TIMEOUT_MS = 15_000
 // accepted as failed, which the outbox then retries — a duplicate.
 const RESPONSE_DRAIN_LIMIT_BYTES = 8 * 1024
 
+// A streamed response settles at its headers, so axios's own timeout is spent by the
+// time the drain starts: a receiver that answers and then stalls would hold this
+// promise open forever. The drain gets a deadline of its own.
+const RESPONSE_DRAIN_TIMEOUT_MS = 2_000
+
 // The request side is deliberately left unbounded: a `settings.changed` envelope
 // carries the changed values, so editing a blacklist alone can produce a body far
 // past any small cap, and capping it would drop deliveries that work today.
@@ -52,6 +57,7 @@ const discardResponseBody = async (data: unknown): Promise<void> => {
   await new Promise<void>((resolve) => {
     let drained = 0
     let finished = false
+    let deadline: NodeJS.Timeout | undefined
 
     const onData = (chunk: { length: number }) => {
       drained += chunk.length
@@ -67,6 +73,7 @@ const discardResponseBody = async (data: unknown): Promise<void> => {
         return
       }
       finished = true
+      clearTimeout(deadline)
       body.off?.('data', onData as (...args: never[]) => void)
       body.off?.('end', finish)
       body.off?.('error', finish)
@@ -77,6 +84,7 @@ const discardResponseBody = async (data: unknown): Promise<void> => {
       resolve()
     }
 
+    deadline = setTimeout(finish, RESPONSE_DRAIN_TIMEOUT_MS)
     body.on('data', onData)
     body.on('end', finish)
     body.on('error', finish)

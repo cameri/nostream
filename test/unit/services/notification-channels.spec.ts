@@ -215,6 +215,22 @@ describe('notification-channels response handling', () => {
     expect(serverFinished).to.equal(false)
   })
 
+  it('does not wait forever on a receiver that answers and then stalls', async () => {
+    // A streamed response settles at its headers, so the request timeout is already
+    // spent when the drain starts: the drain carries its own deadline.
+    respond = (_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.write('{"ok"')
+    }
+
+    const startedAt = Date.now()
+    await deliverToTarget(target() as any, envelope)
+    const elapsed = Date.now() - startedAt
+
+    expect(elapsed).to.be.below(5_000)
+    expect(requests).to.have.lengthOf(1)
+  })
+
   it('closes the response stream of a failed delivery instead of leaving its socket open', async () => {
     let bodyFinished = false
     let closedBeforeTheBodyEnded = false
