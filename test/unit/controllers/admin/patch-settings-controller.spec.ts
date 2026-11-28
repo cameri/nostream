@@ -147,4 +147,20 @@ describe('PatchAdminSettingsController settings write lock', () => {
     expect(settingsConfig.appendSettingsAuditLog).not.to.have.been.called
     expect(outboxRepository.enqueue).not.to.have.been.called
   })
+
+  it('reports an array index past the end of the stored array as a validation issue', async () => {
+    request.body = { path: 'limits.event.content[3].maxLength', value: 500 }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(400)
+    const body = response.send.firstCall.args[0]
+    expect(body.error).to.equal('Validation failed')
+    expect(body.issues).to.have.length(1)
+    expect(body.issues[0].path).to.equal('limits.event.content[3].maxLength')
+    expect(body.issues[0].message).to.include('append at index 0')
+    expect(settingsConfig.saveSettings).not.to.have.been.called
+    expect(outboxRepository.enqueue).not.to.have.been.called
+  })
 })

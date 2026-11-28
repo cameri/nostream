@@ -289,6 +289,23 @@ type PathToken =
       index: number
     }
 
+/**
+ * The highest array index a settings path may name. Settings arrays are short lists, so a path such as
+ * `dvm.workers[2000000000]` is refused before the settings are read.
+ */
+export const MAX_SETTINGS_PATH_INDEX = 10_000
+
+/** Thrown by `setByPath` when a path names an array index past the end of the array. */
+export class SettingsPathError extends Error {
+  public constructor(
+    public readonly path: string,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'SettingsPathError'
+  }
+}
+
 export const toCategoryLabel = (key: string): string => {
   return key
     .split(/[_\-.]/)
@@ -733,9 +750,17 @@ export const getByPath = (settings: unknown, path: string): unknown => {
   return current
 }
 
-const ensureArrayLength = (target: unknown[], minimumLength: number): void => {
-  while (target.length <= minimumLength) {
-    target.push(undefined)
+/**
+ * An array may be written at an index it already has, or at its length to append one element. A larger index
+ * would leave a gap, and filling that gap one element at a time takes as long as the caller-chosen index is big.
+ */
+const assertWritableIndex = (target: unknown[], index: number, path: string): void => {
+  if (index > target.length) {
+    throw new SettingsPathError(
+      path,
+      `Array index ${index} is past the end of an array of length ${target.length}. ` +
+        `Update an existing index or append at index ${target.length}.`,
+    )
   }
 }
 
@@ -775,7 +800,7 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
       throw new Error(`Cannot index non-array path at [${token.index}]`)
     }
 
-    ensureArrayLength(current, token.index)
+    assertWritableIndex(current, token.index, path)
 
     const existing = current[token.index]
     if (existing === undefined) {
@@ -804,16 +829,28 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
     throw new Error(`Cannot index non-array path at [${last.index}]`)
   }
 
-  ensureArrayLength(current, last.index)
+  assertWritableIndex(current, last.index, path)
   current[last.index] = value
 
   return clone
 }
 
 export const validatePathAgainstDefaults = (path: string): ValidationIssue[] => {
-  const defaults = loadDefaults() as unknown
   const tokens = parsePath(path)
 
+  const outOfRange = tokens.find(
+    (token) => token.type === 'index' && (!Number.isSafeInteger(token.index) || token.index > MAX_SETTINGS_PATH_INDEX),
+  )
+  if (outOfRange) {
+    return [
+      {
+        path,
+        message: `Array index must be a whole number from 0 to ${MAX_SETTINGS_PATH_INDEX}`,
+      },
+    ]
+  }
+
+  const defaults = loadDefaults() as unknown
   if (pathExistsInSchema(defaults, tokens)) {
     return []
   }

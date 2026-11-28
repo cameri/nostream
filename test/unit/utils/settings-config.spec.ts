@@ -15,8 +15,10 @@ import {
   getByPath,
   getTopLevelSettingCategories,
   loadDefaults,
+  MAX_SETTINGS_PATH_INDEX,
   parseTypedValue,
   parseValue,
+  SettingsPathError,
   setByPath,
   validatePathAgainstDefaults,
   validateSettings,
@@ -98,6 +100,52 @@ describe('settings-config', () => {
 
     const issues = validatePathAgainstDefaults('payments.fakeField')
     expect(issues[0].message).to.include('does not exist')
+  })
+
+  it('updates an existing array index and appends at the end of an array', () => {
+    const input = { limits: { event: { content: [{ maxLength: 100 }] } } }
+
+    const updated = setByPath(input as any, 'limits.event.content[0].maxLength', 500)
+    const appended = setByPath(updated, 'limits.event.content[1].maxLength', 200)
+    const created = setByPath({} as any, 'dvm.workers[0].enabled', true)
+
+    expect(getByPath(appended, 'limits.event.content')).to.deep.equal([{ maxLength: 500 }, { maxLength: 200 }])
+    expect(getByPath(created, 'dvm.workers')).to.deep.equal([{ enabled: true }])
+  })
+
+  it('refuses an array index past the end of an array without growing it', () => {
+    const input = { limits: { event: { content: [{ maxLength: 100 }] } } }
+
+    for (const path of ['limits.event.content[2].maxLength', 'limits.event.content[2000000000]']) {
+      let error: unknown
+      try {
+        setByPath(input as any, path, 1)
+      } catch (caught) {
+        error = caught
+      }
+
+      expect(error).to.be.instanceOf(SettingsPathError)
+      expect((error as SettingsPathError).path).to.equal(path)
+      expect((error as SettingsPathError).message).to.include('append at index 1')
+    }
+
+    expect(() => setByPath({} as any, 'dvm.workers[2000000000].enabled', true)).to.throw(SettingsPathError)
+    expect(input.limits.event.content).to.deep.equal([{ maxLength: 100 }])
+  })
+
+  it('rejects an out-of-range array index as a path validation issue', () => {
+    expect(validatePathAgainstDefaults(`limits.event.content[${MAX_SETTINGS_PATH_INDEX}].maxLength`)).to.deep.equal([])
+
+    for (const path of [
+      `limits.event.content[${MAX_SETTINGS_PATH_INDEX + 1}].maxLength`,
+      'limits.event.content[2000000000].maxLength',
+      'limits.event.content[99999999999999999999].maxLength',
+    ]) {
+      const issues = validatePathAgainstDefaults(path)
+      expect(issues).to.have.length(1)
+      expect(issues[0].path).to.equal(path)
+      expect(issues[0].message).to.include(`from 0 to ${MAX_SETTINGS_PATH_INDEX}`)
+    }
   })
 
   it('validates basic required fields', () => {

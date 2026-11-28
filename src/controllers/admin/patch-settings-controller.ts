@@ -9,6 +9,7 @@ import {
   loadMergedSettings,
   loadUserSettings,
   saveSettings,
+  SettingsPathError,
   setByPath,
   validatePathAgainstDefaults,
   validateSettings,
@@ -62,10 +63,20 @@ export class PatchAdminSettingsController implements IController {
       const userSettings = loadUserSettings() as unknown as Record<string, unknown>
       // Taken before the changes are applied, in case applying them edits this object in place.
       const protectedBefore = JSON.parse(JSON.stringify(userSettings)) as Record<string, unknown>
-      const nextUserSettings = changes.reduce(
-        (settings, change) => setByPath(settings, change.path, change.value),
-        userSettings,
-      )
+      let nextUserSettings: Record<string, unknown>
+      try {
+        nextUserSettings = changes.reduce(
+          (settings, change) => setByPath(settings, change.path, change.value),
+          userSettings,
+        )
+      } catch (error) {
+        // An index past the end of a stored array can only be found once the settings are read. The merged
+        // settings below replay the same writes onto arrays that are at least as long, so only this step can fail.
+        if (error instanceof SettingsPathError) {
+          return { ok: false as const, issues: [{ path: error.path, message: error.message }] }
+        }
+        throw error
+      }
 
       // The paths of the request were checked above, but a change to a path that holds a protected value, such as
       // replacing `admin`, writes that value too. Compare what would be saved with what is stored.
