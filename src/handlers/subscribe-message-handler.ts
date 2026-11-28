@@ -1,5 +1,4 @@
 import { anyPass, equals, isNil, map, omit, propSatisfies, uniqWith } from 'ramda'
-import { addAbortSignal } from 'stream'
 import { pipeline } from 'stream/promises'
 import { IWebSocketAdapter } from '../@types/adapters'
 import { Factory, Pubkey } from '../@types/base'
@@ -29,6 +28,7 @@ import { subscriptionLimitsFor } from '../utils/peer-limits'
 import { getPeerRequestRetryAfterMs } from '../utils/peer-requests'
 import { isPeeringInvoiceRequest, PeeringInvoiceCooldownError, peeringPaymentRequiredReason } from '../utils/peering-billing'
 import { PeeringRequestStatsStore } from '../utils/peering-request-stats'
+import { abortableQueryStream } from '../utils/query-stream'
 import { streamEachAsync, streamEnd, streamFilter, streamMap } from '../utils/stream'
 
 const logger = createLogger('subscribe-message-handler')
@@ -367,11 +367,15 @@ export class SubscribeMessageHandler implements IMessageHandler, IAbortable {
     const isPeer = this.webSocket.getPeerPubkey() !== undefined
     const peerDefaultLimit = isPeer ? (this.settings().limits?.peer?.subscription?.maxLimit ?? 0) : undefined
 
+    // CLOSE or a closed socket can abort this handler before it gets here; do not start a query
+    // only to abandon it.
+    this.abortController.signal.throwIfAborted()
+
     const findEvents = isPeer
       ? this.eventRepository.findByFilters(filters, { defaultLimit: peerDefaultLimit, excludeDeleted: true }).stream()
       : this.eventRepository.findByFilters(filters).stream()
 
-    const abortableFindEvents = addAbortSignal(this.abortController.signal, findEvents)
+    const abortableFindEvents = abortableQueryStream(findEvents, this.abortController.signal)
 
     try {
       await pipeline(
@@ -387,7 +391,6 @@ export class SubscribeMessageHandler implements IMessageHandler, IAbortable {
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') {
         logger('subscription %s aborted: %o', subscriptionId, error)
-        findEvents.destroy()
       } else {
         logger('error streaming events: %o', error)
       }
