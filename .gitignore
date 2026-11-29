@@ -56,6 +56,12 @@ coverage-report/
 # Rust
 /target/
 
+# Fuzz build output, generated corpus and findings. The crate itself is committed:
+# fuzz/Cargo.toml, fuzz/Cargo.lock, fuzz/rust-toolchain.toml and fuzz/seeds/**.
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+
 # A migration target is the dataset: `--target .` writes it here, and this repository is public.
 /lmdb/
 /migration-manifest.json
