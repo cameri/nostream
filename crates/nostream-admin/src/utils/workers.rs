@@ -27,6 +27,7 @@ pub struct ConfiguredWorker {
 /// `Deserialize` is the status document's: the MCP door validates a published row rather than
 /// trusting it, and no serialized field changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkerRow {
     #[serde(rename = "type")]
     pub worker_type: String,
@@ -232,5 +233,65 @@ mod tests {
         assert!(rows[1].stale, "an unpublished monitored row is stale");
         assert!(!rows[2].monitored, "a client worker is unmonitored");
         assert!(!rows[2].stale, "an unmonitored row is never stale");
+    }
+
+    #[test]
+    fn worker_row_wire_keys_are_camel_case_and_pinned() {
+        let row = WorkerRow {
+            worker_type: "worker".to_owned(),
+            index: Some("0".to_owned()),
+            enabled: true,
+            label: "Client worker 0".to_owned(),
+            heartbeat: Some(WorkerHeartbeat {
+                r#type: "worker".to_owned(),
+                index: Some("0".to_owned()),
+                last_run_started_at: None,
+                last_run_finished_at: None,
+                last_error: None,
+                updated_at: "2026-11-21T00:00:00Z".to_owned(),
+            }),
+            monitored: false,
+            stale: false,
+        };
+
+        let json = serde_json::to_value(&row).unwrap();
+        let map = json.as_object().unwrap();
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "enabled",
+                "heartbeat",
+                "index",
+                "label",
+                "monitored",
+                "stale",
+                "type"
+            ],
+            "wire keys match the console's expected camelCase field names"
+        );
+
+        let round_tripped: WorkerRow = serde_json::from_value(json).unwrap();
+        assert_eq!(round_tripped, row);
+    }
+
+    #[test]
+    fn worker_row_deserializes_from_camel_case_json() {
+        let raw = r#"{
+            "type": "maintenance",
+            "enabled": true,
+            "label": "Maintenance",
+            "monitored": true,
+            "stale": false
+        }"#;
+        let row: WorkerRow = serde_json::from_str(raw).unwrap();
+        assert_eq!(row.worker_type, "maintenance");
+        assert_eq!(row.index, None);
+        assert!(row.enabled);
+        assert_eq!(row.label, "Maintenance");
+        assert_eq!(row.heartbeat, None);
+        assert!(row.monitored);
+        assert!(!row.stale);
     }
 }
