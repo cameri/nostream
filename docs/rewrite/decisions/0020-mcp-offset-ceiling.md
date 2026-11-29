@@ -54,18 +54,13 @@ Chosen on the measurement rather than on a round figure, and held here rather th
 (`find_pending_invoices` takes any `limit`), and the page bound the door does state is 500. At 5,000
 keys the skip costs 0.941 ms against the 7.936 ms page the store already serves, so the ceiling
 bounds the walk at about a tenth of the answer it precedes. A ceiling at the page bound (500) was
-rejected because at `limit: 500` it leaves a caller two pages deep; 5,000 leaves eleven. The
-magnitude matches `nostream_storage::MAX_PAGE_ROWS`, the relay's largest event page — the largest
-single page the tree already asks a backend to answer — and it is measured against that clamp
-rather than derived from it: a change to the relay's event page is a decision about `REQ`, and it
-must not move an MCP schema.
+rejected because at `limit: 500` it leaves a caller two pages deep; 5,000 leaves eleven.
 
 **Cost:** the ceiling is the door's own number, so the day the walk is re-measured it moves here and
-nowhere else — at the price of a second 5,000 in the tree, where `MAX_PAGE_ROWS` already carries
-one. A pending set deeper than 5,500 rows at `limit: 500` is unreachable through MCP; that reach is
-what the bounded skip trades away, and nothing in the tree measures how deep a real deployment's
-pending set is. Paid for: no cross-crate coupling — a relay or storage change cannot move this
-door's published `maximum`, fail its snapshot, or leave its prose stale.
+nowhere else. A pending set deeper than 5,500 rows at `limit: 500` is unreachable through MCP; that
+reach is what the bounded skip trades away, and nothing in the tree measures how deep a real
+deployment's pending set is. Paid for: no cross-crate coupling — a relay or storage change cannot
+move this door's published `maximum`, fail its snapshot, or leave its prose stale.
 
 ### D3 — The refusal is the door's, with one fixed text
 
