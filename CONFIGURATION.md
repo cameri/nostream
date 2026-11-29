@@ -359,6 +359,56 @@ restart, and are recorded in the admin audit log.
 whitelist therefore turns an open relay into an allowlist-only one. That is what `limits.event.pubkey.whitelist` does
 everywhere else too.
 
+## Payment processors
+
+How to get the keys and URLs each payments processor needs. The steps shared by every processor, and the table of their `payments.processor` values, environment variables and settings, are in [docs/PAYMENTS.md](docs/PAYMENTS.md).
+
+### ZEBEDEE
+
+- [Sign up for a ZEBEDEE Developer Dashboard account](https://dashboard.zebedee.io/signup), create a new LIVE Project, and get that Project's API Key
+- Set `ZEBEDEE_API_KEY` in your `.env` file to the API Key above
+- Set `paymentsProcessors.zebedee.callbackBaseURL` to match your nostream URL (e.g. `https://{YOUR_DOMAIN_HERE}/callbacks/zebedee`)
+
+### Nodeless
+
+- The processor is not usable as shipped: `resources/default-settings.yaml` points `paymentsProcessors.nodeless.baseURL` at `https://nodeless.io`, and that domain no longer resolves, so invoice creation and checks fail at the network. The steps below apply if you have a working host to point that setting at
+- Go to Profile > API Tokens and generate a new key and take note of it
+- Create a store webhook with your Nodeless callback URL (e.g. `https://{YOUR_DOMAIN_HERE}/callbacks/nodeless`) and make sure to enable all of the events. Grab the generated store webhook secret
+- Set `NODELESS_API_KEY` and `NODELESS_WEBHOOK_SECRET` in your `.env` file to the generated API key and webhook secret, respectively
+- Set `paymentsProcessors.nodeless.storeId` to your store ID
+
+### OpenNode
+
+- Sign up for a new [OpenNode](https://www.opennode.com/) account and get verified
+- Go to Developers > Integrations and setup two-factor authentication
+- Create a new API Key with Invoices permission
+- Set `OPENNODE_API_KEY` in your `.env` file to that API Key
+- Set `paymentsProcessors.opennode.callbackBaseURL` to match your nostream URL (e.g. `https://{YOUR_DOMAIN_HERE}/callbacks/opennode`)
+
+### LNbits
+
+- Create a new wallet on your public [LNbits](https://lnbits.com/) instance
+  - A demo server must not be used for production
+  - Your instance must be accessible from the internet and have a valid SSL/TLS certificate
+- Get wallet Invoice/read key (in Api docs section of your wallet)
+- Set `LNBITS_API_KEY` in your `.env` file to the Invoice/read key above
+- If this relay buys paid peering feeds, the same key must also allow **outgoing payments** (spending), otherwise auto-pay cannot pay a peer invoice
+- Set `paymentsProcessors.lnbits.baseURL` to your LNbits instance URL (e.g. `https://{YOUR_LNBITS_DOMAIN_HERE}/`)
+- Set `paymentsProcessors.lnbits.callbackBaseURL` to match your nostream URL (e.g. `https://{YOUR_DOMAIN_HERE}/callbacks/lnbits`)
+
+### LNURL
+
+Works with [Alby](https://getalby.com/), or another LNURL-pay provider that serves its callback at `<invoiceURL>/callback`. That path is a nostream requirement, not something [LUD-06](https://github.com/lnurl/luds/blob/luds/06.md) guarantees, since a provider may advertise any callback it likes. [LNURL-verify](https://github.com/lnurl/luds/issues/182) support is also needed.
+
+- [Create a new account](https://getalby.com/) if you don't have an LNURL
+- Set `paymentsProcessors.lnurl.invoiceURL` to your LNURL-pay address up to but excluding `/callback` (e.g. `https://getalby.com/lnurlp/your-username`, with your own username)
+- The provider's verify URL has to be on the same origin (scheme, host and port) as `invoiceURL`, or on a public address. nostream does not request a verify URL on a private, loopback or link-local address from any other origin, and it does not follow redirects from it
+
+### Nostr Wallet Connect (NWC)
+
+- Create an app connection in your NIP-47 compatible wallet and copy the generated NWC URL
+- Set `NWC_URL` in your `.env` file to that URL (`nostr+walletconnect://...`)
+
 ## Peering advertisement (NIP-11)
 
 When `peering.enabled` is true, the relay information document served with
