@@ -100,7 +100,11 @@ six bucket boundaries #595's sample proposes. Two label vocabularies are closed 
 constants: the event kind in decimal, capped at 1024 distinct kinds with an `other` overflow, and
 the rejection reason's prefix from twelve names, with `expired` for the bare `event is expired`
 and `other` for anything unrecognised. Labeled families print only the values observed at least
-once.
+once. The EOSE block is taken as one snapshot — `_count` and `_sum` once, then the buckets from
+the largest boundary down, each clamped to at least the next-smaller one's value — because
+`observe_eose_millis` moves the buckets, the count and the sum one atomic at a time: a scrape
+interleaved with an in-flight sample would otherwise print a bucket above one that includes it,
+and Prometheus reads a cumulative counter that fell as a reset.
 
 One name departs from the capture's: this endpoint's connections gauge is
 `nostream_connections_active`, while the TS tree emits `nostream_websocket_connections`

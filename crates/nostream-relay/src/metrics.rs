@@ -21,6 +21,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
+#[cfg(test)]
+use std::sync::Arc;
+
 /// The most distinct event kinds tracked by `events_received`. A kind that is new when the map
 /// is full counts under `kind="other"`, so an unauthenticated sender cannot grow the map
 /// without bound; a kind already tracked keeps counting past the cap.
@@ -86,6 +89,25 @@ pub struct RelayMetrics {
     eose_buckets: [AtomicU64; EOSE_BUCKET_MS.len()],
     eose_count: AtomicU64,
     eose_sum_ms: AtomicU64,
+    #[cfg(test)]
+    eose_observe_hook: EoseObserveHook,
+}
+
+/// A test-only seam in [`RelayMetrics::observe_eose_millis`]: called with the index of the
+/// bucket it has just incremented, so a case can render between two increments and pin what a
+/// scrape interleaved with an in-flight sample prints.
+#[cfg(test)]
+#[derive(Default)]
+struct EoseObserveHook(Mutex<Option<InstalledEoseObserveHook>>);
+
+#[cfg(test)]
+type InstalledEoseObserveHook = Arc<dyn Fn(usize) + Send + Sync>;
+
+#[cfg(test)]
+impl std::fmt::Debug for EoseObserveHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("EoseObserveHook")
+    }
 }
 
 impl Default for RelayMetrics {
@@ -100,6 +122,8 @@ impl Default for RelayMetrics {
             eose_buckets: std::array::from_fn(|_| AtomicU64::new(0)),
             eose_count: AtomicU64::new(0),
             eose_sum_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            eose_observe_hook: EoseObserveHook::default(),
         }
     }
 }
@@ -219,11 +243,39 @@ impl RelayMetrics {
         for (index, (boundary, _)) in EOSE_BUCKET_MS.iter().enumerate() {
             if millis <= *boundary {
                 self.eose_buckets[index].fetch_add(1, Ordering::SeqCst);
+
+                #[cfg(test)]
+                self.run_eose_observe_hook(index);
             }
         }
 
         self.eose_count.fetch_add(1, Ordering::SeqCst);
         self.eose_sum_ms.fetch_add(millis, Ordering::SeqCst);
+    }
+
+    /// Installs the test-only observation hook; see [`EoseObserveHook`].
+    #[cfg(test)]
+    fn set_eose_observe_hook(&self, hook: impl Fn(usize) + Send + Sync + 'static) {
+        let mut installed = self
+            .eose_observe_hook
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *installed = Some(Arc::new(hook));
+    }
+
+    #[cfg(test)]
+    fn run_eose_observe_hook(&self, index: usize) {
+        let hook = self
+            .eose_observe_hook
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+
+        if let Some(hook) = hook {
+            hook(index);
+        }
     }
 }
 
@@ -332,30 +384,41 @@ pub fn render(metrics: &RelayMetrics, connections_active: usize) -> String {
     ));
     families.push(subscriptions_active_family);
 
+    // One snapshot for the whole block, so `+Inf` and `_count` are the same reading.
+    let eose_count = metrics.eose_count();
+    let eose_sum_seconds = metrics.eose_sum_seconds();
+
+    // The buckets are read from the largest boundary down, each clamped to at least the
+    // next-smaller one's value. `observe_eose_millis` moves the buckets, then the count and
+    // the sum, one atomic at a time, so a render interleaved with an in-flight sample could
+    // otherwise print a bucket above one that includes it — a cumulative series Prometheus
+    // reads as a counter that fell.
+    let mut eose_buckets = [0u64; EOSE_BUCKET_MS.len()];
+    let mut floor = eose_count;
+    for (index, (_, label)) in EOSE_BUCKET_MS.iter().enumerate().rev() {
+        floor = metrics.eose_bucket(label).min(floor);
+        eose_buckets[index] = floor;
+    }
+
     let mut eose_family = family(
         EOSE_DURATION_SECONDS,
         EOSE_DURATION_SECONDS_HELP,
         "histogram",
     );
-    for (_, label) in EOSE_BUCKET_MS {
+    for ((_, label), value) in EOSE_BUCKET_MS.iter().zip(eose_buckets) {
         eose_family.push_str(&format!(
-            "{EOSE_DURATION_SECONDS}_bucket{{le=\"{}\"}} {}\n",
-            escape_label_value(label),
-            metrics.eose_bucket(label)
+            "{EOSE_DURATION_SECONDS}_bucket{{le=\"{}\"}} {value}\n",
+            escape_label_value(label)
         ));
     }
     eose_family.push_str(&format!(
-        "{EOSE_DURATION_SECONDS}_bucket{{le=\"+Inf\"}} {}\n",
-        metrics.eose_count()
+        "{EOSE_DURATION_SECONDS}_bucket{{le=\"+Inf\"}} {eose_count}\n"
     ));
     eose_family.push_str(&format!(
         "{EOSE_DURATION_SECONDS}_sum {:.3}\n",
-        metrics.eose_sum_seconds()
+        eose_sum_seconds
     ));
-    eose_family.push_str(&format!(
-        "{EOSE_DURATION_SECONDS}_count {}\n",
-        metrics.eose_count()
-    ));
+    eose_family.push_str(&format!("{EOSE_DURATION_SECONDS}_count {eose_count}\n"));
     families.push(eose_family);
 
     families.join("\n")
@@ -510,5 +573,100 @@ nostream_eose_duration_seconds_count 0
     #[test]
     fn the_zero_state_exposition_is_the_pinned_body() {
         assert_eq!(render(&RelayMetrics::default(), 0), ZERO_STATE);
+    }
+
+    /// A scrape can render between two bucket increments of one observation. The printed
+    /// cumulative series must still rise with `le`, and must not invent a count: a 5 ms
+    /// sample lands in `le="0.01"` and moves all six buckets, then `_count` and `_sum`.
+    #[test]
+    fn an_eose_scrape_torn_by_a_concurrent_observation_stays_monotone() {
+        let metrics = std::sync::Arc::new(RelayMetrics::default());
+        let torn = std::sync::Arc::new(std::sync::Mutex::new(None));
+
+        // The hook renders after the first bucket moved and before the other five, which is
+        // the interleaving that printed `le="0.01" 1` above `le="0.05" 0`.
+        let observed = std::sync::Arc::downgrade(&metrics);
+        let rendered = std::sync::Arc::clone(&torn);
+        metrics.set_eose_observe_hook(move |index| {
+            if index == 0 {
+                let metrics = observed.upgrade().expect("the case holds the metrics");
+                *rendered.lock().unwrap() = Some(render(&metrics, 0));
+            }
+        });
+
+        metrics.observe_eose_millis(5);
+
+        let body = torn
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the hook rendered between two bucket increments");
+
+        let buckets: Vec<u64> = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("nostream_eose_duration_seconds_bucket{le=\""))
+            .map(|rest| {
+                rest.split_once("\"} ")
+                    .expect("a bucket line ends in its value")
+                    .1
+                    .parse()
+                    .expect("a bucket line's value is a number")
+            })
+            .collect();
+        assert_eq!(buckets.len(), EOSE_BUCKET_MS.len() + 1);
+
+        let (infinite, finite) = buckets.split_last().expect("the +Inf bucket prints");
+        for pair in finite.windows(2) {
+            assert!(
+                pair[0] <= pair[1],
+                "a cumulative bucket fell as `le` grew: {pair:?} in\n{body}"
+            );
+        }
+
+        // `+Inf` is the snapshot's count, so no finite bucket may exceed it and `_count` must
+        // agree with it.
+        for value in finite {
+            assert!(*value <= *infinite, "a bucket above +Inf in\n{body}");
+        }
+        let count: u64 = body
+            .lines()
+            .find_map(|line| line.strip_prefix("nostream_eose_duration_seconds_count "))
+            .expect("the block prints _count")
+            .parse()
+            .expect("_count is a number");
+        assert!(
+            count >= *infinite,
+            "_count {count} below +Inf {infinite} in\n{body}"
+        );
+
+        // The in-flight sample is not visible anywhere yet, so the torn snapshot is exactly
+        // the zero-state block: nothing half-counted shows through and no count is invented.
+        assert_eq!(body, ZERO_STATE, "a torn snapshot printed a half sample");
+
+        // The interleaved render must not lose the sample: once the observation finishes, the
+        // whole of it is counted.
+        let completed = render(&metrics, 0);
+        for (_, label) in EOSE_BUCKET_MS {
+            let line = format!("nostream_eose_duration_seconds_bucket{{le=\"{label}\"}} 1");
+            assert!(
+                completed.lines().any(|candidate| candidate == line),
+                "{line}"
+            );
+        }
+        assert!(
+            completed
+                .lines()
+                .any(|line| line == "nostream_eose_duration_seconds_bucket{le=\"+Inf\"} 1")
+        );
+        assert!(
+            completed
+                .lines()
+                .any(|line| line == "nostream_eose_duration_seconds_sum 0.005")
+        );
+        assert!(
+            completed
+                .lines()
+                .any(|line| line == "nostream_eose_duration_seconds_count 1")
+        );
     }
 }
