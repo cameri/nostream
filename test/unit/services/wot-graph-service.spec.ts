@@ -216,6 +216,57 @@ describe('WotGraphService', () => {
       expect(await service().getDistance('x')).to.equal(3)
     })
 
+    it('counts a follow list that repeats a p tag as one vote', async () => {
+      settings.wot!.minimumFollowers = 2
+      followsOf[seedPubkey] = ['a']
+      followsOf.a = ['x', 'x', 'x'] // one account naming x three times is still one follower
+
+      expect(await service().getDistance('x')).to.be.undefined
+    })
+
+    it('counts a repeated p tag once when the follow list comes from the database', async () => {
+      settings.wot!.minimumFollowers = 2
+      followsOf[seedPubkey] = ['a']
+      findByFiltersStub.callsFake(async (filters: any[]) =>
+        filters[0].authors[0] === 'a'
+          ? [
+              dbEventWithFollows([
+                ['p', 'x'],
+                ['p', 'x'],
+              ]),
+            ]
+          : [],
+      )
+
+      expect(await service().getDistance('x')).to.be.undefined
+    })
+
+    it('withholds a distance built for other settings until the graph is rebuilt for the new ones', async () => {
+      followsOf[seedPubkey] = ['a', 'b']
+      followsOf.a = ['x']
+      const wot = service()
+      expect(await wot.getDistance('x')).to.equal(2) // minimumFollowers 1
+
+      settings.wot!.minimumFollowers = 2
+      expect(await wot.getDistance('x')).to.be.undefined // only one follower of x
+
+      followsOf.b = ['x']
+      await wot.updateFollowList('b', ['x'])
+      await (wot as any).building
+      expect(await wot.getDistance('x')).to.equal(2)
+    })
+
+    it('does not answer from a graph built for other settings when the rebuild fails', async () => {
+      followsOf[seedPubkey] = ['a']
+      const wot = service()
+      expect(await wot.getDistance('a')).to.equal(1)
+
+      settings.wot!.maxDepth = 3
+      getSetMembersStub.rejects(new Error('cache unavailable'))
+
+      expect(await wot.getDistance('a')).to.be.undefined
+    })
+
     it('treats an invalid seedPubkey as an empty graph instead of throwing', async () => {
       settings.wot!.seedPubkey = 'not-a-valid-hex-pubkey'
 
