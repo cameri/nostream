@@ -1,3 +1,4 @@
+import { Transform, TransformCallback } from 'stream'
 import fs from 'fs'
 import readline from 'readline'
 
@@ -48,6 +49,18 @@ const enrichEventMetadata = (event: Event): Event => {
 
 const DEFAULT_BATCH_SIZE = 1000
 
+export const DEFAULT_MAX_RECORD_BYTES = 1024 * 1024 // 1 MB default ceiling
+
+export class RecordSizeLimitExceededError extends Error {
+  public constructor(
+    public readonly limit: number,
+    public readonly recordNumber: number,
+  ) {
+    super(`Record ${recordNumber} exceeded maximum allowed decoded size of ${limit} bytes`)
+    this.name = 'RecordSizeLimitExceededError'
+  }
+}
+
 export interface EventImportStats {
   errors: number
   inserted: number
@@ -62,6 +75,7 @@ export interface EventImportLineError {
 
 export interface EventImportOptions {
   batchSize?: number
+  maxRecordBytes?: number
   onLineError?: (lineError: EventImportLineError) => void
   onProgress?: (stats: EventImportStats) => void
 }
@@ -141,6 +155,43 @@ export const createEventBatchPersister =
     return inserted
   }
 
+export const createRecordSizeLimiter = (
+  maxRecordBytes: number,
+  sourceStream?: NodeJS.ReadableStream,
+): Transform => {
+  let currentRecordBytes = 0
+  let currentRecordNumber = 1
+
+  return new Transform({
+    transform(chunk: Buffer | string, encoding: BufferEncoding, callback: TransformCallback) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding)
+
+      for (let i = 0; i < buffer.length; i++) {
+        // 0x0A is newline '\n', 0x0D is carriage return '\r'
+        if (buffer[i] === 0x0a) {
+          currentRecordBytes = 0
+          currentRecordNumber += 1
+        } else if (buffer[i] === 0x0d) {
+          // Exclude CRLF carriage return from record content count
+          continue
+        } else {
+          currentRecordBytes += 1
+          if (currentRecordBytes > maxRecordBytes) {
+            const error = new RecordSizeLimitExceededError(maxRecordBytes, currentRecordNumber)
+            if (sourceStream && isDestroyableStream(sourceStream)) {
+              sourceStream.destroy()
+            }
+            callback(error)
+            return
+          }
+        }
+      }
+
+      callback(null, chunk)
+    },
+  })
+}
+
 export class EventImportService {
   public constructor(
     private readonly persistBatch: (events: Event[]) => Promise<number>,
@@ -150,7 +201,7 @@ export class EventImportService {
     input: NodeJS.ReadableStream,
     options: EventImportOptions = {},
   ): Promise<EventImportStats> {
-    return this.importFromCandidates(this.readJsonlCandidatesFromStream(input), options)
+    return this.importFromCandidates(this.readJsonlCandidatesFromStream(input, options.maxRecordBytes), options)
   }
 
   public async importFromJsonl(filePath: string, options: EventImportOptions = {}): Promise<EventImportStats> {
@@ -165,10 +216,20 @@ export class EventImportService {
     return this.importFromCandidates(this.readJsonArrayCandidates(filePath), options)
   }
 
-  private async *readJsonlCandidatesFromStream(input: NodeJS.ReadableStream): AsyncGenerator<EventImportCandidate> {
+  private async *readJsonlCandidatesFromStream(
+    input: NodeJS.ReadableStream,
+    maxRecordBytes: number = DEFAULT_MAX_RECORD_BYTES,
+  ): AsyncGenerator<EventImportCandidate> {
+    const limiter = createRecordSizeLimiter(maxRecordBytes, input)
+    const onSourceError = (err: Error) => {
+      limiter.destroy(err)
+    }
+    input.on('error', onSourceError)
+    const guardedStream = input.pipe(limiter)
+
     const lineReader = readline.createInterface({
       crlfDelay: Infinity,
-      input,
+      input: guardedStream,
     })
 
     let lineNumber = 0
@@ -195,7 +256,9 @@ export class EventImportService {
         }
       }
     } finally {
+      input.removeListener('error', onSourceError)
       lineReader.close()
+      limiter.destroy()
       if (isDestroyableStream(input)) {
         input.destroy()
       }

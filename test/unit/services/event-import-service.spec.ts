@@ -9,6 +9,7 @@ import {
   EventImportLineError,
   EventImportService,
   EventImportStats,
+  RecordSizeLimitExceededError,
 } from '../../../src/services/event-import-service'
 import { EventDeduplicationMetadataKey, EventKinds, EventTags } from '../../../src/constants/base'
 import { Event } from '../../../src/@types/event'
@@ -155,6 +156,52 @@ describe('EventImportService', () => {
     expect(batchCalls.length).to.equal(2)
     expect(progressUpdates.length).to.equal(2)
     expect(progressUpdates[progressUpdates.length - 1]).to.deep.equal(stats)
+  })
+
+  it('aborts and destroys the stream with RecordSizeLimitExceededError when a single record exceeds maxRecordBytes', async () => {
+    const hugeLine = '{"content":"' + 'a'.repeat(300) + '"}'
+    const stream = Readable.from([hugeLine])
+
+    const importer = new EventImportService(async () => 0)
+
+    let errorThrown: unknown
+    try {
+      await importer.importFromReadable(stream, { maxRecordBytes: 100 })
+    } catch (error) {
+      errorThrown = error
+    }
+
+    expect(errorThrown).to.be.instanceOf(RecordSizeLimitExceededError)
+    const limitError = errorThrown as RecordSizeLimitExceededError
+    expect(limitError.limit).to.equal(100)
+    expect(limitError.recordNumber).to.equal(1)
+    expect(stream.destroyed).to.be.true
+  })
+
+  it('successfully imports normal records when all are within maxRecordBytes limit', async () => {
+    const [event] = getEvents()
+    const jsonlContent = `${JSON.stringify(event)}\n${JSON.stringify(event)}\n`
+    const stream = Readable.from([jsonlContent])
+
+    const importer = new EventImportService(async (events) => events.length)
+
+    const stats = await importer.importFromReadable(stream, { maxRecordBytes: 1024 * 1024 })
+    expect(stats.inserted).to.equal(2)
+    expect(stats.errors).to.equal(0)
+  })
+
+  it('does not count CRLF carriage return toward the byte limit', async () => {
+    const [event] = getEvents()
+    const eventJson = JSON.stringify(event)
+    // Stream with CRLF \r\n line ending
+    const stream = Readable.from([`${eventJson}\r\n`])
+
+    const importer = new EventImportService(async (events) => events.length)
+
+    // Limit set to exact length of JSON payload (excluding \r\n)
+    const stats = await importer.importFromReadable(stream, { maxRecordBytes: Buffer.byteLength(eventJson) })
+    expect(stats.inserted).to.equal(1)
+    expect(stats.errors).to.equal(0)
   })
 
   it('counts malformed and invalid events as errors and keeps importing', async () => {
