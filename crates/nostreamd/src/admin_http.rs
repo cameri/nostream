@@ -269,3 +269,32 @@ pub fn worker_count_override() -> Option<u32> {
         .ok()
         .and_then(|count| count.parse().ok())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `METRICS_ENABLED` accepts exactly `true` and `1`, case-sensitively (R7, AC14a).
+    #[test]
+    fn metrics_switch_accepts_only_true_and_one() {
+        assert!(metrics_switch(Some("true")));
+        assert!(metrics_switch(Some("1")));
+
+        for value in [
+            None,
+            Some(""),
+            Some("false"),
+            Some("TRUE"),
+            Some("True"),
+            Some("yes"),
+            Some("0"),
+            Some(" true"),
+            Some("1 "),
+        ] {
+            assert!(
+                !metrics_switch(value),
+                "{value:?} must not enable the endpoint"
+            );
+        }
+    }
+}
