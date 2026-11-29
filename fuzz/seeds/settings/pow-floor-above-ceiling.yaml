@@ -1,0 +1,6 @@
+limits:
+  event:
+    pow:
+      enabled: true
+      floorBits: 16
+      ceilingBits: 8

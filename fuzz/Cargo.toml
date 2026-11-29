@@ -1,0 +1,48 @@
+[package]
+name = "nostream-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# `[workspace]` with no members keeps this crate out of the root workspace of ten: a nested
+# package without it believes it belongs to the root and `cargo metadata` refuses to run.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+nostream-config = { path = "../crates/nostream-config" }
+nostream-core = { path = "../crates/nostream-core" }
+nostream-relay = { path = "../crates/nostream-relay" }
+serde_json = "1"
+serde_yaml = "0.9"
+
+[[bin]]
+name = "client_frame"
+path = "fuzz_targets/client_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "filter"
+path = "fuzz_targets/filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "settings"
+path = "fuzz_targets/settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nip11"
+path = "fuzz_targets/nip11.rs"
+test = false
+doc = false
+bench = false
