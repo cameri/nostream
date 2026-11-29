@@ -180,4 +180,39 @@ describe('PatchAdminSettingsController settings write lock', () => {
     expect(saved.limits.event.content).to.deep.equal([content[0], { ...content[1], maxLength: 500 }])
     expect(content[1].maxLength).to.equal(200)
   })
+
+  it('saves a batch whose later change empties an array an earlier change wrote into', async () => {
+    // The replay passed each path's final value, so `pubkey` arrived as `{ blacklist: [] }` and the
+    // `blacklist[1]` write had no array left to append to: a valid batch answered 500.
+    request.body = {
+      changes: [
+        { path: 'limits.event.pubkey', value: { blacklist: ['a.example'] } },
+        { path: 'limits.event.pubkey.blacklist[1]', value: 'b.example' },
+        { path: 'limits.event.pubkey.blacklist', value: [] },
+      ],
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(200)
+    const saved = (settingsConfig.saveSettings as Sinon.SinonStub).firstCall.args[0]
+    expect(saved.limits.event.pubkey.blacklist).to.deep.equal([])
+  })
+
+  it('reports an unappliable batch as a path issue instead of a 500', async () => {
+    request.body = {
+      changes: [
+        { path: 'limits.event.pubkey.blacklist', value: [] },
+        { path: 'limits.event.pubkey.blacklist[1]', value: 'b.example' },
+      ],
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(400)
+    expect(response.send.firstCall.args[0].issues[0].path).to.equal('limits.event.pubkey.blacklist[1]')
+    expect(settingsConfig.saveSettings).not.to.have.been.called
+  })
 })
