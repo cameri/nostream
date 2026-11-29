@@ -4,7 +4,11 @@ import { Event } from '../../../src/@types/event'
 import { PeeringPeerSyncState } from '../../../src/@types/peering'
 import { IEventRepository, ReconciliationItem } from '../../../src/@types/repositories'
 import { Settings } from '../../../src/@types/settings'
-import { PeeringSyncWorker } from '../../../src/app/peering-sync-worker'
+import {
+  PEERING_INVOICE_MAX_PENDING_EVENT_BYTES,
+  PEERING_INVOICE_MAX_PENDING_EVENTS,
+  PeeringSyncWorker,
+} from '../../../src/app/peering-sync-worker'
 import { getPublicKey, identifyEvent, isEventMatchingFilter, signEvent } from '../../../src/utils/event'
 import { PeeringFetchOverflowError } from '../../../src/utils/peering-connection'
 import { PeeringSyncStateStore } from '../../../src/utils/peering-sync-state'
@@ -250,6 +254,34 @@ describe('PeeringSyncWorker', () => {
 
     worker.run()
   }
+
+  /**
+   * Simulate the seller re-publishing its open invoice during the subscribe
+   * handshake, which is when the initial payment barrier is captured.
+   */
+  const injectInvoiceOnSubscribe = (target: FakeConnection, event: Event): void => {
+    const subscribe = target.subscribe.bind(target)
+    let injected = false
+    target.subscribe = async (filters, onEvent) => {
+      await subscribe(filters, onEvent)
+      if (injected) {
+        return
+      }
+
+      const isInvoice = (filters as any[]).some(
+        (filter) => Array.isArray(filter?.kinds) && filter.kinds.length === 1 && filter.kinds[0] === 402,
+      )
+      if (isInvoice) {
+        injected = true
+        target.invoiceOnEvent?.(event)
+      }
+    }
+  }
+
+  const invoiceWaiters = (): any[] =>
+    [...((worker as any).sessions as Map<string, any>).values()].flatMap(
+      (session) => session.invoiceWaiters as any[],
+    )
 
   it('converges an empty store from negentropy and then applies live events', async () => {
     const current = Math.floor(Date.now() / 1000)
@@ -558,6 +590,118 @@ describe('PeeringSyncWorker', () => {
     expect(calls[0][0].pubkey).to.equal(peerPubkey)
     expect(calls[0][1].terms).to.deep.equal(terms)
     expect(calls[0][2].id).to.equal(invoiceEvent.id)
+  })
+
+  it('starts the live feed without waiting for invoices admitted after the handshake', async () => {
+    const terms = [{ amount: 250_000_000, unit: 'msats', period: 2592000 }]
+    const invoiceEvent = await makePaidInvoiceEvent()
+    let calls = 0
+    let releaseFirst: (() => void) | undefined
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const buyerService = {
+      handleInvoice: async () => {
+        calls += 1
+        if (calls === 1) {
+          return firstGate
+        }
+
+        return new Promise<void>(() => undefined)
+      },
+    }
+
+    startWorker([], {
+      terms,
+      buyerService,
+      configureConnection: (target) => injectInvoiceOnSubscribe(target, invoiceEvent),
+    })
+
+    // The handshake invoice belongs to the barrier, so the live feed waits.
+    await waitFor(() => calls === 1)
+    expect(connection.liveOnEvent).to.equal(undefined)
+
+    // This one arrives after the barrier and must not extend it.
+    connection.invoiceOnEvent?.(invoiceEvent)
+    releaseFirst?.()
+
+    // The first invoice settling releases the barrier even though the second is
+    // still blocked in the wallet.
+    await waitFor(() => typeof connection.liveOnEvent === 'function')
+    expect(calls).to.equal(2)
+  })
+
+  it('drops the handshake invoice barrier waiter when the connection closes', async () => {
+    const terms = [{ amount: 250_000_000, unit: 'msats', period: 2592000 }]
+    const invoiceEvent = await makePaidInvoiceEvent()
+    const buyerService = {
+      handleInvoice: async () => new Promise<void>(() => undefined),
+    }
+
+    startWorker([], {
+      terms,
+      buyerService,
+      configureConnection: (target) => injectInvoiceOnSubscribe(target, invoiceEvent),
+    })
+
+    await waitFor(() => invoiceWaiters().length === 1)
+    const waiter = invoiceWaiters()[0]
+
+    connection.close()
+
+    // The abandoned waiter belongs to the closed connection and must be removed,
+    // even while the wallet call is still running.
+    await waitFor(() => !invoiceWaiters().includes(waiter))
+  })
+
+  it('closes the connection when the invoice backlog count is exceeded', async () => {
+    const terms = [{ amount: 250_000_000, unit: 'msats', period: 2592000 }]
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const calls: any[][] = []
+    const buyerService = {
+      handleInvoice: async (...args: any[]) => {
+        calls.push(args)
+        return gate
+      },
+    }
+    const invoiceEvent = await makePaidInvoiceEvent()
+
+    startWorker([], { terms, buyerService })
+    await waitFor(() => typeof connection.invoiceOnEvent === 'function')
+
+    for (let index = 0; index <= PEERING_INVOICE_MAX_PENDING_EVENTS + 1; index += 1) {
+      connection.invoiceOnEvent?.(invoiceEvent)
+    }
+
+    await waitFor(() => connection.closeCalls > 0)
+    release?.()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    // The in-flight call finishes, but the 99 queued events were discarded.
+    expect(calls).to.have.length(1)
+  })
+
+  it('closes the connection when the invoice backlog bytes are exceeded', async () => {
+    const terms = [{ amount: 250_000_000, unit: 'msats', period: 2592000 }]
+    const buyerService = {
+      handleInvoice: async () => new Promise<void>(() => undefined),
+    }
+    const invoiceEvent = await makePaidInvoiceEvent()
+    const hugeEvent = {
+      ...invoiceEvent,
+      content: 'x'.repeat(PEERING_INVOICE_MAX_PENDING_EVENT_BYTES),
+    }
+
+    startWorker([], { terms, buyerService })
+    await waitFor(() => typeof connection.invoiceOnEvent === 'function')
+
+    connection.invoiceOnEvent?.(invoiceEvent)
+    connection.invoiceOnEvent?.(hugeEvent)
+
+    await waitFor(() => connection.closeCalls > 0)
   })
 
   it('keeps processing invoices after a malformed event', async () => {
