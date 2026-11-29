@@ -98,8 +98,10 @@ export class PatchAdminSettingsController implements IController {
       // as long as the stored ones at every step, so it can only fail where the first pass already did.
       let mergedNext: Record<string, unknown>
       try {
+        // The seed is the same `merged`, as in the first pass: a replay of `limits.event = {}` leaves
+        // an array an earlier default carried to be copied again, not started empty.
         mergedNext = changes.reduce(
-          (settings, change, index) => setByPath(settings, change.path, applied[index]),
+          (settings, change, index) => setByPath(settings, change.path, applied[index], merged),
           merged,
         )
       } catch (error) {
