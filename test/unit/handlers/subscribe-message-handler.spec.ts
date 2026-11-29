@@ -995,6 +995,21 @@ describe('SubscribeMessageHandler', () => {
       expect(webSocketOnMessageStub).to.have.been.calledWithExactly(['EVENT', subscriptionId, restrictedEvent])
     })
 
+    it('sends a stored event whose first g tag has no value, then EOSE', async () => {
+      isClientSubscribedToEventStub.callThrough()
+      event.tags = [['g'], ['g', 'u4pruydqqvj']] as Event['tags']
+
+      const promise = (handler as any).fetchAndSend(subscriptionId, [{ '#g': ['u4*'] }])
+
+      stream.write(toDbEvent(event))
+      stream.end()
+
+      await promise
+
+      expect(webSocketOnMessageStub.firstCall).to.have.been.calledWithExactly(['EVENT', subscriptionId, event])
+      expect(webSocketOnMessageStub.secondCall).to.have.been.calledWithExactly(['EOSE', subscriptionId])
+    })
+
     it('sends EOSE', async () => {
       const promise = (handler as any).fetchAndSend(subscriptionId, filters)
 
@@ -1084,6 +1099,32 @@ describe('SubscribeMessageHandler', () => {
       const event: Event = { id: 'aa' } as any
 
       expect((SubscribeMessageHandler as any).isClientSubscribedToEvent(filters)(event)).to.be.true
+    })
+
+    it('reads the tags of an event once for all filters', () => {
+      let reads = 0
+      const tags = [
+        ['p', 'a'.repeat(64)],
+        ['e', 'b'.repeat(64)],
+      ].map(
+        (tag) =>
+          new Proxy(tag, {
+            get(target, property, receiver) {
+              if (property === '0' || property === '1') {
+                reads++
+              }
+              return Reflect.get(target, property, receiver)
+            },
+          }),
+      )
+      const filters: SubscriptionFilter[] = [
+        { '#p': ['c'.repeat(64)] },
+        { '#e': ['d'.repeat(64)] },
+        { '#t': ['nostr'] },
+      ]
+
+      expect((SubscribeMessageHandler as any).isClientSubscribedToEvent(filters)({ tags } as any)).to.be.false
+      expect(reads).to.equal(4)
     })
   })
 

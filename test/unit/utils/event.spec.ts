@@ -1,7 +1,10 @@
 import { expect } from 'chai'
+import Sinon from 'sinon'
 import { CanonicalEvent, Event } from '../../../src/@types/event'
 import { ALL_RELAYS, EventKinds, EventTags } from '../../../src/constants/base'
 import {
+  createSubscriptionMatcher,
+  EventTagIndex,
   getEventExpiration,
   isContactListEvent,
   isDeleteEvent,
@@ -21,6 +24,7 @@ import {
   isRequestToVanishEvent,
   isSealEvent,
   isWelcomeRumorEvent,
+  lowerBound,
   serializeEvent,
 } from '../../../src/utils/event'
 
@@ -385,6 +389,216 @@ describe('NIP-12', () => {
     it('keeps #g filter exact when criterion has no wildcard', () => {
       expect(isEventMatchingFilter({ '#g': ['u4pruyd'] })(event)).to.be.false
       expect(isEventMatchingFilter({ '#g': ['u4pruydqqvj'] })(event)).to.be.true
+    })
+  })
+
+  describe('generic tag criteria', () => {
+    const hex = (value: number) => value.toString(16).padStart(64, '0')
+    const withTags = (tags: string[][]): Event =>
+      ({
+        id: 'a'.repeat(64),
+        pubkey: 'b'.repeat(64),
+        created_at: 1,
+        kind: 1,
+        tags,
+        content: '',
+        sig: 'c'.repeat(128),
+      }) as Event
+    const range = (from: number, count: number) => Array.from({ length: count }, (_, index) => hex(from + index))
+
+    const countProbes = (match: () => boolean) => {
+      const sort = Sinon.spy(Array.prototype, 'sort')
+      const has = Sinon.spy(Set.prototype, 'has')
+      const startsWith = Sinon.spy(String.prototype, 'startsWith')
+      sort.resetHistory()
+      try {
+        const matched = match()
+        return { matched, has: has.callCount, startsWith: startsWith.callCount, sort: sort.callCount }
+      } finally {
+        sort.restore()
+        has.restore()
+        startsWith.restore()
+      }
+    }
+
+    const countReads = (tag: string[], onRead: () => void): string[] =>
+      new Proxy(tag, {
+        get(target, property, receiver) {
+          if (property === '0' || property === '1') {
+            onRead()
+          }
+          return Reflect.get(target, property, receiver)
+        },
+      })
+
+    it('probes the smaller of the event values and the filter values', () => {
+      const fewerCriteria = withTags(range(0, 300).map((value) => ['p', value]))
+      expect(countProbes(() => isEventMatchingFilter({ '#p': range(1_000, 100) })(fewerCriteria))).to.deep.equal({
+        matched: false,
+        has: 100,
+        startsWith: 0,
+        sort: 0,
+      })
+
+      const fewerTags = withTags(range(0, 100).map((value) => ['p', value]))
+      expect(countProbes(() => isEventMatchingFilter({ '#p': range(1_000, 300) })(fewerTags))).to.deep.equal({
+        matched: false,
+        has: 100,
+        startsWith: 0,
+        sort: 0,
+      })
+    })
+
+    it('rejects an event against 10,000 criteria with at most 10,000 probes', () => {
+      const event = withTags(range(0, 10_000).map((value) => ['p', value]))
+
+      expect(countProbes(() => isEventMatchingFilter({ '#p': range(20_000, 10_000) })(event))).to.deep.equal({
+        matched: false,
+        has: 10_000,
+        startsWith: 0,
+        sort: 0,
+      })
+    })
+
+    it('sorts the #g values once and compares each prefix once', () => {
+      // Each odd prefix sorts right before an even geohash it does not start.
+      const event = withTags(Array.from({ length: 300 }, (_, index) => ['g', `${100_000 + 2 * index}`]))
+      const tagIndex = new EventTagIndex(event.tags)
+      const prefixes = Array.from({ length: 100 }, (_, index) => `${100_001 + 2 * index}*`)
+      const matches = createSubscriptionMatcher([{ '#g': prefixes }])
+
+      expect(countProbes(() => matches(event, tagIndex))).to.deep.include({ matched: false, startsWith: 100, sort: 1 })
+      expect(countProbes(() => matches(event, tagIndex))).to.deep.include({ matched: false, startsWith: 100, sort: 0 })
+    })
+
+    it('finds the first value not below a target in a logarithmic number of reads', () => {
+      const values = Array.from({ length: 1_024 }, (_, index) => `${100_000 + index}`)
+      let reads = 0
+      const sorted = new Proxy(values, {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && /^\d+$/.test(property)) {
+            reads++
+          }
+          return Reflect.get(target, property, receiver)
+        },
+      })
+
+      expect(lowerBound(sorted, '100500')).to.equal(500)
+      expect(reads).to.be.at.most(11)
+      expect(lowerBound(values, '0')).to.equal(0)
+      expect(lowerBound(values, '100500x')).to.equal(501)
+      expect(lowerBound(values, 'z')).to.equal(1_024)
+    })
+
+    it('reads the tags once for every filter sharing the index', () => {
+      let reads = 0
+      const event = withTags(range(0, 100).map((value) => countReads(['p', value], () => reads++)))
+      const matches = createSubscriptionMatcher(range(1_000, 50).map((value) => ({ '#p': [value] })))
+
+      expect(matches(event)).to.be.false
+      expect(reads).to.equal(200)
+    })
+
+    it('reads changed tags on the next call', () => {
+      const event = withTags([['p', hex(1)]])
+      const isMatch = isEventMatchingFilter({ '#p': [hex(2)] })
+      const matches = createSubscriptionMatcher([{ '#p': [hex(2)] }])
+
+      expect(isMatch(event)).to.be.false
+      expect(matches(event)).to.be.false
+      event.tags[0][1] = hex(2)
+      expect(isMatch(event)).to.be.true
+      expect(matches(event)).to.be.true
+    })
+
+    it('skips a tag without a value', () => {
+      expect(isEventMatchingFilter({ '#g': ['u4*'] })(withTags([['g']]))).to.be.false
+      expect(isEventMatchingFilter({ '#g': ['u4*'] })(withTags([['g'], ['g', 'u4pruydqqvj']]))).to.be.true
+      expect(isEventMatchingFilter({ '#t': ['nostr'] })(withTags([['t'], ['t', 'nostr']]))).to.be.true
+    })
+
+    it('skips malformed tag entries', () => {
+      const event = withTags([{}, 5, null, [{ toString: null }, hex(1)], ['p', hex(1)]] as unknown as string[][])
+
+      expect(isEventMatchingFilter({ '#p': [hex(1)] })(event)).to.be.true
+      expect(isEventMatchingFilter({ '#p': [hex(1)] })({ ...event, tags: null as unknown as Event['tags'] })).to.be
+        .false
+    })
+
+    it('indexes only single-letter tags that have a value', () => {
+      const isMatch = isEventMatchingFilter({ '#p': [hex(1)] })
+      const event = withTags([['p', hex(1)], ['pp', hex(1)], ['client', 'nostream'], ['t']])
+      const set = Sinon.spy(Map.prototype, 'set')
+      let buckets: number
+      try {
+        expect(isMatch(event)).to.be.true
+        buckets = set.callCount
+      } finally {
+        set.restore()
+      }
+
+      expect(buckets).to.equal(1)
+    })
+
+    it('needs a value in common for every tag name in the filter', () => {
+      const isMatch = isEventMatchingFilter({ '#e': [hex(1), hex(2)], '#p': [hex(3)] })
+
+      expect(
+        isMatch(
+          withTags([
+            ['e', hex(2)],
+            ['p', hex(3)],
+          ]),
+        ),
+      ).to.be.true
+      expect(isMatch(withTags([['e', hex(2)]]))).to.be.false
+      expect(
+        isMatch(
+          withTags([
+            ['e', hex(4)],
+            ['p', hex(3)],
+          ]),
+        ),
+      ).to.be.false
+    })
+
+    it('matches only the first value of a tag, under its own case-sensitive name', () => {
+      const event = withTags([
+        ['p', hex(1), hex(2)],
+        ['e', hex(3)],
+        ['P', hex(4)],
+        ['pp', hex(5)],
+      ])
+
+      expect(isEventMatchingFilter({ '#p': [hex(1)] })(event)).to.be.true
+      expect(isEventMatchingFilter({ '#p': [hex(2)] })(event)).to.be.false
+      expect(isEventMatchingFilter({ '#p': [hex(3)] })(event)).to.be.false
+      expect(isEventMatchingFilter({ '#p': [hex(4)] })(event)).to.be.false
+      expect(isEventMatchingFilter({ '#P': [hex(4)] })(event)).to.be.true
+      expect(isEventMatchingFilter({ '#p': [hex(5)] })(event)).to.be.false
+    })
+
+    it('treats a trailing * as a prefix only in #g', () => {
+      expect(isEventMatchingFilter({ '#t': ['bit*'] })(withTags([['t', 'bitcoin']]))).to.be.false
+      expect(isEventMatchingFilter({ '#t': ['bit*'] })(withTags([['t', 'bit*']]))).to.be.true
+    })
+
+    it('matches #g prefixes against every geohash of the event', () => {
+      const event = withTags([
+        ['g', 'u4pruydqqvj'],
+        ['g', 'ezs42'],
+        ['g', 'u4b'],
+      ])
+      const matches = (criteria: string[]) => isEventMatchingFilter({ '#g': criteria })(event)
+
+      expect(matches(['u4pruydqqvj*'])).to.be.true
+      expect(matches(['u4p*'])).to.be.true
+      expect(matches(['e*', 'ez*'])).to.be.true
+      expect(matches(['ezs42', 'zzz*'])).to.be.true
+      expect(matches(['ezs42x*'])).to.be.false
+      expect(matches(['u4c*', 'ezs43*', 'u4pruydqqvk'])).to.be.false
+      expect(matches(['0*'])).to.be.false
+      expect(matches(['zzz*'])).to.be.false
     })
   })
 })

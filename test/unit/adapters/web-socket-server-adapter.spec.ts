@@ -12,6 +12,7 @@ const { expect } = chai
 
 import { WebSocketServerAdapter } from '../../../src/adapters/web-socket-server-adapter'
 import { WebSocketAdapterEvent, WebSocketServerAdapterEvent } from '../../../src/constants/adapter'
+import { EventTagIndex } from '../../../src/utils/event'
 import * as shutdownState from '../../../src/utils/shutdown-state'
 
 describe('WebSocketServerAdapter', () => {
@@ -271,6 +272,38 @@ describe('WebSocketServerAdapter', () => {
       adapter.emit(WebSocketServerAdapterEvent.Broadcast, event)
 
       expect(emitStub).to.have.been.calledWith(WebSocketAdapterEvent.Event, event)
+    })
+
+    it('gives every client of one broadcast the same tag index', async () => {
+      const client1 = createMockClient()
+      const client2 = createMockClient()
+      const emit1 = sandbox.stub()
+      const emit2 = sandbox.stub()
+      webSocketServer.clients = new Set([client1, client2] as any)
+      createWebSocketAdapter.callsFake(([client]: [typeof client1, unknown, unknown]) => ({
+        emit: client === client1 ? emit1 : emit2,
+        getClientId: () => 'test-id',
+        getClientAddress: () => '127.0.0.1',
+      }))
+
+      const connectionCall = webSocketServer.on
+        .getCalls()
+        .find((call: any) => call.args[0] === WebSocketServerAdapterEvent.Connection)
+      const onConnection = connectionCall.args[1]
+      const mockReq = { headers: {}, socket: { remoteAddress: '127.0.0.1' } }
+      await onConnection(client1, mockReq)
+      await onConnection(client2, mockReq)
+
+      const event = { id: 'test', pubkey: 'test', kind: 1, content: '', created_at: 0, sig: 'test', tags: [] }
+      adapter.emit(WebSocketServerAdapterEvent.Broadcast, event)
+
+      expect(emit1).to.have.been.calledOnceWith(
+        WebSocketAdapterEvent.Event,
+        event,
+        Sinon.match.instanceOf(EventTagIndex),
+      )
+      expect(emit2).to.have.been.calledOnce
+      expect(emit2.firstCall.args[2]).to.equal(emit1.firstCall.args[2])
     })
 
     it('skips clients that are not in OPEN state', () => {

@@ -11,8 +11,10 @@ chai.use(chaiAsPromised)
 const { expect } = chai
 
 import { IWebSocketServerAdapter } from '../../../src/@types/adapters'
+import { Tag } from '../../../src/@types/base'
 import { WebSocketAdapter } from '../../../src/adapters/web-socket-adapter'
 import { WebSocketAdapterEvent, WebSocketServerAdapterEvent } from '../../../src/constants/adapter'
+import { EventTagIndex } from '../../../src/utils/event'
 import { markActionableTarget, resetHiddenContentCache } from '../../../src/utils/hidden-content-cache'
 import { Negentropy, NegentropyStorageVector } from '../../../src/utils/negentropy'
 import { peeringTermsHash } from '../../../src/utils/peering-attestation'
@@ -172,6 +174,21 @@ describe('WebSocketAdapter', () => {
       const subs = adapter.getSubscriptions()
       expect(subs.size).to.equal(1)
       expect(subs.get('sub-1')).to.deep.equal([{ kinds: [2] }])
+
+      const event = (kind: number) => ({
+        id: 'a'.repeat(64),
+        pubkey: 'b'.repeat(64),
+        kind,
+        content: 'hello',
+        created_at: 1000000,
+        sig: 'c'.repeat(128),
+        tags: [],
+      })
+      adapter.emit(WebSocketAdapterEvent.Event, event(1))
+      adapter.emit(WebSocketAdapterEvent.Event, event(2))
+
+      expect(client.send).to.have.been.calledOnce
+      expect(JSON.parse(client.send.firstCall.args[0])).to.deep.equal(['EVENT', 'sub-1', event(2)])
     })
   })
 
@@ -1034,6 +1051,90 @@ describe('WebSocketAdapter', () => {
       adapter.emit(WebSocketAdapterEvent.Event, event)
 
       expect(client.send).to.have.been.calledTwice
+    })
+
+    it('compiles a subscription once, not on every event', () => {
+      let reads = 0
+      const criteria = new Proxy(['e'.repeat(64)], {
+        get(target, property, receiver) {
+          if (property === '0') {
+            reads++
+          }
+          return Reflect.get(target, property, receiver)
+        },
+      })
+      adapter.onSubscribed('sub-1', [{ '#p': criteria }])
+
+      const event = {
+        id: 'a'.repeat(64),
+        pubkey: 'b'.repeat(64),
+        kind: 1,
+        content: 'hello',
+        created_at: 1000000,
+        sig: 'c'.repeat(128),
+        tags: [['p', 'f'.repeat(64)]],
+      }
+      for (let count = 0; count < 5; count++) {
+        adapter.emit(WebSocketAdapterEvent.Event, event)
+      }
+
+      expect(reads).to.equal(1)
+      expect(client.send).not.to.have.been.called
+    })
+
+    it('reads the tags of an event once for every subscription sharing its tag index', () => {
+      let reads = 0
+      const tags = [
+        ['p', 'f'.repeat(64)],
+        ['t', 'nostr'],
+      ].map(
+        (tag) =>
+          new Proxy(tag, {
+            get(target, property, receiver) {
+              if (property === '0' || property === '1') {
+                reads++
+              }
+              return Reflect.get(target, property, receiver)
+            },
+          }),
+      )
+      adapter.onSubscribed('sub-1', [{ '#p': ['e'.repeat(64)] }])
+      adapter.onSubscribed('sub-2', [{ '#t': ['bitcoin'] }, { '#p': ['d'.repeat(64)] }])
+
+      const event = {
+        id: 'a'.repeat(64),
+        pubkey: 'b'.repeat(64),
+        kind: 1,
+        content: 'hello',
+        created_at: 1000000,
+        sig: 'c'.repeat(128),
+        tags,
+      }
+      const tagIndex = new EventTagIndex(tags as Tag[])
+      adapter.emit(WebSocketAdapterEvent.Event, event, tagIndex)
+      adapter.emit(WebSocketAdapterEvent.Event, event, tagIndex)
+
+      expect(reads).to.equal(4)
+      expect(client.send).not.to.have.been.called
+    })
+
+    it('keeps delivering when an event has a tag without a value or a malformed tag', () => {
+      adapter.onSubscribed('sub-1', [{ '#g': ['u4*'] }])
+      adapter.onSubscribed('sub-2', [{ '#p': ['f'.repeat(64)] }])
+
+      const event = {
+        id: 'a'.repeat(64),
+        pubkey: 'b'.repeat(64),
+        kind: 1,
+        content: 'hello',
+        created_at: 1000000,
+        sig: 'c'.repeat(128),
+        tags: [['g'], {}, [{ toString: null }, 'f'.repeat(64)], ['p', 'f'.repeat(64)]],
+      }
+      adapter.emit(WebSocketAdapterEvent.Event, event)
+
+      expect(client.send).to.have.been.calledOnce
+      expect(JSON.parse(client.send.firstCall.args[0])).to.deep.equal(['EVENT', 'sub-2', event])
     })
 
     it('does not send when socket is not OPEN', () => {

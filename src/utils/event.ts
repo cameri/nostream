@@ -7,7 +7,7 @@ import { EventKindsRange } from '../@types/settings'
 import { SubscriptionFilter } from '../@types/subscription'
 import { WebSocketServerAdapterEvent } from '../constants/adapter'
 import { ALL_RELAYS, EventKinds, EventTags } from '../constants/base'
-import { isGenericTagQuery, isGeohashPrefixCriterion, stripGeohashPrefixWildcard } from './filter'
+import { isGenericTagName, isGenericTagQuery, isGeohashPrefixCriterion, stripGeohashPrefixWildcard } from './filter'
 import { getLeadingZeroBits } from './proof-of-work'
 import { deriveFromSecret } from './secret'
 import { fromBuffer } from './transform'
@@ -36,24 +36,118 @@ export const isEventKindOrRangeMatch =
   (item: EventKinds | EventKindsRange) =>
     typeof item === 'number' ? item === kind : kind >= item[0] && kind <= item[1]
 
-export const isEventMatchingFilter =
-  (filter: SubscriptionFilter) =>
-  (event: Event): boolean => {
-    const startsWith = (input: string) => (prefix: string) => input.startsWith(prefix)
-    const isMatchingGenericTagCriterion =
-      (key: string, criterion: string) =>
-      (tag: Tag): boolean => {
-        const [, tagName] = key
-        if (tag[0] !== tagName) {
-          return false
-        }
+interface TagCriteria {
+  values: Set<string>
+  prefixes: string[]
+}
 
-        if (isGeohashPrefixCriterion(key, criterion)) {
-          return tag[1].startsWith(stripGeohashPrefixWildcard(criterion))
-        }
+interface TagValues {
+  values: Set<string>
+  sorted?: string[]
+}
 
-        return tag[1] === criterion
+export const lowerBound = (sorted: string[], target: string): number => {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (sorted[middle] < target) {
+      low = middle + 1
+    } else {
+      high = middle
+    }
+  }
+  return low
+}
+
+/**
+ * Each single-letter tag's first value, grouped by name: what NIP-01 tag filters match against.
+ * Built once and never refreshed: share it only while the tags cannot change, e.g. one broadcast.
+ */
+export class EventTagIndex {
+  private index: Map<string, TagValues> | undefined
+
+  public constructor(private readonly tags: Tag[]) {}
+
+  public intersects(name: string, criteria: TagCriteria): boolean {
+    const tagValues = this.getIndex().get(name)
+    if (!tagValues) {
+      return false
+    }
+
+    const [smaller, larger] =
+      criteria.values.size <= tagValues.values.size
+        ? [criteria.values, tagValues.values]
+        : [tagValues.values, criteria.values]
+    for (const value of smaller) {
+      if (larger.has(value)) {
+        return true
       }
+    }
+
+    if (!criteria.prefixes.length) {
+      return false
+    }
+
+    // Values starting with a prefix sort together, from the first value not below it.
+    if (!tagValues.sorted) {
+      tagValues.sorted = [...tagValues.values].sort()
+    }
+    const sorted = tagValues.sorted
+    return criteria.prefixes.some((prefix) => {
+      const candidate = sorted[lowerBound(sorted, prefix)]
+      return candidate !== undefined && candidate.startsWith(prefix)
+    })
+  }
+
+  private getIndex(): Map<string, TagValues> {
+    if (!this.index) {
+      this.index = new Map()
+      for (const tag of Array.isArray(this.tags) ? this.tags : []) {
+        if (!Array.isArray(tag)) {
+          continue
+        }
+        const [name, value] = tag
+        if (typeof name !== 'string' || typeof value !== 'string' || !isGenericTagName(name)) {
+          continue
+        }
+        const tagValues = this.index.get(name)
+        if (tagValues) {
+          tagValues.values.add(value)
+        } else {
+          this.index.set(name, { values: new Set([value]) })
+        }
+      }
+    }
+    return this.index
+  }
+}
+
+const compileTagCriteria = (filter: SubscriptionFilter): Map<string, TagCriteria> => {
+  const tagCriteria = new Map<string, TagCriteria>()
+  for (const [key, criteria] of Object.entries(filter)) {
+    if (!isGenericTagQuery(key) || !Array.isArray(criteria)) {
+      continue
+    }
+
+    const compiled: TagCriteria = { values: new Set(), prefixes: [] }
+    for (const criterion of criteria as string[]) {
+      if (isGeohashPrefixCriterion(key, criterion)) {
+        compiled.prefixes.push(stripGeohashPrefixWildcard(criterion))
+      } else {
+        compiled.values.add(criterion)
+      }
+    }
+    tagCriteria.set(key[1], compiled)
+  }
+  return tagCriteria
+}
+
+const compileFilter = (filter: SubscriptionFilter) => {
+  const tagCriteria = compileTagCriteria(filter)
+
+  return (event: Event, tagIndex: EventTagIndex): boolean => {
+    const startsWith = (input: string) => (prefix: string) => input.startsWith(prefix)
 
     // NIP-01: Basic protocol flow description
 
@@ -94,16 +188,10 @@ export const isEventMatchingFilter =
     // NIP-01: Support #e and #p tags
     // NIP-12: Support generic tag queries
 
-    if (
-      Object.entries(filter)
-        .filter(([key, criteria]) => isGenericTagQuery(key) && Array.isArray(criteria))
-        .some(([key, criteria]) => {
-          return !event.tags.some((tag) =>
-            criteria.some((criterion) => isMatchingGenericTagCriterion(key, criterion)(tag)),
-          )
-        })
-    ) {
-      return false
+    for (const [name, criteria] of tagCriteria) {
+      if (!tagIndex.intersects(name, criteria)) {
+        return false
+      }
     }
 
     // NIP-50
@@ -117,6 +205,18 @@ export const isEventMatchingFilter =
 
     return true
   }
+}
+
+export const isEventMatchingFilter = (filter: SubscriptionFilter) => {
+  const matches = compileFilter(filter)
+  return (event: Event): boolean => matches(event, new EventTagIndex(event.tags))
+}
+
+export const createSubscriptionMatcher = (filters: SubscriptionFilter[]) => {
+  const matchers = filters.map(compileFilter)
+  return (event: Event, tagIndex = new EventTagIndex(event.tags)): boolean =>
+    matchers.some((matches) => matches(event, tagIndex))
+}
 
 export const getEventHash = async (event: Event | UnidentifiedEvent | UnsignedEvent): Promise<string> => {
   const id = await secp256k1.utils.sha256(Buffer.from(JSON.stringify(serializeEvent(event))))

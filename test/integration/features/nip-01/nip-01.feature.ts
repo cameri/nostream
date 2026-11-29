@@ -129,6 +129,20 @@ When(
 )
 
 When(
+  /^(\w+) sends a text_note event with content "([^"]+)" and a tag (\w) without a value before tag (\w) "([^"]+)"$/,
+  async function (name: string, content: string, emptyTag: string, tag: string, value: string) {
+    const ws = this.parameters.clients[name] as WebSocket
+    const { pubkey, privkey } = this.parameters.identities[name]
+
+    const tags = [[emptyTag], [tag, value]] as Event['tags']
+    const event: Event = await createEvent({ pubkey, kind: 1, content, tags }, privkey)
+
+    await sendEvent(ws, event)
+    this.parameters.events[name].push(event)
+  },
+)
+
+When(
   /^(\w+) sends a text_note event with content "([^"]+)" and tags (\w) "([^"]+)" and (\w) "([^"]+)"$/,
   async function (name: string, content: string, tag1: string, value1: string, tag2: string, value2: string) {
     const ws = this.parameters.clients[name] as WebSocket

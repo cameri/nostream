@@ -19,7 +19,7 @@ import { ContextMetadataKey } from '../constants/base'
 import { createLogger } from '../factories/logger-factory'
 import { messageSchema } from '../schemas/message-schema'
 import { recordWebsocketConnectionClosed, recordWebsocketConnectionOpened } from '../telemetry/event-metrics'
-import { isEventMatchingFilter } from '../utils/event'
+import { createSubscriptionMatcher, EventTagIndex } from '../utils/event'
 import { isHidden } from '../utils/hidden-content-cache'
 import { getRemoteAddress } from '../utils/http'
 import {
@@ -78,7 +78,10 @@ export class WebSocketAdapter extends EventEmitter implements IWebSocketAdapter 
   private clientAddress: SocketAddress
   private alive: boolean
   private pendingSend: Promise<void> | undefined
-  private subscriptions: Map<SubscriptionId, SubscriptionFilter[]>
+  private subscriptions: Map<
+    SubscriptionId,
+    { filters: SubscriptionFilter[]; isMatch: ReturnType<typeof createSubscriptionMatcher> }
+  >
   private readonly subscriptionExpiries = new Map<SubscriptionId, { timer: NodeJS.Timeout; token: symbol }>()
   private readonly session: Nip42SessionManager
   /** Configured peering peer proven by AUTH on this socket, if any. */
@@ -165,7 +168,7 @@ export class WebSocketAdapter extends EventEmitter implements IWebSocketAdapter 
     logger('client %s subscribed %s to %o', this.clientId, subscriptionId, filters)
     // Reusing an id starts a new subscription; the old expiry must not close it.
     this.clearSubscriptionExpiry(subscriptionId)
-    this.subscriptions.set(subscriptionId, filters)
+    this.subscriptions.set(subscriptionId, { filters, isMatch: createSubscriptionMatcher(filters) })
   }
 
   public setSubscriptionExpiry(
@@ -262,7 +265,7 @@ export class WebSocketAdapter extends EventEmitter implements IWebSocketAdapter 
     }
   }
 
-  public onSendEvent(event: Event): void {
+  public onSendEvent(event: Event, tagIndex = new EventTagIndex(event.tags)): void {
     // NIP-42: don't broadcast restricted-kind events to unauthorized clients.
     const isReadAuthorized = createReadAuthorizationGuard(this.settings(), () => this.session.getAuthenticatedPubkeys())
     if (!isReadAuthorized(event)) {
@@ -277,8 +280,8 @@ export class WebSocketAdapter extends EventEmitter implements IWebSocketAdapter 
       return
     }
 
-    this.subscriptions.forEach((filters, subscriptionId) => {
-      if (filters.map(isEventMatchingFilter).some((isMatch) => isMatch(event))) {
+    this.subscriptions.forEach(({ isMatch }, subscriptionId) => {
+      if (isMatch(event, tagIndex)) {
         logger('sending event to client %s: %o', this.clientId, event)
         this.sendMessage(createOutgoingEventMessage(subscriptionId, event))
       }
@@ -333,7 +336,9 @@ export class WebSocketAdapter extends EventEmitter implements IWebSocketAdapter 
   }
 
   public getSubscriptions(): Map<string, SubscriptionFilter[]> {
-    return new Map(this.subscriptions)
+    const subscriptions = new Map<string, SubscriptionFilter[]>()
+    this.subscriptions.forEach(({ filters }, subscriptionId) => subscriptions.set(subscriptionId, filters))
+    return subscriptions
   }
 
   public drainAndClose(reason = 'relay shutting down'): void {
