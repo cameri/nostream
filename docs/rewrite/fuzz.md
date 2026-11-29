@@ -1,0 +1,207 @@
+# Fuzzing the four untrusted-input parsers
+
+`fuzz/` is a cargo-fuzz crate of its own that builds one libFuzzer target per parser the relay
+must not be talked into a panic by. It is a development tool: nothing in the daemon, the
+services or the test suite builds it, and no campaign runs in CI.
+
+| target | parser | entry point |
+|---|---|---|
+| `client_frame` | NIP-01 client frame | `nostream_core::messages::decode` (`crates/nostream-core/src/messages.rs:383`) |
+| `filter` | REQ/COUNT filter | `nostream_core::filter::validate_filter` (`crates/nostream-core/src/filter.rs:251`) |
+| `settings` | settings loader | `nostream_config::load` (`crates/nostream-config/src/load.rs:390`) |
+| `nip11` | NIP-11 identity and document | `nostream_relay::nip11::parse_relay_pubkey` and `nostream_relay::nip11::document` (`crates/nostream-relay/src/nip11.rs:198`, `:106`) |
+
+The first two are fed raw websocket text frames, the third the bytes of an operator's settings
+file, and the fourth the string an operator writes into `info.pubkey`/`info.self` plus a
+settings document. Nothing here is a copy of a parser: each target path-depends on the
+workspace crate that owns it (`fuzz/Cargo.toml`), so a change under `crates/` is what a
+campaign exercises.
+
+## Environment
+
+Every `cargo fuzz` command on this host runs with the rustup proxies first on `PATH`, the
+rustup home that holds the nightly, and no `CARGO_TARGET_DIR`:
+
+```
+export PATH=/home/node/.cargo/bin:$PATH
+export RUSTUP_HOME=/home/node/.cargo/rustup
+unset CARGO_TARGET_DIR
+```
+
+- `/home/node/.cargo/bin` holds the `cargo`/`rustc` proxies: they are what read the
+  `rust-toolchain.toml` of the directory a command starts in. Putting the pinned stable
+  toolchain's own `bin` directory first instead makes `cargo fuzz build` fail with "the option
+  `Z` is only accepted on the nightly compiler".
+- `RUSTUP_HOME` must be exported. Unset, rustup resolves the profile home, which holds only the
+  repository pin, and reports that `nightly-2026-08-21` is not installed.
+- `CARGO_TARGET_DIR` must be unset. With it set, the target executables land under
+  `$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/` instead of `fuzz/target`, and the paths
+  below are wrong.
+
+`cargo install` puts `cargo-fuzz` in `$CARGO_HOME/bin` (`~/.cargo/bin` by default), which has to
+be on `PATH` as well.
+
+## Install the tool
+
+Once per machine:
+
+```
+cargo install cargo-fuzz --version 0.13.2 --locked
+```
+
+The tool is cargo-fuzz 0.13.2, the version these runs were taken with; `cargo fuzz --version`
+prints it. Recon could not install it and the red team's probes ran a throwaway copy, so the
+campaigns recorded in the job's `build.md` are the tool's first real use in this repository.
+
+## Why every command runs from `fuzz/`, and never names a version
+
+`cd fuzz` first, always. rustup resolves a toolchain pin from the working directory, so
+`fuzz/rust-toolchain.toml` is what selects the nightly, and a command started at the repository
+root never sees it.
+
+The crate carries its own pin because cargo-fuzz always emits `-Zsanitizer=address`, and the
+repository pin (`rust-toolchain.toml` → `1.99.1`) is a stable rustc that rejects `-Z` and has
+no `-Csanitizer` at all. The channel is `nightly-2026-08-21`; it is named here once, in
+`fuzz/rust-toolchain.toml`. No command passes a toolchain name or `+toolchain` — the
+repository's rule is that the pin file is the one place a toolchain moves.
+
+## Seeds
+
+`fuzz/seeds/<target>/` holds the hand-written inputs each target starts from, and each is a
+case the crate's own tests already use (the target's doc comment names the invariant). The
+generated corpus is not committed: `fuzz/corpus/` is ignored, and the runbook's commands copy
+the seeds into it, one directory per target:
+
+```
+cd fuzz
+for t in client_frame filter settings nip11; do
+  mkdir -p corpus/$t
+  cp -n seeds/$t/* corpus/$t/
+done
+```
+
+`fuzz/Cargo.toml`, `fuzz/Cargo.lock`, `fuzz/rust-toolchain.toml` and `fuzz/seeds/**` are
+committed; `fuzz/target/`, `fuzz/corpus/` and `fuzz/artifacts/` are ignored.
+
+## Build
+
+From `fuzz/`, with the environment above:
+
+```
+cargo fuzz build client_frame
+cargo fuzz build filter
+cargo fuzz build settings
+cargo fuzz build nip11
+```
+
+`cargo fuzz list` prints exactly those four names. The binaries land under
+`fuzz/target/x86_64-unknown-linux-gnu/release/`. A cold build of `client_frame` (the
+`nostream-core` target) takes about 41 s; `nip11` links `nostream-relay` and took 1 m 48 s in
+the red team's probe.
+
+## Run a short campaign
+
+From `fuzz/`, after the seeds are copied:
+
+```
+cargo fuzz run client_frame corpus/client_frame -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run filter corpus/filter -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run settings corpus/settings -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run nip11 corpus/nip11 -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+```
+
+The flags are the bounds, enforced by libFuzzer rather than by a timer in the harness:
+
+- `-max_len=131072` is the socket's own payload bound (`DEFAULT_MAX_PAYLOAD`,
+  `crates/nostream-relay/src/transport.rs:28`; `network.maxPayloadSize` overrides it);
+- `-timeout=10` and `-rss_limit_mb=2048` turn a hang or an unbounded allocation into a finding
+  instead of a run that is merely slow.
+
+A clean run exits 0, prints a `Done <N> runs in <S> second(s)` line and leaves an empty
+`fuzz/artifacts/<target>/`. A finding is a **file** in that directory, not the directory
+itself: `cargo fuzz run` creates the empty directory on a clean run.
+
+### What 60 s is, and is not
+
+It is a smoke test: every committed seed is executed, then the mutator explores for a minute.
+It is not a campaign. libFuzzer grows its input length limit from the seeds, so a 60 s run
+reaches a few KiB of input — measured 87 to 4190 across the four targets — nowhere near the
+128 KiB `-max_len` bound. The flag bounds the run; the smoke test does not approach it.
+
+The `INITED cov:`/`ft:` figures on the first line are recorded for trend, not as a guard: a
+stub body (`let _ = data.len();`) already measures `INITED cov: 14`, so a figure above zero
+proves nothing on its own. What proves the parser is reached is the target body itself (the
+job's criteria grep for the call), and a figure near the stub baseline is the signal that the
+call was optimised away or gated off.
+
+## What a finding means
+
+An artifact file under `fuzz/artifacts/<target>/` is a crashing or hanging input. It is never
+committed. Either the parser is fixed in the same change with the input added as a regression
+case (and then the artifact becomes part of the explanation in the PR), or the input's bytes,
+its sha256 and the issue filed for it are recorded and the artifact attached to that issue.
+
+A finding above the 128 KiB payload bound is not production-reachable: the transport refuses a
+larger frame before any parser sees it. It is still a bug worth fixing, but it cannot be a
+denial of service against the relay.
+
+## The longer campaign (written, not run)
+
+The 24-hour campaign is deliberately not started here: this sandbox has no spare cores for it,
+and the host that does — `tauceti` — is the subject of #871's runbook, which has not been
+agreed with its owner. The gate is that runbook and the operator's word, in that order. Nothing
+in this document starts it.
+
+When the gate opens, the procedure is the short campaign with the budget raised and the corpus
+kept: the same four commands, `-max_total_time` replaced by a wall-clock budget the host can
+afford (start with `-max_total_time=86400`), run one target at a time, each in its own
+`screen`/`systemd` unit, with `fuzz/artifacts` watched for files. The corpus directories
+accumulate across runs, so copy them back into the tree only as `fuzz/seeds/` additions that a
+review has seen; `fuzz/corpus/` stays ignored.
+
+## CI: one compile check
+
+`rust-checks` runs one step over the crate:
+
+```
+cd fuzz && cargo check
+```
+
+It compiles only — no campaign, no corpus upload, no scheduled run: a campaign costs minutes
+per target and is nondeterministic, which is not what a PR gate is for. The step exists so the
+crate cannot rot between campaigns: a change to a parser or a dependency that breaks it fails
+the PR that made it, instead of surfacing at the next campaign.
+
+The same change adds `fuzz/**` to the `rust` path filter, so a PR that touches only the fuzz
+crate runs `rust-checks` (it previously ran no Rust job). The cost is stated: a `fuzz/**`-only
+PR now triggers the whole Rust job, and that job installs `nightly-2026-08-21` on any run —
+including PRs that change `crates/**`.
+
+## The two premises this replaced
+
+1. **The NIP-11 generator is not reachable from a socket.** `nostream_relay::nip11::document`
+   has one non-test caller, the MCP server's `status_payload`
+   (`crates/nostream-mcp/src/server.rs:1045`), and that server is served over stdio only
+   (`crates/nostreamd/src/mcp_stdio.rs:109`); the module's own docs say the HTTP surface is
+   shut. Its input is a typed `Settings`. So the fourth target is not a byte parser: it fuzzes
+   the one string the module parses — `info.pubkey`/`info.self` through `parse_relay_pubkey` —
+   and uses the same bytes as a settings document for a panic harness over `document`.
+2. **`cargo fuzz build` cannot succeed on the repository's pinned toolchain.** cargo-fuzz emits
+   `-Zsanitizer`, the pin is a stable, and the stable rejects `-Z`. Hence the crate's own
+   `nightly-2026-08-21` pin, which changes nothing outside `fuzz/`.
+
+## The four targets, one line each
+
+- `client_frame`: `decode` never panics; an accepted REQ/COUNT carries a 1..=256-character
+  subscription id and 1..=10 filters.
+- `filter`: `validate_filter` never panics; an accepted filter's `ids`/`authors` are 4..=64
+  lowercase-hex characters and its tag keys are `#` plus one ASCII letter; a refusal carries at
+  least one issue.
+- `settings`: `load` returns `Ok` and never reports issues without having substituted the
+  defaults; a document the loader cannot parse, or one that is neither null nor a mapping, must
+  come back with `used_defaults = true` — the liveness check that a harness planting the file
+  where `load` does not read it cannot pass.
+- `nip11`: `parse_relay_pubkey` accepts only 64 hex characters or an `npub1…` form (and the key
+  round-trips), refuses everything else, and errors only on a malformed `npub`; `document`
+  never panics or fails to serialise, and its advertised `min_pow_difficulty` lies within
+  `[floorBits, ceilingBits]` when adaptive proof-of-work is enabled.
