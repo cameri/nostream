@@ -33,9 +33,13 @@ OTLP feature returns `NotImplemented`, and the name contract ADR 0001, decision 
 implementation behind it at this commit.
 
 Three numbers #595 asks for cannot be kept honestly here. `nostream_db_query_duration_seconds`
-has no instrument: `EventRepository` is a 42-method trait, and the daemon composes the
-`unavailable` store seams, so every sample would time a failure. `nostream_process_*` has no
-source in any daemon crate, and the capture's own values are host load and a V8 heap reading.
+has no instrument: `EventRepository` is a 20-method trait with nothing wrapping its calls, so
+timing it means a decorator over all 20, which this row does not add. The daemon does serve from
+a real store — the backend `eventStore.backend` names, opened in
+`crates/nostreamd/src/stores.rs` since #1206 — so such a sample would time a real query at this
+branch's base, `1514e7f2`; on the tree before #1206, which composed the `unavailable` store
+seams, every sample would have timed a failure instead. `nostream_process_*` has no source in
+any daemon crate, and the capture's own values are host load and a V8 heap reading.
 
 ## Decisions
 
@@ -60,12 +64,15 @@ carries none of the admin's protections.
 
 The credential is a bearer token from `METRICS_TOKEN`, compared in constant time: equal lengths,
 then one XOR-accumulated loop over the bytes. The switch is `METRICS_ENABLED`, off unless the
-value is exactly `true` or `1`, case-sensitively; both are read once at the daemon's edge and the
+value is exactly `true` or `1`, case-sensitively; both are read once at the daemon's edge, so
+changing either — rotating the token included — is a restart rather than a reload, and the
 parsed state is what the router receives. The arms are decided in one order: an unregistered
 endpoint answers `404` without reading a header; an enabled endpoint with no configured token,
 no `Authorization` header, no `Bearer ` prefix, or a mismatched token answers the same
 `401 {"error":"Unauthorized"}`. An enabled endpoint with no token therefore refuses everything
-rather than falling back to `404`, because `404` would tell an operator the path is wrong.
+rather than falling back to `404`, because `404` would tell an operator the path is wrong. What a
+scrape discloses is aggregate counts and the two label sets — connections, event kinds and
+rejection reasons — never an event's content, a client address or a credential.
 
 Neither existing credential can serve a scraper. The session cookie is a 24 h HMAC token with no
 server-side revocation: a scrape configuration holding one stops working within a day, and a
@@ -102,10 +109,10 @@ unimplemented, so nothing reads both names today; a later exporter must keep the
 mind rather than treat the two as one series.
 
 Three families #595 lists are not here, for the reasons the Context gives: no
-`nostream_db_query_duration_seconds` (no instrument, and the daemon's stores return errors),
-no `nostream_process_cpu_load_percent` or `nostream_process_memory_used_mb` (no source in any
-daemon crate). `/stats` is not here either: it is the console's document-handler family, which is
-still stubbed, and console-parity work belongs to another row.
+`nostream_db_query_duration_seconds` (no instrument — nothing wraps the repository calls to
+time them), no `nostream_process_cpu_load_percent` or `nostream_process_memory_used_mb` (no
+source in any daemon crate). `/stats` is not here either: it is the console's document-handler
+family, which is still stubbed, and console-parity work belongs to another row.
 
 **Cost:** the encoder and its escaping are the tree's to keep correct, and a Prometheus scrape has
 no way to ask for a different format — OpenMetrics or protobuf would be a rewrite of this module.
@@ -129,10 +136,14 @@ no EOSE and records none.
 
 **Cost:** every counter is a relay-crate fact, and the admin crate reads it across a dependency
 rather than owning a registry; the AUTH carve-out is a second send method that a future handler
-could bypass, and only the counters' tests pin it; and `nostream_events_accepted_total` reads `0`
-in the daemon at this commit, because every EVENT is answered `error: unable to process event`
-until #1206 wires the stores. That zero is an honest measurement, not a stub, and a dashboard
-built on it stays flat until then.
+could bypass, and only the counters' tests pin it — without it a successful AUTH's `true` reply
+would go through `send_ok` and count as an accepted event; and `nostream_events_accepted_total`
+only ever counts what `HandlerContext::send_ok` decides, so a process that answers every EVENT
+`error: unable to process event` reports `0`. This branch's base, `1514e7f2`, sits on #1206 and
+serves from the store `eventStore.backend` names (`crates/nostreamd/src/stores.rs`), so a daemon
+built from it reports real accepted traffic; the `0` is what the pre-#1206 tree's `unavailable`
+seams produced. On such a process the zero is an honest measurement, not a stub, and a dashboard
+pointed at it stays flat.
 
 ## Consequences
 
@@ -144,9 +155,9 @@ the shipped document is still the schema for `validate_document` and the default
 What does not move: `ADMIN_ROUTES` is still the capture's thirty routes, the SSE stream at
 `<prefix>/admin/metrics` is unchanged, the console assets and `resources/admin/**` are untouched,
 and `admin.enabled` still gates every admin path and nothing else. The admin's `unavailable`
-snapshot and the OTLP export are a later row's work, as are Grafana artefacts, scrape
-configurations and the store wiring (#1206) that would make the accepted counter real outside the
-tests.
+snapshot and the OTLP export are a later row's work, as are Grafana artefacts and scrape
+configurations; the store wiring (#1206) has landed, so the accepted and rejected families read
+the store the daemon actually serves from rather than a zero.
 
 The observability path #595 proposed — an OTel `MetricsStore` exported through a collector — is
 not this endpoint's path. Operators who already run Prometheus point a scrape at this route and

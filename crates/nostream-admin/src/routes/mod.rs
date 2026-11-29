@@ -182,7 +182,8 @@ pub fn axum_path(path: &str) -> String {
     converted
 }
 
-/// Builds the whole admin surface under `<prefix>/admin`.
+/// Builds the whole admin surface under `<prefix>/admin`, and the scrape route at
+/// `<prefix>/metrics` when the composition root enabled it.
 ///
 /// The prefix is fixed here, when the router is built: a page whose scripts were rewritten for
 /// a prefix the routes are not mounted at would `404` (D10). `nostream-admin` does not bind a

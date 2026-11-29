@@ -217,9 +217,10 @@ impl Relay {
         &self.hidden
     }
 
-    /// The process-wide bound on queued outbound payload bytes. The counter it carries is what
-    /// a metrics exporter would read once the admin `/metrics` route is implemented; the warn
-    /// line on a refusal is what an operator has today (ADR 0008).
+    /// The process-wide bound on queued outbound payload bytes, and the accounted and refusal
+    /// counters it carries. The transport tests read it; the scrape endpoint (ADR 0021) renders
+    /// none of it — the frame-budget families are outside its seven — and the warn line on a
+    /// refusal is what an operator has today (ADR 0008).
     pub fn frame_budget(&self) -> &Arc<FrameBudget> {
         &self.frame_budget
     }

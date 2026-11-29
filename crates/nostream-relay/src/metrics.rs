@@ -7,10 +7,9 @@
 //!
 //! **Counted here:** accepted connections, the events received per kind, the event handler's
 //! verdicts, the live subscriptions, and the time from a `REQ` to its `EOSE`. **Not counted
-//! here:** database query latency (no instrument exists; the daemon's stores are the
-//! `unavailable` seams), process CPU and memory (no crate in the daemon reads them), and the
-//! admin consult's SSE snapshot and OTLP export, which stay `nostream-admin`'s and
-//! `nostreamd`'s.
+//! here:** database query latency (no instrument exists — nothing wraps the repository calls
+//! to time them), process CPU and memory (no crate in the daemon reads them), and the admin
+//! consult's SSE snapshot and OTLP export, which stay `nostream-admin`'s and `nostreamd`'s.
 //!
 //! The labels are two closed vocabularies: the event kind as a decimal string, capped at
 //! [`MAX_KIND_LABELS`] distinct kinds with an `other` overflow, and the rejection reason's
