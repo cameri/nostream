@@ -32,7 +32,7 @@ tree's mechanism for this class of work is plain in-process atomics behind narro
 OTLP feature returns `NotImplemented`, and the name contract ADR 0001, decision 9 states has no
 implementation behind it at this commit.
 
-Two numbers #595 asks for cannot be kept honestly here. `nostream_db_query_duration_seconds`
+Three numbers #595 asks for cannot be kept honestly here. `nostream_db_query_duration_seconds`
 has no instrument: `EventRepository` is a 42-method trait, and the daemon composes the
 `unavailable` store seams, so every sample would time a failure. `nostream_process_*` has no
 source in any daemon crate, and the capture's own values are host load and a V8 heap reading.
@@ -94,6 +94,12 @@ constants: the event kind in decimal, capped at 1024 distinct kinds with an `oth
 the rejection reason's prefix from twelve names, with `expired` for the bare `event is expired`
 and `other` for anything unrecognised. Labeled families print only the values observed at least
 once.
+
+One name departs from the capture's: this endpoint's connections gauge is
+`nostream_connections_active`, while the TS tree emits `nostream_websocket_connections`
+(`src/utils/admin-metrics.ts:33`) for the same number. The OTLP/SSE path is untouched and
+unimplemented, so nothing reads both names today; a later exporter must keep the difference in
+mind rather than treat the two as one series.
 
 Three families #595 lists are not here, for the reasons the Context gives: no
 `nostream_db_query_duration_seconds` (no instrument, and the daemon's stores return errors),
