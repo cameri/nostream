@@ -1,5 +1,5 @@
 //! AC5, AC29, AC30, AC33, AC36, AC37 — the stdio mode in the real binary: the flag, the JSON-RPC
-//! stream, the banner's stream, the absent socket, the exit code, the unwired store's answer, the
+//! stream, the banner's stream, the absent socket, the exit code, the store the mode opens, the
 //! ways the mode refuses to start with a credential it cannot accept, and the payments refusal
 //! that belongs to the relay path rather than to this door.
 //!
@@ -10,10 +10,10 @@
 //! | `settings_get_answers_redacted_over_stdio` | a real call answers the redacted document |
 //! | `the_mode_binds_no_socket` | the dialogue completes while the port the flag names is held by the test |
 //! | `the_process_exits_zero_on_stdin_eof` | closing stdin ends the process with `0` |
-//! | `the_store_backed_tools_report_the_unwired_store` | `list_events` answers the store's own `NotImplemented` message, not an empty list |
-//! | `the_write_tools_report_the_unwired_store` | both write tools reach the unwired store and answer its message, rather than a protocol error |
-//! | `the_store_family_tools_report_the_unwired_store` | the five store-family tools reach the unwired store and answer its message |
-//! | `the_maintenance_tools_report_the_unwired_store` | `maintenance_run` reaches the unwired store and answers its message while `maintenance_last_run` answers `{"run": null}` |
+//! | `the_store_backed_tools_read_the_opened_store` | `list_events` reads the LMDB store the mode opened: an empty page, not an error |
+//! | `the_write_tools_reach_the_opened_store` | both write tools reach the opened store; a delete of an unknown id is the store's `not_found` |
+//! | `the_store_family_tools_write_through_to_the_opened_store` | the store-family tools reach the opened store, and a user admitted by one process is admitted when a second reads it |
+//! | `the_maintenance_tools_run_against_the_opened_store` | `maintenance_run` completes over the opened store and `maintenance_last_run` answers its record |
 //! | `the_help_text_names_the_credential` | `--help` names the two flags, the document's shape and scopes, the file rule and the retired variable |
 //! | `a_console_session_token_in_the_environment_refuses_to_start` | the retired variable is named rather than ignored, even when it carries a token the console would accept |
 //! | `a_group_readable_token_file_refuses_to_start` | mode 0644 fails the start, and the message names both modes |
@@ -77,6 +77,8 @@ fn write_private(path: &Path, contents: &str) {
 struct Prepared {
     _temp: tempfile::TempDir,
     config_dir: PathBuf,
+    /// The LMDB root the mode opens (#1206): the door reads and writes a real store.
+    data_dir: PathBuf,
     token: PathBuf,
 }
 
@@ -88,15 +90,17 @@ impl Prepared {
         std::fs::write(
             config_dir.join("settings.yaml"),
             format!(
-                "info:\n  name: Example\n  relay_url: ws://127.0.0.1:8008\nadmin:\n  enabled: true\n  passwordHash: \"{PASSWORD_HASH}\"\n"
+                "info:\n  name: Example\n  relay_url: ws://127.0.0.1:8008\nadmin:\n  enabled: true\n  passwordHash: \"{PASSWORD_HASH}\"\neventStore:\n  backend: lmdb\n"
             ),
         )
         .unwrap();
         let token = temp.path().join("admin-token.json");
         write_private(&token, &token_document(&["write"]));
+        let data_dir = temp.path().join("data");
         Self {
             _temp: temp,
             config_dir,
+            data_dir,
             token,
         }
     }
@@ -114,7 +118,7 @@ impl Prepared {
     }
 
     /// The same fixture with a retention window configured: without one the purge's guard answers
-    /// three zeros and reaches no store, so the unwired store would never be seen.
+    /// three zeros and reaches no store, so the run would never touch the opened one.
     fn with_retention() -> Self {
         let prepared = Self::new();
         let settings = prepared.config_dir.join("settings.yaml");
@@ -132,6 +136,8 @@ impl Prepared {
             self.config_dir.display().to_string(),
             "--log-level".to_owned(),
             "info".to_owned(),
+            "--data-dir".to_owned(),
+            self.data_dir.display().to_string(),
             "--mcp-stdio".to_owned(),
             "--admin-token-file".to_owned(),
             self.token.display().to_string(),
@@ -518,29 +524,26 @@ async fn the_process_exits_zero_on_stdin_eof() {
 }
 
 #[tokio::test]
-async fn the_store_backed_tools_report_the_unwired_store() {
+async fn the_store_backed_tools_read_the_opened_store() {
     let prepared = Prepared::new();
     let mut daemon = Daemon::start(&prepared, &[]);
     daemon.initialize().await;
     let response = daemon.call("list_events", json!({})).await;
     let outcome = daemon.finish().await;
 
-    assert_eq!(response["result"]["isError"], true, "{response}");
-    let text = response["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        text.contains("not implemented in Phase 1 (job 005): storage::backend::wiring"),
-        "{text}"
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    assert_eq!(
+        response["result"]["structuredContent"],
+        json!({ "events": [], "truncated": false }),
+        "an empty store answers an empty page, not an error: {response}"
     );
     assert!(outcome.status.success(), "{}", outcome.stderr);
 }
 
-/// The two write tools exist in the real binary and reach the daemon's unwired bundle: their
-/// answer is the store's own message, not the router's `tool not found` that was true before
-/// this slice.
+/// The two write tools reach the opened store: a delete of an id it does not hold is answered
+/// `not_found` by the store, rather than by an unwired bundle's error.
 #[tokio::test]
-async fn the_write_tools_report_the_unwired_store() {
+async fn the_write_tools_reach_the_opened_store() {
     let prepared = Prepared::new();
     let mut daemon = Daemon::start(&prepared, &[]);
     daemon.initialize().await;
@@ -555,60 +558,78 @@ async fn the_write_tools_report_the_unwired_store() {
         .await;
     let outcome = daemon.finish().await;
 
-    for (tool, response) in [("delete_event", &deleted), ("reports_action", &acted)] {
-        assert_eq!(response["result"]["isError"], true, "{tool}: {response}");
+    assert_eq!(deleted["result"]["isError"], false, "{deleted}");
+    assert_eq!(
+        deleted["result"]["structuredContent"],
+        json!({ "event": null, "outcome": "not_found" }),
+        "{deleted}"
+    );
+    for response in [&deleted, &acted] {
         let text = response["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_default();
         assert!(
-            text.contains("not implemented in Phase 1 (job 005): storage::backend::wiring"),
-            "{tool}: {text}"
+            !text.contains("storage::backend::wiring"),
+            "no tool answers the unwired bundle: {response}"
         );
     }
     assert!(outcome.status.success(), "{}", outcome.stderr);
 }
 
-/// The five store-family tools exist in the real binary and reach the daemon's unwired bundle:
-/// their answer is the store's own message, not the router's `tool not found` that was true
-/// before this slice.
+/// The store-family tools reach the opened store, and what one process writes the next process
+/// reads: a user admitted through one `--mcp-stdio` is admitted when a second one reads it.
 #[tokio::test]
-async fn the_store_family_tools_report_the_unwired_store() {
+async fn the_store_family_tools_write_through_to_the_opened_store() {
     let prepared = Prepared::new();
-    let mut daemon = Daemon::start(&prepared, &[]);
-    daemon.initialize().await;
     let pubkey = "ab".repeat(32);
-    let admitted = daemon
+
+    let mut first = Daemon::start(&prepared, &[]);
+    first.initialize().await;
+    let admitted = first
         .call("user_admin", json!({ "pubkey": pubkey, "action": "admit" }))
         .await;
-    let read = daemon.call("user_get", json!({ "pubkey": pubkey })).await;
-    let listed = daemon.call("invoices_list", json!({})).await;
-    let invoice = daemon.call("invoices_get", json!({ "id": "inv-1" })).await;
-    let queue = daemon.call("reports_list", json!({})).await;
-    let outcome = daemon.finish().await;
+    let listed = first.call("invoices_list", json!({})).await;
+    let invoice = first.call("invoices_get", json!({ "id": "inv-1" })).await;
+    let queue = first.call("reports_list", json!({})).await;
+    let outcome = first.finish().await;
+    assert!(outcome.status.success(), "{}", outcome.stderr);
 
+    assert_eq!(admitted["result"]["isError"], false, "{admitted}");
+    assert_eq!(
+        admitted["result"]["structuredContent"]["user"]["is_admitted"], true,
+        "{admitted}"
+    );
     for (tool, response) in [
-        ("user_admin", &admitted),
-        ("user_get", &read),
         ("invoices_list", &listed),
         ("invoices_get", &invoice),
         ("reports_list", &queue),
     ] {
-        assert_eq!(response["result"]["isError"], true, "{tool}: {response}");
         let text = response["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_default();
         assert!(
-            text.contains("not implemented in Phase 1 (job 005): storage::backend::wiring"),
-            "{tool}: {text}"
+            !text.contains("storage::backend::wiring"),
+            "{tool} answers the store, not the unwired bundle: {response}"
         );
     }
+
+    let mut second = Daemon::start(&prepared, &[]);
+    second.initialize().await;
+    let read = second.call("user_get", json!({ "pubkey": pubkey })).await;
+    let outcome = second.finish().await;
     assert!(outcome.status.success(), "{}", outcome.stderr);
+
+    assert_eq!(read["result"]["isError"], false, "{read}");
+    assert_eq!(
+        read["result"]["structuredContent"]["user"]["is_admitted"], true,
+        "the second process reads the first one's write: {read}"
+    );
 }
 
-/// The maintenance tools exist in the real binary and the run reaches the daemon's unwired bundle:
-/// its answer is the store's own message, so no run record is written and the read stays `null`.
+/// The maintenance run reaches the opened store: it completes, and its record is what the read
+/// answers next.
 #[tokio::test]
-async fn the_maintenance_tools_report_the_unwired_store() {
+async fn the_maintenance_tools_run_against_the_opened_store() {
     let prepared = Prepared::with_retention();
     let mut daemon = Daemon::start(&prepared, &[]);
     daemon.initialize().await;
@@ -616,19 +637,17 @@ async fn the_maintenance_tools_report_the_unwired_store() {
     let record = daemon.call("maintenance_last_run", json!({})).await;
     let outcome = daemon.finish().await;
 
-    assert_eq!(run["result"]["isError"], true, "{run}");
-    let text = run["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        text.contains("not implemented in Phase 1 (job 005): storage::backend::wiring"),
-        "{text}"
-    );
+    assert_eq!(run["result"]["isError"], false, "{run}");
     assert_eq!(record["result"]["isError"], false, "{record}");
+    let recorded = &record["result"]["structuredContent"]["run"];
     assert_eq!(
-        record["result"]["structuredContent"],
-        json!({ "run": null }),
-        "a failed run records nothing: {record}"
+        recorded["deleted"], 0,
+        "an empty store purges nothing: {record}"
+    );
+    assert_eq!(recorded["expired"], 0, "{record}");
+    assert!(
+        recorded["ranAt"].is_string(),
+        "a completed run is recorded: {record}"
     );
     assert!(outcome.status.success(), "{}", outcome.stderr);
 }
@@ -808,13 +827,14 @@ async fn an_inherited_descriptor_authenticates() {
     shell
         .arg("-c")
         .arg(
-            "exec 3<\"$TOKEN\"; exec \"$BIN\" --config-dir \"$CFG\" --log-level info \
-             --mcp-stdio --admin-token-fd 3",
+            "exec 3<\"$TOKEN\"; exec \"$BIN\" --config-dir \"$CFG\" --data-dir \"$DATA\" \
+             --log-level info --mcp-stdio --admin-token-fd 3",
         )
         .current_dir(workspace_root())
         .env("TOKEN", &prepared.token)
         .env("BIN", env!("CARGO_BIN_EXE_nostreamd"))
         .env("CFG", &prepared.config_dir)
+        .env("DATA", &prepared.data_dir)
         .env("SECRET", SECRET)
         .env("WORKER_COUNT", "1")
         .env_remove("NOSTREAM_ADMIN_TOKEN")

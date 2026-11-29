@@ -1,5 +1,7 @@
-//! The services' store bundle, and the doubles a daemon whose storage backend is not wired
-//! yet hands it.
+//! The services' store bundle, and the doubles for a caller with no storage backend.
+//!
+//! The daemon builds the bundle from the backend it opened (`ServiceStores::from`, #1206); the
+//! doubles below answer `NotImplemented` for tests and compositions that have no store.
 //!
 //! The relay has its own `Stores` (`nostream_relay::handlers::Stores`) for the six
 //! repositories its handlers call; this bundle carries the eight the door and the services
@@ -33,6 +35,22 @@ pub struct ServiceStores {
     /// Read by the MCP door's `reports_action`; no services worker calls it, and
     /// `nostream_relay`'s own `UnavailableReportRepository` is the double.
     pub reports: Arc<dyn ReportRepository>,
+}
+
+impl From<&nostream_storage::Repositories> for ServiceStores {
+    /// The eight of an opened backend's nine repositories the services and the doors reach.
+    fn from(repositories: &nostream_storage::Repositories) -> Self {
+        Self {
+            events: Arc::clone(&repositories.events),
+            users: Arc::clone(&repositories.users),
+            invoices: Arc::clone(&repositories.invoices),
+            nip05: Arc::clone(&repositories.nip05),
+            dvm_jobs: Arc::clone(&repositories.dvm_jobs),
+            notification_outbox: Arc::clone(&repositories.notification_outbox),
+            notification_delivery_log: Arc::clone(&repositories.notification_delivery_log),
+            reports: Arc::clone(&repositories.reports),
+        }
+    }
 }
 
 fn unavailable() -> StorageError {

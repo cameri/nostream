@@ -1641,6 +1641,7 @@ dependencies = [
  "opentelemetry-otlp",
  "rmcp",
  "serde_json",
+ "sqlx",
  "tempfile",
  "thiserror",
  "tokio",

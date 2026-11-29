@@ -7,14 +7,13 @@
 //! writer per configuration (D18).
 //!
 //! The mode binds **no socket** — `nostreamd` stays the crate that binds, and this mode is not
-//! one of its listeners (D13) — and opens **no store of its own**: the admin state comes from
-//! [`crate::admin_http::compose`] over an `unavailable::stores()` bundle composed here, as the
-//! relay path composes its own in `crates/nostreamd/src/main.rs`'s `serve`. The two are
-//! independent `Arc`s in two processes, not one shared value (D7, D18), and while the store is
-//! unwired neither opens an LMDB directory at all — so ADR 0012 D9's second-writer hazard cannot
-//! arise. When the store is wired, `main.rs`'s bundle and this one have to be wired together in
-//! the same change, or this mode keeps answering the store-backed tools with the store's own
-//! `NotImplemented` message (R19).
+//! one of its listeners (D13). It opens **the same store the relay door opens**, through
+//! [`crate::stores::open`] with the same settings and `--data-dir` (#1206), so the store-backed
+//! tools read and write real rows. The two doors hold independent handles in two processes, not
+//! one shared value (D7, D18). On LMDB that makes this mode the second process ADR 0012 D9 named:
+//! the search-index check is serialised between them by the store's file lock, and the record's
+//! remaining rule — a rebuild must not overlap another process's writes — holds for two processes
+//! of one version, because the first to open makes the marker current.
 //!
 //! The credential is this mode's own and comes from its two flags, never the environment: the
 //! variable that used to carry a console session token is retired, and a mode started with it
@@ -74,8 +73,17 @@ pub async fn serve(
     cwd: PathBuf,
     config_dir: PathBuf,
     credential: Credential,
+    settings: Arc<nostream_config::Settings>,
+    data_dir: Option<PathBuf>,
 ) -> Result<(), DaemonError> {
-    let stores = Arc::new(nostream_services::unavailable::stores());
+    // The same store the relay door opens (#1206): the tools read and write real rows.
+    let backend = nostream_storage::event_store::resolved_backend(&settings, false)
+        .map_err(|error| DaemonError::Setup(format!("event store backend: {error}")))?;
+    let repositories = crate::stores::open(backend, &settings, data_dir.as_deref(), &|key| {
+        std::env::var(key).ok()
+    })
+    .await?;
+    let stores = Arc::new(nostream_services::ServiceStores::from(&repositories));
     let client = Arc::new(
         nostream_services::ReqwestClient::new()
             .map_err(|error| DaemonError::Setup(error.to_string()))?,

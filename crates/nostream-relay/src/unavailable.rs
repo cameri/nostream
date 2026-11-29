@@ -1,12 +1,11 @@
-//! Repository seams for a daemon whose storage backend is not wired yet.
+//! Repository seams that report every storage call as `NotImplemented`.
 //!
-//! The relay is generic over `nostream-storage`'s repository traits, and the daemon has no
-//! live backend to hand it: the LMDB environment is a labelled stub
-//! (`crates/nostream-storage/src/lib.rs:17-19`) and the Postgres backend needs a database the
-//! daemon is not yet configured with. Wiring these seams keeps the wire served — handshake,
-//! NIP-42 challenge, REQ/COUNT validation — while every storage call reports
-//! `StorageError::NotImplemented`, which is the workspace's convention for an unwired
-//! backend (`CLAUDE.md:148-151`).
+//! The daemon no longer serves over these: since #1206 it opens the backend the settings name
+//! and builds `Stores` from it (`nostreamd::stores`). They remain the doubles for a caller with
+//! no backend at all — a test that needs the wire without a store, or a composition that must
+//! say "not wired" rather than invent rows — and every call answers
+//! `StorageError::NotImplemented`, the workspace's convention for an unwired backend
+//! (`CLAUDE.md:148-151`).
 
 use nostream_core::{EventId, Filter, Kind, Pubkey};
 use nostream_storage::StorageError;

@@ -26,6 +26,12 @@ struct Cli {
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
 
+    /// The store root: the LMDB backend keeps its store at `<DIR>/lmdb`, the layout
+    /// `nostream-cli --data-dir` and `migrate pg-to-lmdb --target` use. Required when
+    /// `eventStore.backend` is `lmdb`; the Postgres backend reads `DB_*` and ignores it.
+    #[arg(long, global = true, value_name = "DIR")]
+    data_dir: Option<PathBuf>,
+
     /// Validate the effective settings and exit.
     #[arg(long)]
     check: bool,
@@ -138,8 +144,8 @@ fn run(cli: Cli) -> Result<ExitCode, DaemonError> {
 
     let config_dir = paths.config_base_dir;
 
-    // R17: the MCP mode serves stdin/stdout and returns; it binds no socket and opens no
-    // store of its own, so `--listen-port` is not read on this path.
+    // R17: the MCP mode serves stdin/stdout and returns; it binds no socket, so
+    // `--listen-port` is not read on this path. It opens the same store the relay door does.
     let port = cli
         .listen_port
         .or_else(|| {
@@ -180,7 +186,14 @@ fn run(cli: Cli) -> Result<ExitCode, DaemonError> {
         )?;
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         return runtime.block_on(async move {
-            nostreamd::mcp_stdio::serve(cwd, config_dir, credential).await?;
+            nostreamd::mcp_stdio::serve(
+                cwd,
+                config_dir,
+                credential,
+                Arc::new(settings),
+                cli.data_dir,
+            )
+            .await?;
             Ok(ExitCode::SUCCESS)
         });
     }
@@ -192,7 +205,7 @@ fn run(cli: Cli) -> Result<ExitCode, DaemonError> {
         return Err(DaemonError::MissingSecret);
     }
 
-    runtime.block_on(async move { serve(listen, settings, config_dir, port).await })
+    runtime.block_on(async move { serve(listen, settings, config_dir, cli.data_dir, port).await })
 }
 
 fn payments_enabled(settings: &nostream_config::Settings) -> bool {
@@ -213,6 +226,7 @@ async fn serve(
     listen: SocketAddr,
     settings: nostream_config::Settings,
     config_dir: PathBuf,
+    data_dir: Option<PathBuf>,
     port: u16,
 ) -> Result<ExitCode, DaemonError> {
     let acceptor = nostreamd::Acceptor::bind(listen).await?;
@@ -230,9 +244,13 @@ async fn serve(
     // The one environment read: the drain deadline is the operator's.
     relay_config.drain_timeout = nostream_relay::transport::drain_timeout();
 
-    // The storage backend is not wired yet (the LMDB environment is a stub), so the relay
-    // runs over seams that report `NotImplemented`; the wire itself is served in full.
-    let service_stores = Arc::new(nostream_services::unavailable::stores());
+    // #1206: one opened backend; the relay and the services take their bundles from it.
+    let repositories = nostreamd::stores::open(backend, &settings, data_dir.as_deref(), &|key| {
+        std::env::var(key).ok()
+    })
+    .await?;
+    tracing::info!(backend = ?backend, "event store opened");
+    let service_stores = Arc::new(nostream_services::ServiceStores::from(&repositories));
     let wot: Arc<dyn nostream_relay::wot::WotGraph> = Arc::new(WotGraphService::new(
         Arc::clone(&settings),
         Arc::clone(&service_stores.events),
@@ -244,7 +262,7 @@ async fn serve(
 
     let relay = Relay::new(
         (*settings).clone(),
-        Arc::new(nostream_relay::unavailable::stores()),
+        Arc::new(nostream_relay::handlers::Stores::from(&repositories)),
         wot,
         Arc::new(SystemClock),
         relay_keys.clone(),

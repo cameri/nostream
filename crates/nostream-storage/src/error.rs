@@ -95,6 +95,16 @@ pub enum StorageError {
     #[error("lmdb values must be valid utf-8")]
     NotUtf8,
 
+    /// The file that serialises the search-index rebuild between processes could not be
+    /// opened or locked (ADR 0012 D9, amended by #1206).
+    #[cfg(feature = "lmdb")]
+    #[error("failed to lock {path} for the search index check: {source}")]
+    RebuildLock {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     /// The environment's data directory could not be created.
     #[error("failed to create {path}: {source}")]
     CreateDirectory {

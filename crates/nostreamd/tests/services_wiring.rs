@@ -1,8 +1,8 @@
 //! The daemon supplies the real trust graph (R35, AC44).
 //!
-//! With the shipped `wot.enabled: false` nothing changes; with it on and no backend wired the
-//! graph fails to build, logs once and answers `None` — the same answer `UnavailableWotGraph`
-//! gives — while the daemon keeps serving.
+//! With the shipped `wot.enabled: false` nothing changes. With it on over an unavailable bundle
+//! the graph fails to build, logs once and answers `None` — the same answer `UnavailableWotGraph`
+//! gives — and the daemon itself, over the store it opens (#1206), serves with the graph on.
 //!
 //! These targets may unwrap and assert by panicking: a failed assertion is a failed test.
 
@@ -171,6 +171,9 @@ fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String) {
             "0",
             "--log-level",
             "info",
+            // The daemon opens a real store (#1206): a scratch LMDB root in the config dir.
+            "--data-dir",
+            config_dir.join("data").to_str().expect("utf-8"),
         ])
         .current_dir(workspace_root())
         .stdout(Stdio::piped())
@@ -216,7 +219,7 @@ fn the_daemon_serves_with_the_wot_graph_enabled() {
     let directory = tempfile::tempdir().expect("tempdir");
     fs::write(
         directory.path().join("settings.yaml"),
-        "wot:\n  enabled: true\n  seedPubkey: \"0101010101010101010101010101010101010101010101010101010101010101\"\n",
+        "wot:\n  enabled: true\n  seedPubkey: \"0101010101010101010101010101010101010101010101010101010101010101\"\neventStore:\n  backend: lmdb\n",
     )
     .expect("write");
 
