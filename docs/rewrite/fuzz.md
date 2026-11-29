@@ -11,11 +11,13 @@ services or the test suite builds it, and no campaign runs in CI.
 | `settings` | settings loader | `nostream_config::load` (`crates/nostream-config/src/load.rs:390`) |
 | `nip11` | NIP-11 identity and document | `nostream_relay::nip11::parse_relay_pubkey` and `nostream_relay::nip11::document` (`crates/nostream-relay/src/nip11.rs:198`, `:106`) |
 
-The first two are fed raw websocket text frames, the third the bytes of an operator's settings
-file, and the fourth the string an operator writes into `info.pubkey`/`info.self` plus a
-settings document. Nothing here is a copy of a parser: each target path-depends on the
-workspace crate that owns it (`fuzz/Cargo.toml`), so a change under `crates/` is what a
-campaign exercises.
+The four are fed what their production callers hand them: `client_frame` a whole websocket text
+frame, `filter` one JSON filter document — a single REQ element, not a frame, so a whole frame
+is refused by the non-object arm — `settings` the bytes of an operator's settings file, and
+`nip11` the string an operator writes into `info.pubkey`/`info.self` plus, from the same bytes,
+a settings document for the `document` panic harness. Nothing here is a copy of a parser: each
+target path-depends on the workspace crate that owns it (`fuzz/Cargo.toml`), so a change under
+`crates/` is what a campaign exercises.
 
 ## Environment
 
@@ -95,25 +97,29 @@ cargo fuzz build nip11
 ```
 
 `cargo fuzz list` prints exactly those four names. The binaries land under
-`fuzz/target/x86_64-unknown-linux-gnu/release/`. A cold build of `client_frame` (the
-`nostream-core` target) takes about 41 s; `nip11` links `nostream-relay` and took 1 m 48 s in
-the red team's probe.
+`fuzz/target/x86_64-unknown-linux-gnu/release/`. A cold build compiles the whole dependency
+graph — 2 m 01 s for `client_frame` on this host — and each later target links in seconds.
 
 ## Run a short campaign
 
 From `fuzz/`, after the seeds are copied:
 
 ```
-cargo fuzz run client_frame corpus/client_frame -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
-cargo fuzz run filter corpus/filter -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
-cargo fuzz run settings corpus/settings -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
-cargo fuzz run nip11 corpus/nip11 -- -max_total_time=60 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run client_frame corpus/client_frame -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run filter corpus/filter -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run settings corpus/settings -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run nip11 corpus/nip11 -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
 ```
 
 The flags are the bounds, enforced by libFuzzer rather than by a timer in the harness:
 
-- `-max_len=131072` is the socket's own payload bound (`DEFAULT_MAX_PAYLOAD`,
-  `crates/nostream-relay/src/transport.rs:28`; `network.maxPayloadSize` overrides it);
+- `-max_len=524288` is the payload bound the shipped configuration sets:
+  `resources/default-settings.yaml:212` ships `network.maxPayloadSize: 524288`, and
+  `nostream_relay::transport::max_payload_size` returns it
+  (`crates/nostream-relay/src/transport.rs:50-56`). The bound is configured, not constant:
+  `DEFAULT_MAX_PAYLOAD` = 131 072 applies only when that key is absent (`transport.rs:28`),
+  which is why a command copied from the constant — `-max_len=131072` — fuzzed a quarter of
+  the range the shipped file admits. Raising `maxPayloadSize` must move this flag with it;
 - `-timeout=10` and `-rss_limit_mb=2048` turn a hang or an unbounded allocation into a finding
   instead of a run that is merely slow.
 
@@ -126,7 +132,8 @@ itself: `cargo fuzz run` creates the empty directory on a clean run.
 It is a smoke test: every committed seed is executed, then the mutator explores for a minute.
 It is not a campaign. libFuzzer grows its input length limit from the seeds, so a 60 s run
 reaches a few KiB of input — measured 87 to 4190 across the four targets — nowhere near the
-128 KiB `-max_len` bound. The flag bounds the run; the smoke test does not approach it.
+configured 512 KiB `-max_len` bound. The flag bounds the run; the smoke test does not approach
+it.
 
 The `INITED cov:`/`ft:` figures on the first line are recorded for trend, not as a guard: a
 stub body (`let _ = data.len();`) already measures `INITED cov: 14`, so a figure above zero
@@ -141,9 +148,9 @@ committed. Either the parser is fixed in the same change with the input added as
 case (and then the artifact becomes part of the explanation in the PR), or the input's bytes,
 its sha256 and the issue filed for it are recorded and the artifact attached to that issue.
 
-A finding above the 128 KiB payload bound is not production-reachable: the transport refuses a
-larger frame before any parser sees it. It is still a bug worth fixing, but it cannot be a
-denial of service against the relay.
+A finding above the configured payload bound (`network.maxPayloadSize`, 512 KiB in the shipped
+file) is not production-reachable: the transport refuses a larger frame before any parser sees
+it. It is still a bug worth fixing, but it cannot be a denial of service against the relay.
 
 ## The longer campaign (written, not run)
 
@@ -159,22 +166,27 @@ afford (start with `-max_total_time=86400`), run one target at a time, each in i
 accumulate across runs, so copy them back into the tree only as `fuzz/seeds/` additions that a
 review has seen; `fuzz/corpus/` stays ignored.
 
-## CI: one compile check
+## CI: a format gate and a compile check
 
-`rust-checks` runs one step over the crate:
+`rust-checks` runs two steps over the crate, after its existing checks:
 
 ```
+cargo fmt --manifest-path fuzz/Cargo.toml --check
 cd fuzz && cargo check
 ```
 
-It compiles only — no campaign, no corpus upload, no scheduled run: a campaign costs minutes
-per target and is nondeterministic, which is not what a PR gate is for. The step exists so the
-crate cannot rot between campaigns: a change to a parser or a dependency that breaks it fails
-the PR that made it, instead of surfacing at the next campaign.
+The crate is its own workspace, so the job's own `cargo fmt --all --check` cannot see it —
+naming the manifest is what brings `fuzz/` under the same pinned rustfmt the workspace uses.
+The second step compiles it under the crate's own pin. Neither runs a campaign: that costs
+minutes per target and is nondeterministic, which is not what a PR gate is for. The steps exist
+so the crate cannot rot between campaigns — a parser or dependency change that breaks it, or a
+file that stops being formatted, fails the PR that made it instead of surfacing at the next
+campaign.
 
 The same change adds `fuzz/**` to the `rust` path filter, so a PR that touches only the fuzz
-crate runs `rust-checks` (it previously ran no Rust job). The cost is stated: a `fuzz/**`-only
-PR now triggers the whole Rust job, and that job installs `nightly-2026-08-21` on any run —
+crate runs the Rust jobs (it previously ran none). The cost is stated: a `fuzz/**`-only PR now
+triggers `rust-checks` and, because `kani-proofs` and `windows-cli-check` gate on the same
+`rust` filter, both of those too; `rust-checks` installs `nightly-2026-08-21` on any run —
 including PRs that change `crates/**`.
 
 ## The two premises this replaced

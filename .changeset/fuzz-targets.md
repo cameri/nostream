@@ -13,6 +13,6 @@ crate that ships. Each of the four targets calls its parser on every input, asse
 invariant named in its doc comment, and runs from committed seeds drawn from the crates' own
 tests. `docs/rewrite/fuzz.md` is the runbook: install, environment, build and run commands, what
 a 60 s smoke test does and does not reach, what a finding means, and the longer campaign that is
-gated on #871's tauceti runbook and not started here. CI gains `fuzz/**` in the Rust path filter
-and one `cd fuzz && cargo check`, so the crate cannot rot between campaigns; no campaign runs in
-CI. Rust only: no published package changes, so this entry carries no version bump.
+gated on #871's tauceti runbook and not started here. CI gains `fuzz/**` in the Rust path filter, a
+format gate over the crate, and one `cd fuzz && cargo check`, so the crate cannot rot between
+campaigns; no campaign runs in CI. Rust only: no published package changes, so this entry carries no version bump.

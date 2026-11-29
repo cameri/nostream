@@ -301,10 +301,14 @@ jobs:
         run: cargo check -p nostream-storage --no-default-features --all-targets
       - name: Release build
         run: cargo build --workspace --all-features --release
-      # The fuzz crate is its own workspace, so none of the checks above see it. `cargo check`
-      # picks up `fuzz/rust-toolchain.toml` (nightly, which cargo-fuzz's `-Zsanitizer` needs)
-      # and compiles only: no campaign runs here. A parser change that breaks the crate fails
-      # this step instead of surfacing at the next campaign.
+      # The fuzz crate is its own workspace, so none of the checks above see it — the job's own
+      # `cargo fmt --all --check` skips `fuzz/`, and naming its manifest is what brings it under
+      # the same pinned rustfmt.
+      - name: Fuzz crate formatting
+        run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+      # `cargo check` picks up `fuzz/rust-toolchain.toml` (nightly, which cargo-fuzz's
+      # `-Zsanitizer` needs) and compiles only: no campaign runs here. A parser change that
+      # breaks the crate fails this step instead of surfacing at the next campaign.
       - name: Fuzz crate compiles
         run: cd fuzz && cargo check
 
