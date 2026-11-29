@@ -3,6 +3,7 @@ import yaml from 'js-yaml'
 
 import {
   getByPath,
+  loadDefaults,
   loadMergedSettings,
   loadUserSettings,
   parseTypedValue,
@@ -137,10 +138,11 @@ export const runConfigSet = async (
     | { ok: false; validationIssues: Array<{ path: string; message: string }> }
   >(() => {
     const settings = loadUserSettings() as unknown as Record<string, unknown>
-    const next = setByPath(settings, path, parseTypedValue(rawValue, valueType))
+    const merged = loadMergedSettings() as unknown as Record<string, unknown>
+    // With the defaults, writing one field of a default array keeps the rest of that array.
+    const next = setByPath(settings, path, parseTypedValue(rawValue, valueType), loadDefaults() as any)
 
     if (options.validate !== false) {
-      const merged = loadMergedSettings() as unknown as Record<string, unknown>
       const mergedNext = setByPath(merged, path, getByPath(next, path))
       const validationIssues = validateSettings(mergedNext as any)
 

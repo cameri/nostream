@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { mergeDeepRight } from 'ramda'
 import Sinon from 'sinon'
 import yaml from 'js-yaml'
 
@@ -15,8 +16,10 @@ import {
   getByPath,
   getTopLevelSettingCategories,
   loadDefaults,
+  MAX_SETTINGS_PATH_INDEX,
   parseTypedValue,
   parseValue,
+  SettingsPathError,
   setByPath,
   validatePathAgainstDefaults,
   validateSettings,
@@ -98,6 +101,124 @@ describe('settings-config', () => {
 
     const issues = validatePathAgainstDefaults('payments.fakeField')
     expect(issues[0].message).to.include('does not exist')
+  })
+
+  it('updates an existing array index and appends at the end of an array', () => {
+    const input = { limits: { event: { content: [{ maxLength: 100 }] } } }
+
+    const updated = setByPath(input as any, 'limits.event.content[0].maxLength', 500)
+    const appended = setByPath(updated, 'limits.event.content[1].maxLength', 200)
+    const created = setByPath({} as any, 'dvm.workers[0].enabled', true)
+
+    expect(getByPath(appended, 'limits.event.content')).to.deep.equal([{ maxLength: 500 }, { maxLength: 200 }])
+    expect(getByPath(created, 'dvm.workers')).to.deep.equal([{ enabled: true }])
+  })
+
+  it('refuses an array index past the end of an array without growing it', () => {
+    const input = { limits: { event: { content: [{ maxLength: 100 }] } } }
+
+    for (const path of ['limits.event.content[2].maxLength', 'limits.event.content[2000000000]']) {
+      let error: unknown
+      try {
+        setByPath(input as any, path, 1)
+      } catch (caught) {
+        error = caught
+      }
+
+      expect(error).to.be.instanceOf(SettingsPathError)
+      expect((error as SettingsPathError).path).to.equal(path)
+      expect((error as SettingsPathError).message).to.include('append at index 1')
+    }
+
+    expect(() => setByPath({} as any, 'dvm.workers[2000000000].enabled', true)).to.throw(SettingsPathError)
+    expect(input.limits.event.content).to.deep.equal([{ maxLength: 100 }])
+  })
+
+  it('starts an indexed write from the effective array when the settings do not hold that array', () => {
+    const effective = {
+      limits: {
+        event: {
+          content: [
+            { description: 'kinds 0-10', maxLength: 100, kinds: [[0, 10]] },
+            { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
+          ],
+        },
+      },
+    }
+
+    const second = setByPath({} as any, 'limits.event.content[1].maxLength', 500, effective)
+    const first = setByPath({ limits: { event: {} } } as any, 'limits.event.content[0].maxLength', 50, effective)
+
+    expect(getByPath(second, 'limits.event.content')).to.deep.equal([
+      { description: 'kinds 0-10', maxLength: 100, kinds: [[0, 10]] },
+      { description: 'kinds 11-39', maxLength: 500, kinds: [[11, 39]] },
+    ])
+    expect(getByPath(first, 'limits.event.content')).to.deep.equal([
+      { description: 'kinds 0-10', maxLength: 50, kinds: [[0, 10]] },
+      { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
+    ])
+    expect(effective.limits.event.content[1].maxLength).to.equal(200)
+  })
+
+  it('writes into an array the settings already hold, and refuses an index past the end of the effective array', () => {
+    const effective = { limits: { event: { content: [{ maxLength: 100 }, { maxLength: 200 }] } } }
+
+    const updated = setByPath(
+      { limits: { event: { content: [{ maxLength: 300 }] } } } as any,
+      'limits.event.content[0].maxLength',
+      400,
+      effective,
+    )
+
+    expect(getByPath(updated, 'limits.event.content')).to.deep.equal([{ maxLength: 400 }])
+    expect(() => setByPath({} as any, 'limits.event.content[3].maxLength', 1, effective))
+      .to.throw(SettingsPathError)
+      .with.property('message')
+      .that.includes('append at index 2')
+  })
+
+  it('keeps the rest of a default array when a guided field writes one of its fields', () => {
+    const defaults = loadDefaults() as any
+
+    for (const [path, value] of [
+      ['limits.event.content[1].maxLength', 50000],
+      ['payments.feeSchedules.admission[0].enabled', true],
+    ] as const) {
+      const saved = setByPath({} as any, path, value, defaults)
+      const reloaded = mergeDeepRight(defaults, saved) as any
+      const arrayPath = path.slice(0, path.lastIndexOf('['))
+      const expected = setByPath(defaults, path, value)
+
+      expect(getByPath(reloaded, arrayPath)).to.deep.equal(getByPath(expected, arrayPath))
+      expect(getByPath(reloaded, path)).to.equal(value)
+      expect(validateSettings(reloaded).filter((issue) => issue.path.startsWith(arrayPath))).to.deep.equal([])
+    }
+  })
+
+  it('does not copy a default into a nested array of a rule the settings hold', () => {
+    const defaults = {
+      limits: { event: { rateLimits: [{ period: 60000, rate: 720, kinds: [[3, 40, 41]] }] } },
+    } as any
+    const settings = { limits: { event: { rateLimits: [{ period: 1000, rate: 5 }] } } } as any
+
+    const next = setByPath(settings, 'limits.event.rateLimits[0].kinds[0]', 1, defaults) as any
+
+    expect(next.limits.event.rateLimits[0]).to.deep.equal({ period: 1000, rate: 5, kinds: [1] })
+  })
+
+  it('rejects an out-of-range array index as a path validation issue', () => {
+    expect(validatePathAgainstDefaults(`limits.event.content[${MAX_SETTINGS_PATH_INDEX}].maxLength`)).to.deep.equal([])
+
+    for (const path of [
+      `limits.event.content[${MAX_SETTINGS_PATH_INDEX + 1}].maxLength`,
+      'limits.event.content[2000000000].maxLength',
+      'limits.event.content[99999999999999999999].maxLength',
+    ]) {
+      const issues = validatePathAgainstDefaults(path)
+      expect(issues).to.have.length(1)
+      expect(issues[0].path).to.equal(path)
+      expect(issues[0].message).to.include(`from 0 to ${MAX_SETTINGS_PATH_INDEX}`)
+    }
   })
 
   it('validates basic required fields', () => {

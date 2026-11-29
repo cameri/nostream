@@ -36,6 +36,7 @@ describe('PatchAdminSettingsController settings write lock', () => {
     sandbox.stub(settingsConfig, 'withSettingsWriteLock').callsFake(async (operation: () => unknown) => operation())
     sandbox.stub(settingsConfig, 'loadUserSettings').returns(baseSettings as any)
     sandbox.stub(settingsConfig, 'loadMergedSettings').returns(baseSettings as any)
+    sandbox.stub(settingsConfig, 'loadDefaults').returns(baseSettings as any)
     sandbox.stub(settingsConfig, 'saveSettings')
     sandbox.stub(settingsConfig, 'appendSettingsAuditLog')
     sandbox.stub(settingsConfig, 'validatePathAgainstDefaults').returns([])
@@ -146,5 +147,116 @@ describe('PatchAdminSettingsController settings write lock', () => {
     expect(settingsConfig.saveSettings).not.to.have.been.called
     expect(settingsConfig.appendSettingsAuditLog).not.to.have.been.called
     expect(outboxRepository.enqueue).not.to.have.been.called
+  })
+
+  it('reports an array index past the end of the stored array as a validation issue', async () => {
+    request.body = { path: 'limits.event.content[3].maxLength', value: 500 }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(400)
+    const body = response.send.firstCall.args[0]
+    expect(body.error).to.equal('Validation failed')
+    expect(body.issues).to.have.length(1)
+    expect(body.issues[0].path).to.equal('limits.event.content[3].maxLength')
+    expect(body.issues[0].message).to.include('append at index 0')
+    expect(settingsConfig.saveSettings).not.to.have.been.called
+    expect(outboxRepository.enqueue).not.to.have.been.called
+  })
+
+  it('saves the whole default array when one field of an entry the stored settings do not hold is changed', async () => {
+    const content = [
+      { description: 'kinds 0-10', maxLength: 100, kinds: [[0, 10]] },
+      { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
+    ]
+    ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
+    ;(settingsConfig.loadDefaults as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
+    request.body = { path: 'limits.event.content[1].maxLength', value: 500 }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(200)
+    const saved = (settingsConfig.saveSettings as Sinon.SinonStub).firstCall.args[0]
+    expect(saved.limits.event.content).to.deep.equal([content[0], { ...content[1], maxLength: 500 }])
+    expect(content[1].maxLength).to.equal(200)
+  })
+
+  it('saves a batch whose later change empties an array an earlier change wrote into', async () => {
+    // The replay passed each path's final value, so `pubkey` arrived as `{ blacklist: [] }` and the
+    // `blacklist[1]` write had no array left to append to: a valid batch answered 500.
+    request.body = {
+      changes: [
+        { path: 'limits.event.pubkey', value: { blacklist: ['a.example'] } },
+        { path: 'limits.event.pubkey.blacklist[1]', value: 'b.example' },
+        { path: 'limits.event.pubkey.blacklist', value: [] },
+      ],
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(200)
+    const saved = (settingsConfig.saveSettings as Sinon.SinonStub).firstCall.args[0]
+    expect(saved.limits.event.pubkey.blacklist).to.deep.equal([])
+  })
+
+  it('keeps copying the default array when an earlier change replaced its parent', async () => {
+    const content = [
+      { description: 'kinds 0-10', maxLength: 100, kinds: [[0, 10]] },
+      { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
+    ]
+    ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
+    ;(settingsConfig.loadDefaults as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
+    request.body = {
+      changes: [
+        { path: 'limits.event', value: {} },
+        { path: 'limits.event.content[1].maxLength', value: 500 },
+      ],
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(200)
+    const saved = (settingsConfig.saveSettings as Sinon.SinonStub).firstCall.args[0]
+    expect(saved.limits.event.content).to.deep.equal([content[0], { ...content[1], maxLength: 500 }])
+  })
+
+  it('does not bring back a stored override an earlier change in the batch removed', async () => {
+    const stored = { blacklist: ['a.example', 'b.example'] }
+    ;(settingsConfig.loadUserSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: stored } } })
+    ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: stored } } })
+    ;(settingsConfig.loadDefaults as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: { blacklist: [] } } } })
+    request.body = {
+      changes: [
+        { path: 'limits.event.pubkey', value: {} },
+        { path: 'limits.event.pubkey.blacklist[0]', value: 'c.example' },
+      ],
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(200)
+    const saved = (settingsConfig.saveSettings as Sinon.SinonStub).firstCall.args[0]
+    expect(saved.limits.event.pubkey.blacklist).to.deep.equal(['c.example'])
+  })
+
+  it('reports an unappliable batch as a path issue instead of a 500', async () => {
+    request.body = {
+      changes: [
+        { path: 'limits.event.pubkey.blacklist', value: [] },
+        { path: 'limits.event.pubkey.blacklist[1]', value: 'b.example' },
+      ],
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(400)
+    expect(response.send.firstCall.args[0].issues[0].path).to.equal('limits.event.pubkey.blacklist[1]')
+    expect(settingsConfig.saveSettings).not.to.have.been.called
   })
 })

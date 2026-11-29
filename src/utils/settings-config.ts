@@ -289,6 +289,23 @@ type PathToken =
       index: number
     }
 
+/**
+ * The highest array index a settings path may name. Settings arrays are short lists, so a path such as
+ * `dvm.workers[2000000000]` is refused before the settings are read.
+ */
+export const MAX_SETTINGS_PATH_INDEX = 10_000
+
+/** Thrown by `setByPath` when a path names an array index past the end of the array. */
+export class SettingsPathError extends Error {
+  public constructor(
+    public readonly path: string,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'SettingsPathError'
+  }
+}
+
 export const toCategoryLabel = (key: string): string => {
   return key
     .split(/[_\-.]/)
@@ -733,13 +750,35 @@ export const getByPath = (settings: unknown, path: string): unknown => {
   return current
 }
 
-const ensureArrayLength = (target: unknown[], minimumLength: number): void => {
-  while (target.length <= minimumLength) {
-    target.push(undefined)
+/**
+ * An array may be written at an index it already has, or at its length to append one element. A larger index
+ * would leave a gap, and filling that gap one element at a time takes as long as the caller-chosen index is big.
+ */
+const assertWritableIndex = (target: unknown[], index: number, path: string): void => {
+  if (index > target.length) {
+    throw new SettingsPathError(
+      path,
+      `Array index ${index} is past the end of an array of length ${target.length}. ` +
+        `Update an existing index or append at index ${target.length}.`,
+    )
   }
 }
 
-export const setByPath = (settings: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> => {
+/**
+ * Returns a copy of `settings` with `value` written at `path`.
+ *
+ * An array in settings.yaml replaces the default array as a whole. When `defaults` is given, an indexed write into
+ * an array that `settings` does not hold yet starts from a copy of the default array there. So
+ * `limits.event.content[1].maxLength` changes that one field and keeps the other entries and fields, instead of
+ * saving an array that holds only the field that was written. Pass the defaults, not the merged settings: a batch
+ * can remove an override before writing into the array, and the merged settings still carry it.
+ */
+export const setByPath = (
+  settings: Record<string, unknown>,
+  path: string,
+  value: unknown,
+  defaults?: Record<string, unknown>,
+): Record<string, unknown> => {
   const tokens = parsePath(path)
   const clone: Record<string, unknown> = structuredClone(settings)
 
@@ -748,6 +787,7 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
   }
 
   let current: unknown = clone
+  let currentDefaults: unknown = defaults
 
   for (let i = 0; i < tokens.length - 1; i++) {
     const token = tokens[i]
@@ -759,8 +799,17 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
       }
 
       const existing = current[token.key]
+      // A key the settings hold replaces the default value whole, so nothing below it is copied from the
+      // defaults: the operator's array carries its own entries, and filling a nested array from the default
+      // would apply the operator's rule to event kinds they never listed.
+      const defaultChild =
+        isPlainObject(currentDefaults) && hasOwn(currentDefaults, token.key) ? currentDefaults[token.key] : undefined
       if (existing === undefined) {
-        current[token.key] = nextToken.type === 'index' ? [] : {}
+        if (nextToken.type === 'index') {
+          current[token.key] = Array.isArray(defaultChild) ? structuredClone(defaultChild) : []
+        } else {
+          current[token.key] = {}
+        }
       } else if (nextToken.type === 'index' && !Array.isArray(existing)) {
         current[token.key] = []
       } else if (nextToken.type === 'key' && !isPlainObject(existing)) {
@@ -768,6 +817,9 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
       }
 
       current = current[token.key]
+      // An object the settings hold is merged with the default object key by key, so the defaults below it still
+      // apply; an array the settings hold replaces the default array whole, so nothing below it may be copied.
+      currentDefaults = Array.isArray(existing) ? undefined : defaultChild
       continue
     }
 
@@ -775,7 +827,7 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
       throw new Error(`Cannot index non-array path at [${token.index}]`)
     }
 
-    ensureArrayLength(current, token.index)
+    assertWritableIndex(current, token.index, path)
 
     const existing = current[token.index]
     if (existing === undefined) {
@@ -787,6 +839,9 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
     }
 
     current = current[token.index]
+    // Same rule one level down: an entry the settings hold is the operator's, and its missing fields are not
+    // filled from the default entry at that index.
+    currentDefaults = existing === undefined && Array.isArray(currentDefaults) ? currentDefaults[token.index] : undefined
   }
 
   const last = tokens[tokens.length - 1]
@@ -804,16 +859,28 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
     throw new Error(`Cannot index non-array path at [${last.index}]`)
   }
 
-  ensureArrayLength(current, last.index)
+  assertWritableIndex(current, last.index, path)
   current[last.index] = value
 
   return clone
 }
 
 export const validatePathAgainstDefaults = (path: string): ValidationIssue[] => {
-  const defaults = loadDefaults() as unknown
   const tokens = parsePath(path)
 
+  const outOfRange = tokens.find(
+    (token) => token.type === 'index' && (!Number.isSafeInteger(token.index) || token.index > MAX_SETTINGS_PATH_INDEX),
+  )
+  if (outOfRange) {
+    return [
+      {
+        path,
+        message: `Array index must be a whole number from 0 to ${MAX_SETTINGS_PATH_INDEX}`,
+      },
+    ]
+  }
+
+  const defaults = loadDefaults() as unknown
   if (pathExistsInSchema(defaults, tokens)) {
     return []
   }

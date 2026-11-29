@@ -6,9 +6,11 @@ import { adminSettingsPatchBodySchema } from '../../schemas/admin-settings-schem
 import {
   appendSettingsAuditLog,
   getByPath,
+  loadDefaults,
   loadMergedSettings,
   loadUserSettings,
   saveSettings,
+  SettingsPathError,
   setByPath,
   validatePathAgainstDefaults,
   validateSettings,
@@ -60,12 +62,32 @@ export class PatchAdminSettingsController implements IController {
       | { ok: false; issues: Array<{ path: string; message: string }> }
     >(() => {
       const userSettings = loadUserSettings() as unknown as Record<string, unknown>
+      const merged = loadMergedSettings() as unknown as Record<string, unknown>
+      // The seed for an indexed write. Only a key the working settings lack is seeded, so the effective
+      // array there is the default one: reading it from `merged` (the pre-batch settings) would bring back
+      // an override an earlier change in the same batch removed.
+      const defaults = loadDefaults() as unknown as Record<string, unknown>
       // Taken before the changes are applied, in case applying them edits this object in place.
       const protectedBefore = JSON.parse(JSON.stringify(userSettings)) as Record<string, unknown>
-      const nextUserSettings = changes.reduce(
-        (settings, change) => setByPath(settings, change.path, change.value),
-        userSettings,
-      )
+      let nextUserSettings: Record<string, unknown>
+      // Each change's value in the state right after it was applied, not its value at the end of the batch.
+      // A later change can replace an array an earlier one wrote into, so reading every path from the final
+      // settings would replay change 3 before change 2 and fail on a batch whose final settings are valid.
+      const applied: unknown[] = []
+      try {
+        // With the defaults, writing one field of a default array keeps the rest of that array.
+        nextUserSettings = changes.reduce((settings, change) => {
+          const next = setByPath(settings, change.path, change.value, defaults)
+          applied.push(getByPath(next, change.path))
+          return next
+        }, userSettings)
+      } catch (error) {
+        // An index past the end of an array can only be found once the settings are read.
+        if (error instanceof SettingsPathError) {
+          return { ok: false as const, issues: [{ path: error.path, message: error.message }] }
+        }
+        throw error
+      }
 
       // The paths of the request were checked above, but a change to a path that holds a protected value, such as
       // replacing `admin`, writes that value too. Compare what would be saved with what is stored.
@@ -77,11 +99,22 @@ export class PatchAdminSettingsController implements IController {
         }
       }
 
-      const merged = loadMergedSettings() as unknown as Record<string, unknown>
-      const mergedNext = changes.reduce(
-        (settings, change) => setByPath(settings, change.path, getByPath(nextUserSettings, change.path)),
-        merged,
-      )
+      // The replay runs the same writes in the same order onto the merged settings, with the same seed the
+      // first pass used, so it can only fail where the first pass already did.
+      let mergedNext: Record<string, unknown>
+      try {
+        // The seed is the same `defaults`, as in the first pass: a replay of `limits.event = {}` copies
+        // the default array again rather than starting it empty.
+        mergedNext = changes.reduce(
+          (settings, change, index) => setByPath(settings, change.path, applied[index], defaults),
+          merged,
+        )
+      } catch (error) {
+        if (error instanceof SettingsPathError) {
+          return { ok: false as const, issues: [{ path: error.path, message: error.message }] }
+        }
+        throw error
+      }
       const validationIssues = validateSettings(mergedNext as unknown as Settings)
 
       if (validationIssues.length > 0) {
