@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { mergeDeepRight } from 'ramda'
 import Sinon from 'sinon'
 import yaml from 'js-yaml'
 
@@ -131,6 +132,67 @@ describe('settings-config', () => {
 
     expect(() => setByPath({} as any, 'dvm.workers[2000000000].enabled', true)).to.throw(SettingsPathError)
     expect(input.limits.event.content).to.deep.equal([{ maxLength: 100 }])
+  })
+
+  it('starts an indexed write from the effective array when the settings do not hold that array', () => {
+    const effective = {
+      limits: {
+        event: {
+          content: [
+            { description: 'kinds 0-10', maxLength: 100, kinds: [[0, 10]] },
+            { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
+          ],
+        },
+      },
+    }
+
+    const second = setByPath({} as any, 'limits.event.content[1].maxLength', 500, effective)
+    const first = setByPath({ limits: { event: {} } } as any, 'limits.event.content[0].maxLength', 50, effective)
+
+    expect(getByPath(second, 'limits.event.content')).to.deep.equal([
+      { description: 'kinds 0-10', maxLength: 100, kinds: [[0, 10]] },
+      { description: 'kinds 11-39', maxLength: 500, kinds: [[11, 39]] },
+    ])
+    expect(getByPath(first, 'limits.event.content')).to.deep.equal([
+      { description: 'kinds 0-10', maxLength: 50, kinds: [[0, 10]] },
+      { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
+    ])
+    expect(effective.limits.event.content[1].maxLength).to.equal(200)
+  })
+
+  it('writes into an array the settings already hold, and refuses an index past the end of the effective array', () => {
+    const effective = { limits: { event: { content: [{ maxLength: 100 }, { maxLength: 200 }] } } }
+
+    const updated = setByPath(
+      { limits: { event: { content: [{ maxLength: 300 }] } } } as any,
+      'limits.event.content[0].maxLength',
+      400,
+      effective,
+    )
+
+    expect(getByPath(updated, 'limits.event.content')).to.deep.equal([{ maxLength: 400 }])
+    expect(() => setByPath({} as any, 'limits.event.content[3].maxLength', 1, effective))
+      .to.throw(SettingsPathError)
+      .with.property('message')
+      .that.includes('append at index 2')
+  })
+
+  it('keeps the rest of a default array when a guided field writes one of its fields', () => {
+    const defaults = loadDefaults() as any
+
+    for (const [path, value] of [
+      ['limits.event.content[1].maxLength', 50000],
+      ['payments.feeSchedules.admission[0].enabled', true],
+    ] as const) {
+      const saved = setByPath({} as any, path, value, defaults)
+      const reloaded = mergeDeepRight(defaults, saved) as any
+      const arrayPath = path.slice(0, path.lastIndexOf('['))
+      const expected = setByPath(defaults, path, value)
+
+      expect(getByPath(reloaded, arrayPath)).to.deep.equal(getByPath(expected, arrayPath))
+      expect(getByPath(reloaded, path)).to.equal(value)
+      expect(validateSettings(reloaded).filter((issue) => issue.path.startsWith(arrayPath))).to.deep.equal([])
+    }
   })
 
   it('rejects an out-of-range array index as a path validation issue', () => {

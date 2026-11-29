@@ -61,16 +61,18 @@ export class PatchAdminSettingsController implements IController {
       | { ok: false; issues: Array<{ path: string; message: string }> }
     >(() => {
       const userSettings = loadUserSettings() as unknown as Record<string, unknown>
+      const merged = loadMergedSettings() as unknown as Record<string, unknown>
       // Taken before the changes are applied, in case applying them edits this object in place.
       const protectedBefore = JSON.parse(JSON.stringify(userSettings)) as Record<string, unknown>
       let nextUserSettings: Record<string, unknown>
       try {
+        // With the merged settings, writing one field of a default array keeps the rest of that array.
         nextUserSettings = changes.reduce(
-          (settings, change) => setByPath(settings, change.path, change.value),
+          (settings, change) => setByPath(settings, change.path, change.value, merged),
           userSettings,
         )
       } catch (error) {
-        // An index past the end of a stored array can only be found once the settings are read. The merged
+        // An index past the end of an array can only be found once the settings are read. The merged
         // settings below replay the same writes onto arrays that are at least as long, so only this step can fail.
         if (error instanceof SettingsPathError) {
           return { ok: false as const, issues: [{ path: error.path, message: error.message }] }
@@ -88,7 +90,6 @@ export class PatchAdminSettingsController implements IController {
         }
       }
 
-      const merged = loadMergedSettings() as unknown as Record<string, unknown>
       const mergedNext = changes.reduce(
         (settings, change) => setByPath(settings, change.path, getByPath(nextUserSettings, change.path)),
         merged,

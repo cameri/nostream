@@ -137,10 +137,11 @@ export const runConfigSet = async (
     | { ok: false; validationIssues: Array<{ path: string; message: string }> }
   >(() => {
     const settings = loadUserSettings() as unknown as Record<string, unknown>
-    const next = setByPath(settings, path, parseTypedValue(rawValue, valueType))
+    const merged = loadMergedSettings() as unknown as Record<string, unknown>
+    // With the merged settings, writing one field of a default array keeps the rest of that array.
+    const next = setByPath(settings, path, parseTypedValue(rawValue, valueType), merged)
 
     if (options.validate !== false) {
-      const merged = loadMergedSettings() as unknown as Record<string, unknown>
       const mergedNext = setByPath(merged, path, getByPath(next, path))
       const validationIssues = validateSettings(mergedNext as any)
 

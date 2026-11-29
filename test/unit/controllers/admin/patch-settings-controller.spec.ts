@@ -163,4 +163,21 @@ describe('PatchAdminSettingsController settings write lock', () => {
     expect(settingsConfig.saveSettings).not.to.have.been.called
     expect(outboxRepository.enqueue).not.to.have.been.called
   })
+
+  it('saves the whole default array when one field of an entry the stored settings do not hold is changed', async () => {
+    const content = [
+      { description: 'kinds 0-10', maxLength: 100, kinds: [[0, 10]] },
+      { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
+    ]
+    ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
+    request.body = { path: 'limits.event.content[1].maxLength', value: 500 }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(200)
+    const saved = (settingsConfig.saveSettings as Sinon.SinonStub).firstCall.args[0]
+    expect(saved.limits.event.content).to.deep.equal([content[0], { ...content[1], maxLength: 500 }])
+    expect(content[1].maxLength).to.equal(200)
+  })
 })

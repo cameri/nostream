@@ -764,7 +764,20 @@ const assertWritableIndex = (target: unknown[], index: number, path: string): vo
   }
 }
 
-export const setByPath = (settings: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> => {
+/**
+ * Returns a copy of `settings` with `value` written at `path`.
+ *
+ * An array in settings.yaml replaces the default array as a whole. When `effective` (the defaults merged with
+ * `settings`) is given, an indexed write into an array that `settings` does not hold yet starts from a copy of the
+ * effective array. So `limits.event.content[1].maxLength` changes that one field and keeps the other entries and
+ * fields, instead of saving an array that holds only the field that was written.
+ */
+export const setByPath = (
+  settings: Record<string, unknown>,
+  path: string,
+  value: unknown,
+  effective?: Record<string, unknown>,
+): Record<string, unknown> => {
   const tokens = parsePath(path)
   const clone: Record<string, unknown> = structuredClone(settings)
 
@@ -773,6 +786,7 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
   }
 
   let current: unknown = clone
+  let currentEffective: unknown = effective
 
   for (let i = 0; i < tokens.length - 1; i++) {
     const token = tokens[i]
@@ -784,8 +798,14 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
       }
 
       const existing = current[token.key]
+      const effectiveChild =
+        isPlainObject(currentEffective) && hasOwn(currentEffective, token.key) ? currentEffective[token.key] : undefined
       if (existing === undefined) {
-        current[token.key] = nextToken.type === 'index' ? [] : {}
+        if (nextToken.type === 'index') {
+          current[token.key] = Array.isArray(effectiveChild) ? structuredClone(effectiveChild) : []
+        } else {
+          current[token.key] = {}
+        }
       } else if (nextToken.type === 'index' && !Array.isArray(existing)) {
         current[token.key] = []
       } else if (nextToken.type === 'key' && !isPlainObject(existing)) {
@@ -793,6 +813,7 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
       }
 
       current = current[token.key]
+      currentEffective = effectiveChild
       continue
     }
 
@@ -812,6 +833,7 @@ export const setByPath = (settings: Record<string, unknown>, path: string, value
     }
 
     current = current[token.index]
+    currentEffective = Array.isArray(currentEffective) ? currentEffective[token.index] : undefined
   }
 
   const last = tokens[tokens.length - 1]

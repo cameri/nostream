@@ -105,6 +105,9 @@ nostream config set nip05.domainWhitelist '["example.com","relay.io"]' --type js
 An array index can update an element that exists or append one at the end (`[<length>]`). An index past
 the end, or above 10,000, is rejected. To replace a whole list, set the array itself with `--type json`.
 
+A list in `settings.yaml` replaces the default list as a whole. So when you change one element of a default
+list that `settings.yaml` doesn't have yet, the whole list is copied there first, with only that field changed.
+
 ## Development Commands
 
 ```bash
