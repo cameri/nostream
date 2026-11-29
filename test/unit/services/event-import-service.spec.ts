@@ -190,6 +190,20 @@ describe('EventImportService', () => {
     expect(stats.errors).to.equal(0)
   })
 
+  it('does not count CRLF carriage return toward the byte limit', async () => {
+    const [event] = getEvents()
+    const eventJson = JSON.stringify(event)
+    // Stream with CRLF \r\n line ending
+    const stream = Readable.from([`${eventJson}\r\n`])
+
+    const importer = new EventImportService(async (events) => events.length)
+
+    // Limit set to exact length of JSON payload (excluding \r\n)
+    const stats = await importer.importFromReadable(stream, { maxRecordBytes: Buffer.byteLength(eventJson) })
+    expect(stats.inserted).to.equal(1)
+    expect(stats.errors).to.equal(0)
+  })
+
   it('counts malformed and invalid events as errors and keeps importing', async () => {
     const [event] = getEvents()
 

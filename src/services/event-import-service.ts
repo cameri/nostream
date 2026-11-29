@@ -167,16 +167,19 @@ export const createRecordSizeLimiter = (
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding)
 
       for (let i = 0; i < buffer.length; i++) {
-        // 0x0A is newline '\n'
+        // 0x0A is newline '\n', 0x0D is carriage return '\r'
         if (buffer[i] === 0x0a) {
           currentRecordBytes = 0
           currentRecordNumber += 1
+        } else if (buffer[i] === 0x0d) {
+          // Exclude CRLF carriage return from record content count
+          continue
         } else {
           currentRecordBytes += 1
           if (currentRecordBytes > maxRecordBytes) {
             const error = new RecordSizeLimitExceededError(maxRecordBytes, currentRecordNumber)
             if (sourceStream && isDestroyableStream(sourceStream)) {
-              sourceStream.destroy(error)
+              sourceStream.destroy()
             }
             callback(error)
             return
@@ -218,6 +221,10 @@ export class EventImportService {
     maxRecordBytes: number = DEFAULT_MAX_RECORD_BYTES,
   ): AsyncGenerator<EventImportCandidate> {
     const limiter = createRecordSizeLimiter(maxRecordBytes, input)
+    const onSourceError = (err: Error) => {
+      limiter.destroy(err)
+    }
+    input.on('error', onSourceError)
     const guardedStream = input.pipe(limiter)
 
     const lineReader = readline.createInterface({
@@ -249,6 +256,7 @@ export class EventImportService {
         }
       }
     } finally {
+      input.removeListener('error', onSourceError)
       lineReader.close()
       limiter.destroy()
       if (isDestroyableStream(input)) {
