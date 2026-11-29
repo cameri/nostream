@@ -62,11 +62,17 @@ export const PEERING_SYNC_MAX_SCOPE_SPLIT_DEPTH = 20
 interface QueuedInvoiceEvent {
   event: Event
   size: number
+  seq: number
 }
 
 interface InvoiceEventQueue {
   events: QueuedInvoiceEvent[]
   bytes: number
+}
+
+interface InvoiceQueueWaiter {
+  seq: number
+  resolve: () => void
 }
 
 const eventShapeSchema = z
@@ -144,7 +150,9 @@ class PeeringPeerSession {
   private pendingEventBytes = 0
   private invoiceQueue: InvoiceEventQueue = { events: [], bytes: 0 }
   private invoiceDraining = false
-  private invoiceIdleResolvers: Array<() => void> = []
+  private invoiceSequence = 0
+  private invoiceProcessedSequence = 0
+  private invoiceWaiters: InvoiceQueueWaiter[] = []
   private drainingEvents = false
   private readonly persistEvents: (events: Event[]) => Promise<number>
   private stateHeartbeatTimer: NodeJS.Timeout | undefined
@@ -333,29 +341,67 @@ class PeeringPeerSession {
    * Drop every waiting event and switch to a fresh queue. A wallet call that is
    * already running is left alone; the single dispatcher will pick up the new
    * queue when it returns.
+   *
+   * Discarded admissions count as settled: a later barrier belongs to a new
+   * connection and must never wait for work this connection dropped.
    */
   private resetInvoiceQueue(): void {
     this.invoiceQueue = { events: [], bytes: 0 }
-    this.notifyInvoiceIdle()
+    this.invoiceProcessedSequence = this.invoiceSequence
+    this.releaseInvoiceWaiters()
   }
 
-  private waitForInvoiceQueueIdle(): Promise<void> {
-    if (!this.invoiceDraining && this.invoiceQueue.events.length === 0) {
+  /**
+   * Wait until every invoice admitted up to `seq` has been handled. Waiters are
+   * tied to one connection: if that connection closes first, its waiter is
+   * removed so reconnects cannot accumulate abandoned resolvers.
+   */
+  private waitForInvoicesProcessedThrough(seq: number, connection: PeeringSyncConnection): Promise<void> {
+    if (this.invoiceProcessedSequence >= seq) {
       return Promise.resolve()
     }
 
-    return new Promise((resolve) => this.invoiceIdleResolvers.push(resolve))
+    return new Promise((resolve) => {
+      const waiter: InvoiceQueueWaiter = { seq, resolve }
+      this.invoiceWaiters.push(waiter)
+      void connection
+        .waitForClose()
+        .then(() => this.settleInvoiceWaiter(waiter))
+        .catch(() => this.settleInvoiceWaiter(waiter))
+    })
   }
 
-  private notifyInvoiceIdle(): void {
-    if (this.invoiceDraining || this.invoiceQueue.events.length > 0) {
+  private settleInvoiceWaiter(waiter: InvoiceQueueWaiter): void {
+    const index = this.invoiceWaiters.indexOf(waiter)
+    if (index === -1) {
       return
     }
 
-    const waiters = this.invoiceIdleResolvers
-    this.invoiceIdleResolvers = []
-    for (const resolve of waiters) {
-      resolve()
+    this.invoiceWaiters.splice(index, 1)
+    waiter.resolve()
+  }
+
+  private resolveInvoiceWaiters(): void {
+    if (this.invoiceWaiters.length === 0) {
+      return
+    }
+
+    const pending: InvoiceQueueWaiter[] = []
+    for (const waiter of this.invoiceWaiters) {
+      if (this.invoiceProcessedSequence >= waiter.seq) {
+        waiter.resolve()
+      } else {
+        pending.push(waiter)
+      }
+    }
+    this.invoiceWaiters = pending
+  }
+
+  private releaseInvoiceWaiters(): void {
+    const waiters = this.invoiceWaiters
+    this.invoiceWaiters = []
+    for (const waiter of waiters) {
+      waiter.resolve()
     }
   }
 
@@ -373,7 +419,7 @@ class PeeringPeerSession {
           if (queue !== this.invoiceQueue) {
             continue
           }
-          this.notifyInvoiceIdle()
+          this.resolveInvoiceWaiters()
           return
         }
 
@@ -384,10 +430,12 @@ class PeeringPeerSession {
         } catch (error) {
           logger.error('unable to handle a queued peering invoice from %s: %o', this.peer.relayUrl, error)
         }
+        this.invoiceProcessedSequence = Math.max(this.invoiceProcessedSequence, item.seq)
+        this.resolveInvoiceWaiters()
       }
     } finally {
       this.invoiceDraining = false
-      this.notifyInvoiceIdle()
+      this.resolveInvoiceWaiters()
     }
   }
 
@@ -427,14 +475,19 @@ class PeeringPeerSession {
         return
       }
 
-      queue.events.push({ event, size })
+      this.invoiceSequence += 1
+      queue.events.push({ event, size, seq: this.invoiceSequence })
       queue.bytes += size
       void this.drainInvoiceQueue()
     })
 
-    // Let the invoice reach the buyer service before opening a paid feed, but
-    // do not wait forever if the invoice queue overflow closed the connection.
-    await Promise.race([this.waitForInvoiceQueueIdle(), connection.waitForClose()])
+    // Let the invoices admitted during the handshake reach the buyer service
+    // before opening a paid feed. The barrier is a sequence number, not queue
+    // idleness: a busy stream must not postpone the live feed forever. It also
+    // ends when the connection closes, so an overflow cannot hang the worker.
+    const barrier = this.invoiceSequence
+    void this.drainInvoiceQueue()
+    await this.waitForInvoicesProcessedThrough(barrier, connection)
   }
 
   private async handleInvoiceEvent(event: Event): Promise<void> {
