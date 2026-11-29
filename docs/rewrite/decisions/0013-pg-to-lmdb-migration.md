@@ -168,9 +168,14 @@ still resolves an absolute name, and a rename inside that pair still reaches the
 it needs an fd-relative environment open inside heed, which is a dependency change and not a
 change here.
 
-No line the command prints names the descriptor: every message built from a root-joined path is
-translated back to the target the operator typed, because `/proc/self/fd/<n>` dies with the
-process and is not a path anyone can act on. The cost of the pin, recorded rather than left to be
+Every error message built from a root-joined path is translated back to the target the operator
+typed, because `/proc/self/fd/<n>` dies with the process and is not a path anyone can act on. The
+`Store:` summary is not one of those messages: it takes a separate route, printing
+`fs::canonicalize(store_path(root))` and falling back to `store_path(root)` unchanged when
+canonicalisation fails. Where `root` is the procfs spelling and the canonicalisation fails, the
+line can therefore print `/proc/self/fd/<n>/lmdb`. That needs the pin to be gone while the summary
+is written. The pin outlives every use of the root, so a normal run does not reach the fallback.
+The cost of the pin, recorded rather than left to be
 discovered: `--verify` now opens the target directory itself, so it needs **read** permission on
 the target where the path-only version needed search alone, and a `0300` target is refused by the
 pin with the target's own path in the line. That is accepted and not mitigated — the target is a
