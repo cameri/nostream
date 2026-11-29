@@ -1,8 +1,11 @@
 # Fuzzing the four untrusted-input parsers
 
-`fuzz/` is a cargo-fuzz crate of its own that builds one libFuzzer target per parser the relay
-must not be talked into a panic by. It is a development tool: nothing in the daemon, the
-services or the test suite builds it, and no campaign runs in CI.
+`fuzz/` is a cargo-fuzz crate of its own that builds one libFuzzer target per parser this row
+covers. It is a development tool: nothing in the daemon, the services or the test suite builds
+it, and no campaign runs in CI. Two peer-reachable parsers are not covered yet —
+`nip44::validate_payload` (from `strategies/gift_wrap.rs:82`) and
+`expiration::get_event_expiration` (from `strategies/mod.rs:174`, and through
+`handlers/event.rs:67`) — and #1293 tracks their targets; this row does not add them.
 
 | target | parser | entry point |
 |---|---|---|
@@ -100,6 +103,13 @@ cargo fuzz build nip11
 `fuzz/target/x86_64-unknown-linux-gnu/release/`. A cold build compiles the whole dependency
 graph — 2 m 01 s for `client_frame` on this host — and each later target links in seconds.
 
+### The lock
+
+`fuzz/Cargo.lock` is a second resolution of the same crates: 228 packages against the
+workspace's 335, with newer patches on roughly sixty shared crates. Refresh it in the same
+change that moves the root `Cargo.lock`, so a campaign's finding speaks about the graph the
+relay ships rather than the one this crate happens to resolve.
+
 ## Run a short campaign
 
 From `fuzz/`, after the seeds are copied:
@@ -121,7 +131,10 @@ The flags are the bounds, enforced by libFuzzer rather than by a timer in the ha
   which is why a command copied from the constant — `-max_len=131072` — fuzzed a quarter of
   the range the shipped file admits. Raising `maxPayloadSize` must move this flag with it;
 - `-timeout=10` and `-rss_limit_mb=2048` turn a hang or an unbounded allocation into a finding
-  instead of a run that is merely slow.
+  instead of a run that is merely slow. Both are coupled to the payload bound: at
+  `-max_len=524288` the measured peak RSS was `settings` 495 MB, `nip11` 405 MB, `filter` 86 MB
+  and `client_frame` 49 MB, so raising `network.maxPayloadSize` must raise `-rss_limit_mb` and
+  `-timeout` with it.
 
 A clean run exits 0, prints a `Done <N> runs in <S> second(s)` line and leaves an empty
 `fuzz/artifacts/<target>/`. A finding is a **file** in that directory, not the directory
@@ -160,9 +173,10 @@ Every target reached `lim: 524288` within the minute on this host: `client_frame
 runs, `filter` 2 053 925, `settings` 7 210, `nip11` 24 538; no artifacts, and libFuzzer printed
 `slowest_unit_time_sec: 0` for all four. The cost is the parser's: `settings` and `nip11` parse
 a document of up to the bound on every execution, so they complete thousands of runs where the
-frame targets do millions. All four are worth running — none is slow enough to be left out —
-but a wide pass is still a smoke test of the size range, not an exploration of it; exhaustive
-work at 512 KiB belongs to the gated long campaign.
+frame targets do millions, and the peak-RSS coupling above is unchanged: memory scales with the
+bound. All four are worth running — none is slow enough to be left out — but a wide pass is
+still a smoke test of the size range, not an exploration of it; exhaustive work at 512 KiB
+belongs to the gated long campaign.
 
 ## What a finding means
 
@@ -174,6 +188,12 @@ its sha256 and the issue filed for it are recorded and the artifact attached to 
 A finding above the configured payload bound (`network.maxPayloadSize`, 512 KiB in the shipped
 file) is not production-reachable: the transport refuses a larger frame before any parser sees
 it. It is still a bug worth fixing, but it cannot be a denial of service against the relay.
+
+`settings` and `nip11` feed documents of up to the 512 KiB bound to `serde_yaml`, which parses
+through `unsafe-libyaml` (RUSTSEC-2024-0449: unmaintained, no upstream fix, already in the root
+lock). A finding inside that stack cannot be patched by a version bump, so the remedy may have
+to be a bound in our caller — a size or nesting-depth pre-check before the document reaches the
+parser.
 
 ## The longer campaign (written, not run)
 
@@ -235,7 +255,9 @@ including PRs that change `crates/**`.
 - `settings`: `load` returns `Ok` and never reports issues without having substituted the
   defaults; a document the loader cannot parse, or one that is neither null nor a mapping, must
   come back with `used_defaults = true` — the liveness check that a harness planting the file
-  where `load` does not read it cannot pass.
+  where `load` does not read it cannot pass. The document is planted in a 0700 directory the
+  harness creates per execution and removes when the execution ends, so a killed campaign can
+  leave at most one such directory (and its input) in `TMPDIR`.
 - `nip11`: `parse_relay_pubkey` accepts only 64 hex characters or an `npub1…` form (and the key
   round-trips), refuses everything else, and errors only on a malformed `npub`; `document`
   never panics or fails to serialise, and its advertised `min_pow_difficulty` lies within

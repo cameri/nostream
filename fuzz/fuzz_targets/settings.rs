@@ -1,8 +1,8 @@
 //! The settings loader: `nostream_config::load`.
 //!
 //! Each input is planted as an operator's settings file in a scratch directory the harness
-//! creates for itself (0700, unique per run) and loaded with the shipped
-//! `resources/default-settings.yaml` as the defaults. `load` derives the
+//! creates for itself (0700, unique per execution, removed when the execution ends) and loaded
+//! with the shipped `resources/default-settings.yaml` as the defaults. `load` derives the
 //! user file's name from `config_base_dir` — `<dir>/settings.yaml`, then `<dir>/settings.json`
 //! when the first is absent (`crates/nostream-config/src/load.rs:168,179`) — and never reads
 //! `SettingsPaths.settings_file`/`legacy_settings_file`, whose only other reader is the save
@@ -23,13 +23,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use libfuzzer_sys::fuzz_target;
 use serde_yaml::Value;
 
 fuzz_target!(|data: &[u8]| {
-    let directory = scratch_directory();
+    let scratch = ScratchDirectory::create();
+    let directory = scratch.path();
     let json_route = data.last().is_some_and(|byte| byte % 2 == 1);
     let (planted, stale) = if json_route {
         ("settings.json", "settings.yaml")
@@ -60,38 +61,52 @@ fuzz_target!(|data: &[u8]| {
     }
 });
 
-/// The directory every execution plants its document in, created once per process.
+/// The directory one execution plants its document in.
 ///
-/// `create_dir`, not `create_dir_all`: a directory that already exists is a harness failure
-/// rather than one this process adopts, and the 0700 mode plus the per-run suffix keep another
-/// user from planting a `settings.yaml` symlink for `fs::write` to follow.
-static SCRATCH_DIRECTORY: LazyLock<PathBuf> = LazyLock::new(|| {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let directory = std::env::temp_dir().join(format!(
-        "nostream-fuzz-settings-{}-{nanos:032x}",
-        std::process::id()
-    ));
+/// Created with `create_dir`, not `create_dir_all`: a directory that already exists is a harness
+/// failure rather than one this process adopts. The 0700 mode and the per-execution suffix keep
+/// another user from planting a `settings.yaml` symlink for `fs::write` to follow, and `Drop`
+/// removes the directory and the planted document when the execution ends.
+struct ScratchDirectory(PathBuf);
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
+impl ScratchDirectory {
+    fn create() -> Self {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
 
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&directory)
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let directory = std::env::temp_dir().join(format!(
+            "nostream-fuzz-settings-{}-{nanos:032x}-{:x}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .expect("create the fuzz scratch directory; an existing one is a harness failure");
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir(&directory)
             .expect("create the fuzz scratch directory; an existing one is a harness failure");
+
+        Self(directory)
     }
-    #[cfg(not(unix))]
-    std::fs::create_dir(&directory)
-        .expect("create the fuzz scratch directory; an existing one is a harness failure");
 
-    directory
-});
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
-fn scratch_directory() -> &'static Path {
-    SCRATCH_DIRECTORY.as_path()
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// The repository's shipped defaults: this crate's manifest directory is `fuzz/`.
