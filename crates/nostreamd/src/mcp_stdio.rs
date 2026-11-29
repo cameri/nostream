@@ -91,8 +91,10 @@ pub async fn serve(
     let http: Arc<dyn HttpClient> = client.clone();
     let fetch: Arc<dyn Nip05Fetch> = client;
     let paths = SettingsPaths::from_config_dir(&cwd, config_dir);
+    // This mode serves no HTTP, so there is no scrape endpoint to expose: `None` is the
+    // switch's off state and not a fallback (ADR 0021, assumption 12).
     let (state, _router) =
-        crate::admin_http::compose(paths, cwd.join("resources"), stores, http, fetch)?;
+        crate::admin_http::compose(paths, cwd.join("resources"), stores, http, fetch, None)?;
 
     let server = nostream_mcp::AdminMcp::new(
         state,

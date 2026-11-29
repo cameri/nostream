@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `the_daemon_serves_the_admin_page_and_the_wire_on_one_port` | `GET /admin/` is HTML, `GET /admin/session` without a cookie is 401, and a WebSocket client's first frame is the NIP-42 challenge |
 //! | `the_daemon_publishes_its_status_document` | `<config>/relay-status.json` appears, is rewritten, and carries a fresh `maintenance` row |
+//! | `the_daemon_serves_the_metrics_endpoint_from_the_environment` | `METRICS_ENABLED=true` with `METRICS_TOKEN` serves `GET /metrics`, no bearer is 401, and an empty switch is 404 |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -35,8 +36,9 @@ impl Drop for Daemon {
 /// The fixture password hash `hashAdminPassword` writes for `hunter2` (salt `0x07`).
 const PASSWORD_HASH: &str = "scrypt:BwcHBwcHBwcHBwcHBwcHBw==:r5daXU05UJ9EUDu45YoHMWUoQCmkVbwINYNntY1/dwrJPOt3fTi/1IWw1wp9+YXRj1Vm6IpFi+gSU0JdqZvWIw==";
 
-/// Starts `nostreamd` on a port it took from an ephemeral bind and released.
-fn start_daemon() -> (Daemon, tempfile::TempDir) {
+/// Starts `nostreamd` on a port it took from an ephemeral bind and released, with `env` set on
+/// the child.
+fn start_daemon(env: &[(&str, &str)]) -> (Daemon, tempfile::TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
     let config_dir = temp.path().join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
@@ -53,7 +55,8 @@ fn start_daemon() -> (Daemon, tempfile::TempDir) {
     file.write_all(settings.as_bytes()).expect("write settings");
 
     let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let child = Command::new(env!("CARGO_BIN_EXE_nostreamd"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nostreamd"));
+    command
         .arg("--config-dir")
         .arg(&config_dir)
         .arg("--listen-port")
@@ -69,19 +72,30 @@ fn start_daemon() -> (Daemon, tempfile::TempDir) {
         // listener: `main.rs` builds the runtime with `.worker_threads(WORKER_COUNT)`.
         .env("WORKER_COUNT", "1")
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the daemon starts");
+        .stderr(Stdio::piped());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let child = command.spawn().expect("the daemon starts");
 
     (Daemon { child, port }, temp)
 }
 
 /// One HTTP/1.1 request, returning the status and the body.
 async fn request(port: u16, path: &str) -> (u16, String) {
+    request_with(port, path, &[]).await
+}
+
+/// One `GET` carrying `headers`, returning the status and the body.
+async fn request_with(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
-    let head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let mut head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
     stream.write_all(head.as_bytes()).await.expect("write");
     let mut response = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await;
@@ -144,7 +158,7 @@ async fn wait_for_daemon(port: u16) -> u16 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_daemon_serves_the_admin_page_and_the_wire_on_one_port() {
-    let (daemon, _temp) = start_daemon();
+    let (daemon, _temp) = start_daemon(&[]);
     let port = daemon.port;
 
     let session_status = wait_for_daemon(port).await;
@@ -196,7 +210,7 @@ async fn the_daemon_serves_the_admin_page_and_the_wire_on_one_port() {
 /// **500 ms** — far above the offload's cost and far below the synchronous path's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_verification_does_not_stall_the_listener() {
-    let (daemon, _temp) = start_daemon();
+    let (daemon, _temp) = start_daemon(&[]);
     let port = daemon.port;
     assert_eq!(wait_for_daemon(port).await, 401);
 
@@ -254,7 +268,7 @@ fn published_document(raw: &str) -> Option<Value> {
 /// is fresh because the heartbeat publisher in the same process published one.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_daemon_publishes_its_status_document() {
-    let (daemon, temp) = start_daemon();
+    let (daemon, temp) = start_daemon(&[]);
     wait_for_daemon(daemon.port).await;
     let path = temp.path().join("config").join("relay-status.json");
 
@@ -326,4 +340,44 @@ async fn the_daemon_publishes_its_status_document() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(rewritten, "the writer rewrites the document on its cadence");
+}
+
+/// R9 — the environment reaches the real binary. `METRICS_ENABLED=true` with
+/// `METRICS_TOKEN=probe-token` serves the exposition to a bearer-tokened scrape and answers
+/// `401` without it; a second daemon with `METRICS_ENABLED=""` set explicitly answers `404`,
+/// so the empty value overrides the test runner's environment rather than relying on the
+/// variable being absent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daemon_serves_the_metrics_endpoint_from_the_environment() {
+    let (daemon, _temp) = start_daemon(&[
+        ("METRICS_ENABLED", "true"),
+        ("METRICS_TOKEN", "probe-token"),
+    ]);
+    let port = daemon.port;
+    wait_for_daemon(port).await;
+
+    let (status, body) =
+        request_with(port, "/metrics", &[("authorization", "Bearer probe-token")]).await;
+    assert_eq!(status, 200, "/metrics with the bearer token: {body}");
+    assert!(
+        body.contains("# TYPE nostream_connections_total counter"),
+        "the exposition's type line: {body}"
+    );
+    assert!(
+        body.lines()
+            .any(|line| line == "nostream_connections_total 0"),
+        "nothing connected to this daemon: {body}"
+    );
+
+    let (status, body) = request(port, "/metrics").await;
+    assert_eq!(status, 401, "/metrics without the bearer token");
+    assert_eq!(body, "{\"error\":\"Unauthorized\"}");
+
+    let (daemon, _temp) = start_daemon(&[("METRICS_ENABLED", "")]);
+    let port = daemon.port;
+    wait_for_daemon(port).await;
+
+    let (status, body) = request(port, "/metrics").await;
+    assert_eq!(status, 404, "an empty METRICS_ENABLED leaves the path off");
+    assert_eq!(body, "Not Found");
 }

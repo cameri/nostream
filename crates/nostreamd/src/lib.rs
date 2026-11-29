@@ -55,3 +55,31 @@ pub mod workers;
 
 pub use acceptor::Acceptor;
 pub use error::DaemonError;
+
+/// `METRICS_ENABLED` accepts exactly `true` and `1`, case-sensitively (R7, AC14a).
+///
+/// The case sits at the crate root, not in `admin_http.rs` beside the function it exercises,
+/// because AC14a runs it under `--exact` with the bare name: libtest matches that against the
+/// test's full path, which a `#[cfg(test)] mod tests` inside a module would prepend to.
+#[cfg(test)]
+#[test]
+fn metrics_switch_accepts_only_true_and_one() {
+    let switch = admin_http::metrics_switch;
+
+    assert!(switch(Some("true")));
+    assert!(switch(Some("1")));
+
+    for value in [
+        None,
+        Some(""),
+        Some("false"),
+        Some("TRUE"),
+        Some("True"),
+        Some("yes"),
+        Some("0"),
+        Some(" true"),
+        Some("1 "),
+    ] {
+        assert!(!switch(value), "{value:?} must not enable the endpoint");
+    }
+}
