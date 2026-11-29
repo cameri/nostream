@@ -11,10 +11,11 @@ chai.use(sinonChai)
 
 const { expect } = chai
 
-import { ContextMetadataKey, EventDeduplicationMetadataKey, EventTags } from '../../../src/constants/base'
+import { ContextMetadataKey, EventDeduplicationMetadataKey, EventKinds, EventTags } from '../../../src/constants/base'
 import { DatabaseClient } from '../../../src/@types/base'
 import { EventRepository } from '../../../src/repositories/event-repository'
 import { MAX_IMPORTED_DELETION_TARGETS } from '../../../src/services/event-import-service'
+import { createRecordingKnex } from './recording-knex'
 
 describe('EventRepository', () => {
   let repository: IEventRepository
@@ -1107,6 +1108,40 @@ describe('EventRepository', () => {
 
       // If this statement changes, MAX_IMPORTED_DELETION_TARGETS has to change with it.
       expect(bindings).to.have.length(65_535)
+    })
+  })
+
+  describe('hasActiveRequestToVanish', () => {
+    const pubkey = '22'.repeat(32)
+
+    it('reads the primary, not the replica', async () => {
+      const primary = createRecordingKnex()
+      const replica = createRecordingKnex()
+      primary.respondWith([{ event_id: Buffer.alloc(32) }])
+
+      const result = await new EventRepository(primary.db, replica.db).hasActiveRequestToVanish(pubkey)
+
+      expect(result).to.equal(true)
+      expect(primary.queries).to.have.length(1)
+      expect(replica.queries).to.be.empty
+    })
+
+    it('runs one bounded query on the client it is given', async () => {
+      const primary = createRecordingKnex()
+      const replica = createRecordingKnex()
+      const transaction = createRecordingKnex()
+
+      const result = await new EventRepository(primary.db, replica.db).hasActiveRequestToVanish(pubkey, transaction.db)
+
+      expect(result).to.equal(false)
+      expect(transaction.queries).to.deep.equal([
+        {
+          sql: 'select "event_id" from "events" where "event_pubkey" = $1 and "event_kind" = $2 and "deleted_at" is null limit $3',
+          bindings: [Buffer.from(pubkey, 'hex'), EventKinds.REQUEST_TO_VANISH, 1],
+        },
+      ])
+      expect(primary.queries).to.be.empty
+      expect(replica.queries).to.be.empty
     })
   })
 

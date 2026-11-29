@@ -65,7 +65,7 @@ export interface IEventRepository {
   findStoredReplaceable(pubkey: Pubkey, kind: number): IQueryResult<ReconciliationItem[]>
   deleteByPubkeyAndIds(pubkey: Pubkey, ids: EventId[]): Promise<number>
   deleteByPubkeyExceptKinds(pubkey: Pubkey, excludedKinds: number[]): Promise<number>
-  hasActiveRequestToVanish(pubkey: Pubkey): Promise<boolean>
+  hasActiveRequestToVanish(pubkey: Pubkey, client?: DatabaseClient): Promise<boolean>
   deleteExpiredAndRetained(options?: EventRetentionOptions): Promise<EventPurgeCounts>
 }
 
