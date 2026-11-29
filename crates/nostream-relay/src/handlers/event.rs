@@ -54,6 +54,9 @@ fn answer_gate(context: &HandlerContext, event_id: nostream_core::EventId, gate:
 
 /// The handler's entry point (`handleMessage`).
 pub async fn handle(event: Event, context: &HandlerContext) {
+    // Before any validation: the family counts what clients sent, not what the relay kept.
+    context.metrics.event_received(event.kind.0);
+
     if let Some(reason) = is_event_valid(&event, context.relay_url()) {
         context.send_ok(event.id, false, &reason, None);
         return;

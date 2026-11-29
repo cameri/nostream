@@ -193,6 +193,35 @@ pub struct AdminStateConfig {
     pub worker_count_override: Option<u32>,
     /// `ADMIN_PASSWORD` when the environment set a non-empty one (Value 10).
     pub password_override: Option<String>,
+    /// The scrape endpoint, when the composition root enabled it. `None` leaves
+    /// `<prefix>/metrics` unregistered, so it answers the router's `404` (ADR 0021,
+    /// decision 2).
+    pub metrics: Option<Arc<PrometheusMetrics>>,
+}
+
+/// The scrape endpoint's composition: the bearer token it accepts and the counters it renders.
+///
+/// Built by the daemon's edge from `METRICS_ENABLED` and `METRICS_TOKEN` (ADR 0021, decision
+/// 2); a case constructs it directly. `token: None` is the enabled endpoint with no token
+/// configured, which answers `401` to everything.
+pub struct PrometheusMetrics {
+    pub token: Option<Vec<u8>>,
+    pub counters: Arc<nostream_relay::metrics::RelayMetrics>,
+    pub connections: Arc<nostream_relay::connection_cap::ConnectionCap>,
+}
+
+/// The token is the bearer credential and prints redacted, as `AdminState`'s secret does; the
+/// two counters print as their type name, because their own `Debug` dumps every gauge and a
+/// log line needs the handle, not its contents.
+impl std::fmt::Debug for PrometheusMetrics {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PrometheusMetrics")
+            .field("token", &self.token.as_ref().map(|_| "***"))
+            .field("counters", &"RelayMetrics")
+            .field("connections", &"ConnectionCap")
+            .finish()
+    }
 }
 
 /// The Grafana links the dashboard template substitutes (`src/utils/admin-grafana.ts`).
@@ -229,6 +258,7 @@ pub struct AdminState {
     worker_index: Option<String>,
     worker_count_override: Option<u32>,
     password_override: Option<String>,
+    metrics: Option<Arc<PrometheusMetrics>>,
 }
 
 impl AdminState {
@@ -257,7 +287,13 @@ impl AdminState {
             worker_index: config.worker_index,
             worker_count_override: config.worker_count_override,
             password_override: config.password_override,
+            metrics: config.metrics,
         }
+    }
+
+    /// The scrape endpoint, when the composition root enabled it.
+    pub fn prometheus_metrics(&self) -> Option<&Arc<PrometheusMetrics>> {
+        self.metrics.as_ref()
     }
 
     /// The resolved settings paths.
@@ -810,5 +846,32 @@ fn validate_merged(merged: &serde_yaml::Value, defaults: &serde_yaml::Value) -> 
 fn log_issues(issues: &[Issue]) {
     for issue in issues {
         tracing::warn!(issue = %issue, "the settings document does not validate");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// The bearer credential must not reach a log through `Debug`: the derived impl printed it
+    /// as decimal bytes.
+    #[test]
+    fn debug_redacts_the_metrics_token() {
+        let token = b"probe-token".to_vec();
+        let leaked = format!("{token:?}");
+        let metrics = PrometheusMetrics {
+            token: Some(token),
+            counters: Arc::new(nostream_relay::metrics::RelayMetrics::default()),
+            connections: Arc::new(nostream_relay::connection_cap::ConnectionCap::new(
+                usize::MAX,
+            )),
+        };
+
+        let printed = format!("{metrics:?}");
+
+        assert!(printed.contains(r#"token: Some("***")"#), "{printed}");
+        assert!(!printed.contains(&leaked), "{printed}");
     }
 }

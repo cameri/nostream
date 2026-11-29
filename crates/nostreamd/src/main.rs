@@ -310,12 +310,20 @@ async fn serve(
     // same `Arc<ServiceStores>`, the same HTTP and NIP-05 seams, `SECRET` as a value.
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let admin_paths = SettingsPaths::from_config_dir(&cwd, config_dir.clone());
+    // R9: the scrape endpoint's switch and token are read once, here, before the `Arc<Relay>`
+    // moves into the accept task; what `compose` receives is the resolved state, never the
+    // environment.
+    let metrics = nostreamd::admin_http::prometheus_metrics_from_env(
+        Arc::clone(relay.metrics()),
+        Arc::clone(relay.connection_cap()),
+    );
     let (admin_state, admin_router) = nostreamd::admin_http::compose(
         admin_paths,
         cwd.join("resources"),
         Arc::clone(&service_stores),
         Arc::clone(&http),
         Arc::clone(&fetch),
+        metrics,
     )?;
     nostreamd::admin_http::warn_when_the_surface_has_no_secret(&admin_state);
 

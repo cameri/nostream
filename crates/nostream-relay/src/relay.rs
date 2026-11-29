@@ -33,6 +33,7 @@ use crate::dispatch::{HttpFallback, Protocol, classify_socket};
 use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
 use crate::limits::RateLimits;
+use crate::metrics::RelayMetrics;
 use crate::relay_key::RelayKeySource;
 use crate::sink::{FrameBudget, FrameSink, Refusal};
 use crate::transport;
@@ -148,6 +149,7 @@ pub struct Relay {
     pow: Arc<Mutex<AdaptivePowState>>,
     frame_budget: Arc<FrameBudget>,
     connection_cap: Arc<ConnectionCap>,
+    metrics: Arc<RelayMetrics>,
     config: RelayConfig,
 }
 
@@ -197,6 +199,7 @@ impl Relay {
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
             frame_budget,
             connection_cap,
+            metrics: Arc::new(RelayMetrics::default()),
             config,
         })
     }
@@ -214,9 +217,10 @@ impl Relay {
         &self.hidden
     }
 
-    /// The process-wide bound on queued outbound payload bytes. The counter it carries is what
-    /// a metrics exporter would read once the admin `/metrics` route is implemented; the warn
-    /// line on a refusal is what an operator has today (ADR 0008).
+    /// The process-wide bound on queued outbound payload bytes, and the accounted and refusal
+    /// counters it carries. The transport tests read it; the scrape endpoint (ADR 0021) renders
+    /// none of it — the frame-budget families are outside its seven — and the warn line on a
+    /// refusal is what an operator has today (ADR 0008).
     pub fn frame_budget(&self) -> &Arc<FrameBudget> {
         &self.frame_budget
     }
@@ -224,6 +228,11 @@ impl Relay {
     /// The live-connection cap per source address, and its refusal counter.
     pub fn connection_cap(&self) -> &Arc<ConnectionCap> {
         &self.connection_cap
+    }
+
+    /// The process-wide counters the scrape endpoint renders.
+    pub fn metrics(&self) -> &Arc<RelayMetrics> {
+        &self.metrics
     }
 
     /// The context one socket's handlers run in.
@@ -241,6 +250,7 @@ impl Relay {
             keys: Arc::clone(&self.keys),
             broadcast: self.hub.clone(),
             pow: Arc::clone(&self.pow),
+            metrics: Arc::clone(&self.metrics),
         }
     }
 
@@ -422,6 +432,7 @@ impl Relay {
             settings: Arc::clone(&self.settings),
             random: Arc::clone(&self.random),
             sink: sink.clone(),
+            metrics: Arc::clone(&self.metrics),
         };
 
         let connection = match Connection::accept(&transport, &connection_context) {
@@ -431,6 +442,11 @@ impl Relay {
                 return;
             }
         };
+
+        // The one counter that moves after the frame it answers: the NIP-42 challenge is
+        // queued inside `Connection::accept`, and a socket the cap, the attempt limiter or the
+        // upgrade refused returns above without becoming a client (ADR 0021, decision 4).
+        self.metrics.connection_accepted();
 
         let context = Arc::new(self.handler_context(Arc::clone(&connection), sink.clone()));
 

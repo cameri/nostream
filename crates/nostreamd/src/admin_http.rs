@@ -4,6 +4,11 @@
 //! `nostream-admin` builds a `Router` and never binds (D13); this module is where the daemon
 //! turns one accepted `TcpStream` into HTTP/1.1 for it (D1), through `hyper` and
 //! `hyper-util`'s service adapter.
+//!
+//! The scrape endpoint's two environment variables are read here, once, and never behind the
+//! edge (ADR 0021, decision 2): `METRICS_ENABLED` turns `GET <prefix>/metrics` on, and only for
+//! the exact strings `true` and `1`; `METRICS_TOKEN` is the bearer token it accepts, and an
+//! absent or empty value leaves the endpoint answering `401` to everything.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -14,8 +19,10 @@ use std::time::Duration;
 use axum::Router;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
-use nostream_admin::{AdminState, GrafanaSettings};
+use nostream_admin::{AdminState, GrafanaSettings, PrometheusMetrics};
 use nostream_core::lifecycle::ShutdownState;
+use nostream_relay::connection_cap::ConnectionCap;
+use nostream_relay::metrics::RelayMetrics;
 
 use crate::DaemonError;
 
@@ -59,6 +66,7 @@ pub fn compose(
     stores: Arc<nostream_services::ServiceStores>,
     http: Arc<dyn nostream_services::HttpClient>,
     fetch: Arc<dyn nostream_core::nip05::Nip05Fetch>,
+    metrics: Option<Arc<PrometheusMetrics>>,
 ) -> Result<(Arc<AdminState>, Router), DaemonError> {
     let state = Arc::new(AdminState::new(nostream_admin::AdminStateConfig {
         paths,
@@ -74,6 +82,7 @@ pub fn compose(
         worker_index: worker_index(),
         worker_count_override: worker_count_override(),
         password_override: password_override(),
+        metrics,
     }));
 
     let router = nostream_admin::mount(Arc::clone(&state));
@@ -166,6 +175,58 @@ pub fn secret_from_env() -> Option<Vec<u8>> {
     }
 }
 
+/// `METRICS_ENABLED`: the scrape endpoint's switch, off unless it is exactly `true` or `1`.
+pub const METRICS_ENABLED: &str = "METRICS_ENABLED";
+
+/// `METRICS_TOKEN`: the bearer token the scrape endpoint accepts.
+pub const METRICS_TOKEN: &str = "METRICS_TOKEN";
+
+/// Parses `METRICS_ENABLED`: `true` only for exactly `true` or `1`, case-sensitively.
+///
+/// A pure function, because the value is read once at the daemon's edge and a case cannot set
+/// the variable in-process (`std::env::set_var` is unavailable under this workspace's
+/// `unsafe_code = "deny"`). `TRUE`, `True`, `yes`, `on` and `1 ` are typos in a deployment
+/// file, and refusing them keeps one rule rather than a case-folding table (ADR 0021, decision
+/// 2).
+pub fn metrics_switch(value: Option<&str>) -> bool {
+    matches!(value, Some("true") | Some("1"))
+}
+
+/// The scrape endpoint's state, or `None` when the switch is off.
+///
+/// An enabled endpoint without a token is `Some` with `token: None`, which answers `401` to
+/// everything rather than falling back to `404` — a `404` would tell an operator the path is
+/// wrong (ADR 0021, decision 2).
+pub fn prometheus_metrics(
+    enabled: bool,
+    token: Option<&str>,
+    counters: Arc<RelayMetrics>,
+    connections: Arc<ConnectionCap>,
+) -> Option<Arc<PrometheusMetrics>> {
+    if !enabled {
+        return None;
+    }
+
+    Some(Arc::new(PrometheusMetrics {
+        token: token
+            .filter(|token| !token.is_empty())
+            .map(|token| token.as_bytes().to_vec()),
+        counters,
+        connections,
+    }))
+}
+
+/// The environment's switch and token, read once, resolved into the endpoint's state.
+pub fn prometheus_metrics_from_env(
+    counters: Arc<RelayMetrics>,
+    connections: Arc<ConnectionCap>,
+) -> Option<Arc<PrometheusMetrics>> {
+    let enabled = metrics_switch(std::env::var(METRICS_ENABLED).ok().as_deref());
+    let token = std::env::var(METRICS_TOKEN).ok();
+
+    prometheus_metrics(enabled, token.as_deref(), counters, connections)
+}
+
 /// `ADMIN_PASSWORD` when it is non-empty (Value 10).
 pub fn password_override() -> Option<String> {
     std::env::var("ADMIN_PASSWORD")
@@ -207,4 +268,33 @@ pub fn worker_count_override() -> Option<u32> {
     std::env::var("WORKER_COUNT")
         .ok()
         .and_then(|count| count.parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `METRICS_ENABLED` accepts exactly `true` and `1`, case-sensitively (R7, AC14a).
+    #[test]
+    fn metrics_switch_accepts_only_true_and_one() {
+        assert!(metrics_switch(Some("true")));
+        assert!(metrics_switch(Some("1")));
+
+        for value in [
+            None,
+            Some(""),
+            Some("false"),
+            Some("TRUE"),
+            Some("True"),
+            Some("yes"),
+            Some("0"),
+            Some(" true"),
+            Some("1 "),
+        ] {
+            assert!(
+                !metrics_switch(value),
+                "{value:?} must not enable the endpoint"
+            );
+        }
+    }
 }

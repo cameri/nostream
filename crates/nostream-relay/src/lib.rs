@@ -16,6 +16,8 @@
 //! - `src/@types/{message-handlers,subscription,clients}.ts`
 //! - `src/factories/{event-strategy-factory,message-handler-factory,
 //!   websocket-adapter-factory,rate-limiter-factory}.ts`
+//! - `src/telemetry/event-metrics.ts` and the event counters `src/utils/admin-metrics.ts`
+//!   reads (`metrics.rs`: the process-wide counters and their Prometheus text exposition)
 //!
 //! **Implemented here:** the transport (`transport.rs`: `tokio-tungstenite` 0.30, the
 //! settings-derived message limit, the close codes, the drain timeout), the per-socket state
@@ -38,7 +40,9 @@
 //!
 //! Phase 2+ areas this crate does not own: the HTTP surface (`nostream-admin`) and the probe
 //! family and NIP-66 monitor (`nostream-services`). The NIP-11 document's builder is this
-//! crate's ([`nip11`]); nothing serves it yet (D1).
+//! crate's ([`nip11`]); nothing serves it yet (D1). Nor does [`metrics`] own the admin consult's
+//! SSE snapshot (`nostream-admin`) or the OTLP export (`nostreamd`): it keeps the counters and
+//! renders them as text, and those two read or ship them elsewhere.
 //!
 //! The event acceptance gate this crate owns is the *policy*: the kind-specific tag rules,
 //! which `created_at` deltas the settings supply, and where the check runs. The pure
@@ -53,6 +57,7 @@ pub mod error;
 pub mod handlers;
 pub mod hidden_content;
 pub mod limits;
+pub mod metrics;
 pub mod nip11;
 pub mod relay;
 pub mod relay_key;

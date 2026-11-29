@@ -39,6 +39,7 @@ use crate::error::RelayError;
 use crate::handlers::{HandlerContext, Stores};
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
+use crate::metrics::RelayMetrics;
 use crate::relay_key::RelayKeySource;
 use crate::wot::{WotFuture, WotGraph};
 
@@ -1820,6 +1821,8 @@ pub struct Fixture {
     pub wot: Arc<RecordingWotGraph>,
     pub hidden: Arc<HiddenContentCache>,
     pub hub: tokio::sync::broadcast::Sender<std::sync::Arc<Event>>,
+    /// The counters this fixture's contexts move, for a unit test to read back.
+    pub metrics: Arc<RelayMetrics>,
 }
 
 impl Fixture {
@@ -1853,6 +1856,7 @@ impl Fixture {
             wot,
             hidden: HiddenContentCache::new(),
             hub,
+            metrics: Arc::new(RelayMetrics::default()),
         }
     }
 
@@ -1920,6 +1924,7 @@ impl Fixture {
             pow: Arc::new(Mutex::new(
                 nostream_core::adaptive_pow::AdaptivePowState::default(),
             )),
+            metrics: Arc::clone(&self.metrics),
         }
     }
 
@@ -1928,6 +1933,7 @@ impl Fixture {
         let connection = Arc::new(Connection::new(
             "127.0.0.1".to_owned(),
             nostream_core::nip42::Nip42Session::with_challenge("challenge", 0),
+            Arc::clone(&self.metrics),
         ));
 
         self.context(clock, keys, connection, crate::sink::FrameSink::closed())

@@ -51,6 +51,7 @@ use nostream_storage::repositories::{
 use crate::connection::Connection;
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
+use crate::metrics::RelayMetrics;
 use crate::relay_key::RelayKeySource;
 use crate::sink::FrameSink;
 use crate::wot::WotGraph;
@@ -102,6 +103,8 @@ pub struct HandlerContext {
     pub keys: Arc<RelayKeySource>,
     pub broadcast: broadcast::Sender<std::sync::Arc<Event>>,
     pub pow: Arc<Mutex<AdaptivePowState>>,
+    /// The process-wide counters this socket's handlers move.
+    pub metrics: Arc<RelayMetrics>,
 }
 
 impl HandlerContext {
@@ -147,8 +150,45 @@ impl HandlerContext {
         }
     }
 
-    /// `["OK", <id>, <accepted>, <message>]` with the optional backoff slot.
+    /// `["OK", <id>, <accepted>, <message>]` with the optional backoff slot, counting the
+    /// event handler's verdict before the frame is queued.
+    ///
+    /// This is the EVENT path's one OK choke point, which is where the capture counts
+    /// (`src/telemetry/event-metrics.ts:6-15`). AUTH's replies do not come through here: they
+    /// are [`HandlerContext::send_auth_ok`]'s, and an `AUTH` is not an event.
     pub fn send_ok(
+        &self,
+        event_id: nostream_core::EventId,
+        accepted: bool,
+        message: &str,
+        params: Option<String>,
+    ) {
+        if accepted {
+            self.metrics.event_accepted();
+        } else {
+            self.metrics.event_rejected(message);
+        }
+
+        self.queue_ok(event_id, accepted, message, params);
+    }
+
+    /// The AUTH handler's `["OK", <id>, <accepted>, <message>]`: the identical frame
+    /// [`HandlerContext::send_ok`] queues, touching no counter.
+    ///
+    /// AUTH's three replies — its `true` and its two `invalid: …` refusals — are counted in
+    /// neither the accepted nor the rejected family (ADR 0021, decision 4).
+    pub fn send_auth_ok(
+        &self,
+        event_id: nostream_core::EventId,
+        accepted: bool,
+        message: &str,
+        params: Option<String>,
+    ) {
+        self.queue_ok(event_id, accepted, message, params);
+    }
+
+    /// Queues the OK frame both verdict paths send; whether it counts is the caller's.
+    fn queue_ok(
         &self,
         event_id: nostream_core::EventId,
         accepted: bool,

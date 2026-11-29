@@ -23,6 +23,13 @@
 //! daemon serves that router from the one listener it binds (D13): this crate never opens a
 //! socket.
 //!
+//! **The scrape endpoint is the one route outside the gate.** `GET <prefix>/metrics`
+//! ([`METRICS_PATH`], ADR 0021, decision 1) serves the relay's counters as Prometheus text
+//! format; it is mounted only when the composition root enabled it, and it is merged after the
+//! admin router is `with_state`d, so `admin_enabled`, `content_security` and the admin limiter
+//! do not apply to it. Its credential is the bearer token on
+//! [`PrometheusMetrics`](state::PrometheusMetrics), never the session cookie.
+//!
 //! **Deliberately not owned here** — a reader should be able to tell an omission from a gap:
 //!
 //! - the listening socket, the WebSocket upgrade and the drain — `nostreamd` and
@@ -48,8 +55,8 @@ pub mod state;
 pub mod utils;
 
 pub use error::AdminError;
-pub use routes::{ADMIN_ROUTES, AdminRoute, PREFIX_MIDDLEWARE, mount};
-pub use state::{AdminState, AdminStateConfig, GrafanaSettings, MaintenanceRun};
+pub use routes::{ADMIN_ROUTES, AdminRoute, METRICS_PATH, PREFIX_MIDDLEWARE, mount};
+pub use state::{AdminState, AdminStateConfig, GrafanaSettings, MaintenanceRun, PrometheusMetrics};
 
 /// The CSP nonce the page's `<script>` tags carry, for a caller that mounts the page itself.
 pub use controllers::admin_enabled_middleware::Nonce;

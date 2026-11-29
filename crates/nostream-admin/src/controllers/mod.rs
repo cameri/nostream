@@ -39,6 +39,7 @@ pub mod get_ops_nip05_verifications;
 pub mod get_ops_storage_counts;
 pub mod get_ops_workers;
 pub mod get_privacy;
+pub mod get_prometheus_metrics;
 pub mod get_readyz;
 pub mod get_session;
 pub mod get_settings;

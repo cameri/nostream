@@ -29,6 +29,11 @@ pub const PREFIX_MIDDLEWARE: [&str; 3] = [
     "/assets (static)",
 ];
 
+/// The scrape endpoint's path below the prefix: `GET <prefix>/metrics` (ADR 0021, decision 1).
+///
+/// Outside `/admin`, because the console's SSE stream owns `<prefix>/admin/metrics`.
+pub const METRICS_PATH: &str = "/metrics";
+
 /// The table, in the order the capture registers them (`src/routes/admin/index.ts:49-221`).
 pub const ADMIN_ROUTES: [AdminRoute; 30] = [
     AdminRoute {
@@ -177,7 +182,8 @@ pub fn axum_path(path: &str) -> String {
     converted
 }
 
-/// Builds the whole admin surface under `<prefix>/admin`.
+/// Builds the whole admin surface under `<prefix>/admin`, and the scrape route at
+/// `<prefix>/metrics` when the composition root enabled it.
 ///
 /// The prefix is fixed here, when the router is built: a page whose scripts were rewritten for
 /// a prefix the routes are not mounted at would `404` (D10). `nostream-admin` does not bind a
@@ -186,7 +192,7 @@ pub fn mount(state: Arc<AdminState>) -> Router {
     let prefix = state.path_prefix();
     let base = format!("{prefix}/admin");
 
-    Router::new()
+    let admin = Router::new()
         // The console requests `<prefix>/admin/`; the bare `<prefix>/admin` is the same page
         // for a hand-typed URL, as the capture's `router.get('/')` under its mount is.
         .route(&format!("{base}/"), get(controllers::get_dashboard::handle))
@@ -325,7 +331,25 @@ pub fn mount(state: Arc<AdminState>) -> Router {
             Arc::clone(&state),
             controllers::admin_enabled_middleware::content_security,
         ))
-        .with_state(state)
+        .with_state(Arc::clone(&state));
+
+    // The scrape endpoint is built into its own router and merged after the admin router has
+    // been `with_state`d, so it sits outside `admin_enabled`, `content_security` and the admin
+    // limiter without changing any of them: a layer applies to the routes already on the
+    // router, and axum keeps this router's custom fallback when the merged one has the default
+    // fallback (ADR 0021, decision 1).
+    let Some(metrics) = state.prometheus_metrics() else {
+        return admin;
+    };
+
+    let scrape = Router::new()
+        .route(
+            &format!("{prefix}{METRICS_PATH}"),
+            get(controllers::get_prometheus_metrics::handle),
+        )
+        .with_state(Arc::clone(metrics));
+
+    admin.merge(scrape)
 }
 
 #[cfg(test)]
