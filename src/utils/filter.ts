@@ -3,6 +3,8 @@ import { SubscriptionFilter } from '../@types/subscription'
 
 export const isGenericTagQuery = (key: string) => /^#[a-zA-Z]$/.test(key)
 
+export const isGenericTagName = (name: string) => /^[a-zA-Z]$/.test(name)
+
 // Values are the array-valued criteria of a filter (`ids`, `authors`, `kinds`,
 // `#e`, `#p`, ...). Scalars (`since`, `until`, `limit`, `search`) are criteria
 // too, but they are single values and bounded by their own settings.

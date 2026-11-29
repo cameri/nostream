@@ -1,4 +1,4 @@
-import { anyPass, equals, isNil, map, omit, propSatisfies, uniqWith } from 'ramda'
+import { equals, isNil, omit, propSatisfies, uniqWith } from 'ramda'
 import { pipeline } from 'stream/promises'
 import { IWebSocketAdapter } from '../@types/adapters'
 import { Factory, Pubkey } from '../@types/base'
@@ -13,7 +13,13 @@ import { SubscriptionFilter, SubscriptionId } from '../@types/subscription'
 import { IRateLimiter } from '../@types/utils'
 import { WebSocketAdapterEvent } from '../constants/adapter'
 import { createLogger } from '../factories/logger-factory'
-import { getPublicKey, getRelayPrivateKey, isEventMatchingFilter, isExpiredEvent, toNostrEvent } from '../utils/event'
+import {
+  createSubscriptionMatcher,
+  getPublicKey,
+  getRelayPrivateKey,
+  isExpiredEvent,
+  toNostrEvent,
+} from '../utils/event'
 import { countFilterValues } from '../utils/filter'
 import {
   createClosedMessage,
@@ -99,7 +105,7 @@ export class SubscribeMessageHandler implements IMessageHandler, IAbortable {
 
     const rawFilters = uniqWith(equals, incomingFilters) as SubscriptionFilter[]
 
-    // NIP-50: strip search from filters when disabled so isEventMatchingFilter ignores it
+    // NIP-50: strip search from filters when disabled so the subscription matcher ignores it
     const nip50Enabled = this.settings()?.nip50?.enabled ?? false
     const filters = nip50Enabled ? rawFilters : (rawFilters.map(omit(['search'])) as SubscriptionFilter[])
 
@@ -399,7 +405,7 @@ export class SubscribeMessageHandler implements IMessageHandler, IAbortable {
   }
 
   private static isClientSubscribedToEvent(filters: SubscriptionFilter[]): (event: Event) => boolean {
-    return anyPass(map(isEventMatchingFilter)(filters))
+    return createSubscriptionMatcher(filters)
   }
 
   private canSubscribe(subscriptionId: SubscriptionId, filters: SubscriptionFilter[]): string | undefined {

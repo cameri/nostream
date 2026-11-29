@@ -9,6 +9,7 @@ import { Settings } from '../@types/settings'
 import { WebSocketAdapterEvent, WebSocketServerAdapterEvent } from '../constants/adapter'
 import { createLogger } from '../factories/logger-factory'
 import { isRateLimited } from '../handlers/request-handlers/rate-limiter-middleware'
+import { EventTagIndex } from '../utils/event'
 import { getRemoteAddress, redactHeaders } from '../utils/http'
 import { getWsDrainTimeoutMs, isDraining } from '../utils/shutdown-state'
 import { WebServerAdapter } from './web-server-adapter'
@@ -142,6 +143,7 @@ export class WebSocketServerAdapter extends WebServerAdapter implements IWebSock
   }
 
   private onBroadcast(event: Event) {
+    const tagIndex = new EventTagIndex(event.tags)
     this.webSocketServer.clients.forEach((webSocket: WebSocket) => {
       if (!propEq('readyState', OPEN)(webSocket)) {
         return
@@ -150,7 +152,7 @@ export class WebSocketServerAdapter extends WebServerAdapter implements IWebSock
       if (!webSocketAdapter) {
         return
       }
-      webSocketAdapter.emit(WebSocketAdapterEvent.Event, event)
+      webSocketAdapter.emit(WebSocketAdapterEvent.Event, event, tagIndex)
     })
   }
 

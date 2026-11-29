@@ -59,6 +59,22 @@ Feature: NIP-01
     When Bob sends a text_note event with content "Nostr FTW!" and tag t containing "NostrNovember"
     Then Alice receives a text_note event from Bob with content "Nostr FTW!"
 
+  Scenario: Bob gets a live event that carries a tag without a value
+    Given someone called Alice
+    And someone called Bob
+    And someone called Charlie
+    And Alice subscribes to tag g with "u4*"
+    And Bob subscribes to tag t with "valueless-g"
+    When Charlie sends a text_note event with content "g without a value" and a tag g without a value before tag t "valueless-g"
+    Then Bob receives a text_note event from Charlie with content "g without a value"
+
+  Scenario: Alice gets Bob's stored event whose first g tag has no value
+    Given someone called Alice
+    And someone called Bob
+    When Bob sends a text_note event with content "first g has no value" and a tag g without a value before tag g "u4pruydqqvj"
+    And Alice subscribes to the last event from Bob with tag g "u4*"
+    Then Alice receives 1 stored text_note event from Bob with content "first g has no value" and EOSE
+
   Scenario: Alice is interested to Bob's text_note events and Charlie's set_metadata events
     Given someone called Alice
     And someone called Bob
