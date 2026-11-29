@@ -113,11 +113,6 @@ pub const MAX_ROWS_PER_PAGE: u64 = nostream_storage::DEFAULT_PAGE_ROWS;
 /// best of five), against 7.936 ms for the 500-row page at offset 0 and 1.562 ms at `u64::MAX`.
 /// A ceiling at this door's own page ([`MAX_ROWS_PER_PAGE`]) was rejected because at `limit: 500`
 /// it leaves a caller two pages deep; 5,000 leaves eleven.
-///
-/// The magnitude matches [`nostream_storage::MAX_PAGE_ROWS`], the relay's largest event page —
-/// the largest single page the tree already asks a backend to answer — and it is measured against
-/// that clamp rather than derived from it: the invoice read has no page bound of its own, and a
-/// relocation of the relay's event page must not move this door's published `maximum`.
 pub const MAX_ROWS_PER_SKIP: u64 = 5_000;
 
 /// The refusal for a credential whose document is absent, unreadable or no longer a document this
