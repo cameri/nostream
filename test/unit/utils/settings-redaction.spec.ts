@@ -80,6 +80,25 @@ describe('settings-redaction', () => {
     )
   })
 
+  it('redacts a webhook url when the path has whitespace the settings reader ignores', () => {
+    const targets = [
+      { id: 'slack-ops', type: 'slack', enabled: true, url: 'https://hooks.slack.com/services/T00/B00/xxxxx' },
+    ]
+
+    expect(redactSettingsValue(' admin.notifications ', { targets }) as any).to.have.nested.property(
+      'targets[0].url',
+      '***',
+    )
+    expect(redactSettingsValue('admin. notifications.targets', targets) as any).to.have.nested.property(
+      '[0].url',
+      '***',
+    )
+    expect(redactSettingsValue('admin.notifications.targets[0]. url', 'https://hooks.slack.com/services/T00')).to.equal(
+      '***',
+    )
+    expect(isSensitiveSettingsPath(' admin.notifications.targets[0].url')).to.equal(true)
+  })
+
   it('redacts notification webhook urls in nested settings', () => {
     const input = {
       admin: {

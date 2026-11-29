@@ -4,7 +4,17 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export const isSensitiveSettingsPath = (path: string): boolean => {
+// The settings reader trims the path and each of its segments (`" admin. notifications "` names `admin.notifications`),
+// so a path is compared in that form here too.
+const normalizeSettingsPath = (path: string): string =>
+  path
+    .trim()
+    .split('.')
+    .map((segment) => segment.trim())
+    .join('.')
+
+export const isSensitiveSettingsPath = (rawPath: string): boolean => {
+  const path = normalizeSettingsPath(rawPath)
   const segments = path.split('.')
   const lastSegment = segments[segments.length - 1] ?? ''
   const key = lastSegment.replace(/\[\d+\]$/, '')
@@ -94,7 +104,7 @@ export const redactSettingsValue = (path: string, value: unknown): unknown => {
     return '***'
   }
 
-  return redactWalk(value, path)
+  return redactWalk(value, normalizeSettingsPath(path))
 }
 
 export const redactSettingsSecrets = <T>(settings: T): T => redactWalk(settings) as T

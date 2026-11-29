@@ -152,6 +152,24 @@ describe('PatchAdminSettingsController settings write lock', () => {
     expect(JSON.stringify(response.send.firstCall.args[0])).not.to.include(url)
   })
 
+  it('redacts the webhook url when the replaced parent path has whitespace around it', async () => {
+    const url = 'https://hooks.slack.com/services/T00/B00/xxxxx'
+    request = {
+      body: {
+        path: ' admin.notifications',
+        value: { targets: [{ id: 'slack-ops', type: 'slack', enabled: true, url }] },
+      },
+      ip: '127.0.0.1',
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    const [, payload] = outboxRepository.enqueue.firstCall.args
+    expect(JSON.stringify(payload)).not.to.include(url)
+    expect(JSON.stringify(response.send.firstCall.args[0])).not.to.include(url)
+  })
+
   it('does not save when merged validation fails', async () => {
     ;(settingsConfig.validateSettings as Sinon.SinonStub).returns([{ path: 'payments', message: 'bad' }])
 
