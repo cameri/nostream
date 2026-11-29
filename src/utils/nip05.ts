@@ -20,8 +20,11 @@ const MAX_REDIRECTS = 1
 const DOMAIN_REGEX = /^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/
 const nip05Lookup = createSafeLookup('NIP-05')
 // Own agent: with NODE_USE_ENV_PROXY the global agent goes through a proxy,
-// which resolves the host itself and skips nip05Lookup.
-const nip05HttpsAgent = new Agent()
+// which resolves the host itself and skips nip05Lookup. Keep-alive is on
+// explicitly: a plain `new Agent()` has it off (only `https.globalAgent`
+// defaults to on), so sequential verifications against one origin would
+// redo DNS, TCP and TLS; the guarded lookup still runs for every new socket.
+const nip05HttpsAgent = new Agent({ keepAlive: true, keepAliveMsecs: 30_000 })
 
 // Public defaults used by callers when settings omit these fields. Exported so the
 // runtime defaults stay in one place and are easy to unit test.
