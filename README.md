@@ -1,5 +1,11 @@
 # [nostream](https://github.com/cameri/nostream)
 
+> [!IMPORTANT]
+> **v3 development ends on 31 December 2026.** New features ship only in **v4**,
+> the Rust rewrite under `rewrite/main`, from **1 January 2027**. v3 will keep
+> receiving security and bug fixes until **30 June 2027**. If you run a relay on
+> v3, plan the move to v4 before that date.
+
 <p align="center">
   <img alt="nostream logo" height="256px" width="256px" src=".github/assets/logo.jpg" />
 </p>
