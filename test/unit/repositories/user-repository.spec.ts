@@ -8,6 +8,7 @@ import { DatabaseClient } from '../../../src/@types/base'
 import { User } from '../../../src/@types/user'
 import { IEventRepository, IUserRepository } from '../../../src/@types/repositories'
 import { UserRepository } from '../../../src/repositories/user-repository'
+import { createRecordingKnex } from './recording-knex'
 
 chai.use(sinonChai)
 chai.use(chaiAsPromised)
@@ -155,10 +156,11 @@ describe('UserRepository', () => {
         toString: () => 'fake',
       }
       const mergeStub = sandbox.stub().returns(fakeQB)
-      const onConflictStub = sandbox.stub().returns({ merge: mergeStub })
+      const ignoreStub = sandbox.stub().returns(fakeQB)
+      const onConflictStub = sandbox.stub().returns({ merge: mergeStub, ignore: ignoreStub })
       const insertStub = sandbox.stub().returns({ onConflict: onConflictStub })
       const client = sandbox.stub().returns({ insert: insertStub }) as unknown as DatabaseClient
-      return { client, insertStub, onConflictStub, mergeStub }
+      return { client, insertStub, onConflictStub, mergeStub, ignoreStub }
     }
 
     it('resolves with the row count from the DB response', async () => {
@@ -199,12 +201,23 @@ describe('UserRepository', () => {
 
     it('defaults is_admitted and is_vanished to false when not provided', async () => {
       const { client, insertStub } = makeFakeQueryBuilder()
+      ;(eventRepository.hasActiveRequestToVanish as sinon.SinonStub).resolves(false)
 
       await repository.upsert({ pubkey: pubkeyHex }, client)
 
       const row = insertStub.firstCall.args[0]
       expect(row.is_admitted).to.equal(false)
       expect(row.is_vanished).to.equal(false)
+    })
+
+    it('starts a new row vanished when a request to vanish is stored, reading it on the same client', async () => {
+      const { client, insertStub } = makeFakeQueryBuilder()
+      ;(eventRepository.hasActiveRequestToVanish as sinon.SinonStub).resolves(true)
+
+      await repository.upsert({ pubkey: pubkeyHex }, client)
+
+      expect(eventRepository.hasActiveRequestToVanish).to.have.been.calledOnceWithExactly(pubkeyHex, client)
+      expect(insertStub.firstCall.args[0].is_vanished).to.equal(true)
     })
 
     it('conflicts on pubkey and omits pubkey from the merge set', async () => {
@@ -217,6 +230,40 @@ describe('UserRepository', () => {
       expect(mergeRow).to.not.have.property('pubkey')
       expect(mergeRow).to.not.have.property('created_at')
       expect(mergeRow).to.have.property('updated_at')
+    })
+
+    it('leaves an existing row as it is when only the pubkey is given', async () => {
+      const { db, queries } = createRecordingKnex()
+      ;(eventRepository.hasActiveRequestToVanish as sinon.SinonStub).resolves(false)
+
+      await repository.upsert({ pubkey: pubkeyHex }, db)
+
+      expect(queries).to.have.length(1)
+      expect(queries[0].sql).to.match(/ on conflict \("pubkey"\) do nothing$/)
+    })
+
+    it('merges only the fields the caller supplied, explicit false and null included', async () => {
+      const { db, queries } = createRecordingKnex()
+
+      await repository.upsert({ pubkey: pubkeyHex, isVanished: false, tosAcceptedAt: null }, db)
+
+      const [{ sql, bindings }] = queries
+      expect(sql).to.match(
+        / on conflict \("pubkey"\) do update set "is_vanished" = \$\d+,"tos_accepted_at" = \$\d+,"updated_at" = \$\d+$/,
+      )
+      expect(bindings.slice(-3, -1)).to.deep.equal([false, null])
+      expect(eventRepository.hasActiveRequestToVanish).to.not.have.been.called
+    })
+
+    it('merges only admission when only admission is supplied', async () => {
+      const { db, queries } = createRecordingKnex()
+      ;(eventRepository.hasActiveRequestToVanish as sinon.SinonStub).resolves(false)
+
+      await repository.upsert({ pubkey: pubkeyHex, isAdmitted: true }, db)
+
+      const [{ sql, bindings }] = queries
+      expect(sql).to.match(/ on conflict \("pubkey"\) do update set "is_admitted" = \$\d+,"updated_at" = \$\d+$/)
+      expect(bindings.slice(-2, -1)).to.deep.equal([true])
     })
   })
 
@@ -239,49 +286,48 @@ describe('UserRepository', () => {
       expect(eventRepository.hasActiveRequestToVanish).to.not.have.been.called
     })
 
-    it('calls eventRepository when user row does not exist and returns vanish state', async () => {
-      sandbox.stub(repository, 'findByPubkey').resolves(undefined)
-      ;(eventRepository.hasActiveRequestToVanish as sinon.SinonStub).resolves(true)
+    describe('when no row exists yet', () => {
+      const vanishedRow = { ...dbUserRow, is_vanished: true }
+      const stubStoredRequest = (stored: boolean) =>
+        (eventRepository.hasActiveRequestToVanish as sinon.SinonStub).resolves(stored)
 
-      const fakeQB = {
-        then: (fn: (v: any) => any) => Promise.resolve({ rowCount: 1 }).then(fn),
-        catch: (fn: (e: any) => any) => Promise.resolve(1).catch(fn),
-        toString: () => 'fake',
-      }
-      const client = sandbox.stub().returns({
-        insert: sandbox.stub().returns({
-          onConflict: sandbox.stub().returns({
-            merge: sandbox.stub().returns(fakeQB),
-          }),
-        }),
-      }) as unknown as DatabaseClient
+      it('creates the row from the stored events and returns what was stored', async () => {
+        const { db, queries, respondWith } = createRecordingKnex()
+        stubStoredRequest(true)
+        respondWith([], 1, [vanishedRow])
 
-      const result = await repository.isVanished(pubkeyHex, client)
+        expect(await repository.isVanished(pubkeyHex, db)).to.equal(true)
+        expect(eventRepository.hasActiveRequestToVanish).to.have.been.calledOnceWithExactly(pubkeyHex, db)
+        expect(queries.map(({ sql }) => sql.split(' ')[0])).to.deep.equal(['select', 'insert', 'select'])
+        expect(queries[1].sql).to.match(/ on conflict \("pubkey"\) do nothing$/)
+      })
 
-      expect(result).to.equal(true)
-      expect(eventRepository.hasActiveRequestToVanish).to.have.been.calledWith(pubkeyHex)
-    })
+      it('returns a vanish another writer stored first instead of overwriting it', async () => {
+        const { db, queries, respondWith } = createRecordingKnex()
+        stubStoredRequest(false)
+        respondWith([], 0, [vanishedRow])
 
-    it('hydrates vanish=false when eventRepository returns false', async () => {
-      sandbox.stub(repository, 'findByPubkey').resolves(undefined)
-      ;(eventRepository.hasActiveRequestToVanish as sinon.SinonStub).resolves(false)
+        expect(await repository.isVanished(pubkeyHex, db)).to.equal(true)
+        expect(queries[1].sql).to.match(/ on conflict \("pubkey"\) do nothing$/)
+      })
 
-      const fakeQB = {
-        then: (fn: (v: any) => any) => Promise.resolve({ rowCount: 1 }).then(fn),
-        catch: (fn: (e: any) => any) => Promise.resolve(1).catch(fn),
-        toString: () => 'fake',
-      }
-      const client = sandbox.stub().returns({
-        insert: sandbox.stub().returns({
-          onConflict: sandbox.stub().returns({
-            merge: sandbox.stub().returns(fakeQB),
-          }),
-        }),
-      }) as unknown as DatabaseClient
+      it('does not write over a row another writer created first', async () => {
+        const { db, queries, respondWith } = createRecordingKnex()
+        stubStoredRequest(true)
+        respondWith([], 0, [vanishedRow])
 
-      const result = await repository.isVanished(pubkeyHex, client)
+        expect(await repository.isVanished(pubkeyHex, db)).to.equal(true)
+        expect(queries).to.have.length(3)
+        expect(queries[1].sql).to.match(/ on conflict \("pubkey"\) do nothing$/)
+      })
 
-      expect(result).to.equal(false)
+      it('fails rather than guess when the row cannot be read back', async () => {
+        const { db, respondWith } = createRecordingKnex()
+        stubStoredRequest(false)
+        respondWith([], 1, [])
+
+        await expect(repository.isVanished(pubkeyHex, db)).to.be.rejectedWith('missing after it was created')
+      })
     })
   })
 

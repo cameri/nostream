@@ -550,8 +550,12 @@ export class EventRepository implements IEventRepository {
       })
   }
 
-  public async hasActiveRequestToVanish(pubkey: string): Promise<boolean> {
-    const result = await this.readReplicaDbClient('events')
+  // The answer becomes the user's stored vanish state, so it is never read from a replica that may lag.
+  public async hasActiveRequestToVanish(
+    pubkey: string,
+    client: DatabaseClient = this.masterDbClient,
+  ): Promise<boolean> {
+    const result = await client('events')
       .select('event_id')
       .where('event_pubkey', toBuffer(pubkey))
       .where('event_kind', EventKinds.REQUEST_TO_VANISH)

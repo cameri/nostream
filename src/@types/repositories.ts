@@ -65,7 +65,7 @@ export interface IEventRepository {
   findStoredReplaceable(pubkey: Pubkey, kind: number): IQueryResult<ReconciliationItem[]>
   deleteByPubkeyAndIds(pubkey: Pubkey, ids: EventId[]): Promise<number>
   deleteByPubkeyExceptKinds(pubkey: Pubkey, excludedKinds: number[]): Promise<number>
-  hasActiveRequestToVanish(pubkey: Pubkey): Promise<boolean>
+  hasActiveRequestToVanish(pubkey: Pubkey, client?: DatabaseClient): Promise<boolean>
   deleteExpiredAndRetained(options?: EventRetentionOptions): Promise<EventPurgeCounts>
 }
 
@@ -232,6 +232,14 @@ export interface IUserSubscriptionRepository {
 
 export interface IUserRepository {
   findByPubkey(pubkey: Pubkey, client?: DatabaseClient): Promise<User | undefined>
+  /**
+   * Writes only the fields `user` supplies. An existing row keeps everything else — admission,
+   * vanish state and the ToS timestamp are never reset by omission — and a missing row is
+   * created with `false` for the flags, except that its vanish state comes from the stored
+   * request-to-vanish events when the caller does not give one.
+   *
+   * Resolves with the number of rows written, so `0` means the row already existed.
+   */
   upsert(user: Partial<User>, client?: DatabaseClient): Promise<number>
   getBalanceByPubkey(pubkey: Pubkey, client?: DatabaseClient): Promise<bigint>
   isVanished(pubkey: Pubkey, client?: DatabaseClient): Promise<boolean>

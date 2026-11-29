@@ -197,12 +197,12 @@ Given('NWC wallet service make_invoice never responds', async function (this: Wo
     },
   })
 })
-When('I request an admission invoice for pubkey {string}', async function (this: World<Record<string, any>>, pubkey: string) {
+const requestInvoice = async (world: World<Record<string, any>>, pubkey: string, fields: Record<string, string>) => {
   const response: AxiosResponse = await axios.post(
     INVOICES_URL,
     new URLSearchParams({
       tosAccepted: 'yes',
-      feeSchedule: 'admission',
+      ...fields,
       pubkey,
     }).toString(),
     {
@@ -213,12 +213,73 @@ When('I request an admission invoice for pubkey {string}', async function (this:
     },
   )
 
-  this.parameters.nwcInvoiceHttpResponse = response
-  this.parameters.nwcTestPubkeys = [...(this.parameters.nwcTestPubkeys ?? []), pubkey]
+  world.parameters.nwcInvoiceHttpResponse = response
+  world.parameters.nwcTestPubkeys = [...(world.parameters.nwcTestPubkeys ?? []), pubkey]
 
   if (response.status === 400) {
     throw new Error(`Unexpected 400 response body: ${String(response.data)}`)
   }
+}
+
+When(
+  'I request an admission invoice for pubkey {string}',
+  async function (this: World<Record<string, any>>, pubkey: string) {
+    await requestInvoice(this, pubkey, { feeSchedule: 'admission' })
+  },
+)
+
+const recordInvoicesFor = async (world: World<Record<string, any>>, pubkey: string) => {
+  const rows = await getMasterDbClient()('invoices').where('pubkey', Buffer.from(pubkey, 'hex')).select('id')
+
+  world.parameters.nwcInsertedInvoiceIds = [
+    ...(world.parameters.nwcInsertedInvoiceIds ?? []),
+    ...rows.map((row: { id: string }) => row.id),
+  ]
+}
+
+When('I request an admission invoice for {word}', async function (this: World<Record<string, any>>, name: string) {
+  const { pubkey } = this.parameters.identities[name]
+
+  await requestInvoice(this, pubkey, { feeSchedule: 'admission' })
+  await recordInvoicesFor(this, pubkey)
+})
+
+When(
+  'I request a {string} plan invoice for the subscriber',
+  async function (this: World<Record<string, any>>, planId: string) {
+    const pubkey = (this.parameters.subscriberPubkey as Buffer).toString('hex')
+
+    await requestInvoice(this, pubkey, { planId })
+    await recordInvoicesFor(this, pubkey)
+  },
+)
+
+Given('the relay has no users row for {word}', async function (this: World<Record<string, any>>, name: string) {
+  const { pubkey } = this.parameters.identities[name]
+
+  await getMasterDbClient()('users').where('pubkey', Buffer.from(pubkey, 'hex')).delete()
+})
+
+Then(
+  'the relay has a users row for {word} that is vanished',
+  async function (this: World<Record<string, any>>, name: string) {
+    const { pubkey } = this.parameters.identities[name]
+    const user = await getMasterDbClient()('users').where('pubkey', Buffer.from(pubkey, 'hex')).first('is_vanished')
+
+    expect(user).to.deep.equal({ is_vanished: true })
+  },
+)
+
+Given('the subscriber has requested to vanish', async function (this: World<Record<string, any>>) {
+  await getMasterDbClient()('users').where('pubkey', this.parameters.subscriberPubkey).update({ is_vanished: true })
+})
+
+Then('the subscriber is still admitted and vanished', async function (this: World<Record<string, any>>) {
+  const user = await getMasterDbClient()('users')
+    .where('pubkey', this.parameters.subscriberPubkey)
+    .first('is_admitted', 'is_vanished')
+
+  expect(user).to.deep.equal({ is_admitted: true, is_vanished: true })
 })
 
 Then('the invoice request response status is {int}', function (this: World<Record<string, any>>, statusCode: number) {

@@ -1,4 +1,4 @@
-import { always, applySpec, defaultTo, omit, pipe, prop } from 'ramda'
+import { isEmpty, pickBy, prop } from 'ramda'
 import { DatabaseClient, Pubkey } from '../@types/base'
 import { DBUser, User } from '../@types/user'
 import { fromBuffer, fromDBUser, toBuffer } from '../utils/transform'
@@ -29,33 +29,34 @@ export class UserRepository implements IUserRepository {
 
     const date = new Date()
 
-    const row = applySpec<DBUser>({
-      pubkey: pipe(prop('pubkey'), toBuffer),
-      is_admitted: pipe(prop('isAdmitted'), defaultTo(false)),
-      is_vanished: pipe(prop('isVanished'), defaultTo(false)),
-      tos_accepted_at: prop('tosAcceptedAt'),
-      updated_at: always(date),
-      created_at: always(date),
-    })(user)
+    // A new row starts from the stored events, so creating it cannot lift a request to vanish.
+    const isVanished = user.isVanished ?? (await this.eventRepository.hasActiveRequestToVanish(user.pubkey, client))
 
-    const query = client<DBUser>('users')
-      .insert(row)
-      .onConflict('pubkey')
-      .merge(omit(['pubkey', 'balance', 'created_at'])(row))
+    const row = {
+      pubkey: toBuffer(user.pubkey),
+      is_admitted: user.isAdmitted ?? false,
+      is_vanished: isVanished,
+      tos_accepted_at: user.tosAcceptedAt,
+      updated_at: date,
+      created_at: date,
+    }
 
-    return {
-      then: <T1, T2>(
-        onfulfilled: (value: number) => T1 | PromiseLike<T1>,
-        onrejected: (reason: any) => T2 | PromiseLike<T2>,
-      ) => query.then(prop('rowCount') as () => number).then(onfulfilled, onrejected),
-      catch: <T>(onrejected: (reason: any) => T | PromiseLike<T>) => query.catch(onrejected),
-      toString: (): string => query.toString(),
-    } as Promise<number>
+    // An existing row takes only the fields the caller supplied.
+    const changes: Record<string, unknown> = pickBy((value) => value !== undefined, {
+      is_admitted: user.isAdmitted,
+      is_vanished: user.isVanished,
+      tos_accepted_at: user.tosAcceptedAt,
+    })
+
+    const insert = client<DBUser>('users').insert(row).onConflict('pubkey')
+    const query = isEmpty(changes) ? insert.ignore() : insert.merge({ ...changes, updated_at: date })
+
+    return query.then(prop('rowCount') as () => number)
   }
 
   /**
-   * Returns vanish state from users.is_vanished, or lazily hydrates a user row from events once
-   * when no users row exists (single upsert; no duplicate inserts).
+   * Returns vanish state from users.is_vanished. A missing row is created from the stored events,
+   * and a row another writer created first is left as it is.
    */
   public async isVanished(pubkey: Pubkey, client: DatabaseClient = this.dbClient): Promise<boolean> {
     const existing = await this.findByPubkey(pubkey, client)
@@ -63,9 +64,14 @@ export class UserRepository implements IUserRepository {
       return existing.isVanished
     }
 
-    const vanishedFromEvents = await this.eventRepository.hasActiveRequestToVanish(pubkey)
-    await this.upsertVanishState(pubkey, vanishedFromEvents, client)
-    return vanishedFromEvents
+    await this.upsert({ pubkey }, client)
+
+    const created = await this.findByPubkey(pubkey, client)
+    if (!created) {
+      throw new Error(`users row for ${pubkey} is missing after it was created`)
+    }
+
+    return created.isVanished
   }
 
   public setVanished(pubkey: Pubkey, vanished: boolean, client: DatabaseClient = this.dbClient): Promise<number> {
