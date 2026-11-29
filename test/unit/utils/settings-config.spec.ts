@@ -195,6 +195,17 @@ describe('settings-config', () => {
     }
   })
 
+  it('does not copy a default into a nested array of a rule the settings hold', () => {
+    const defaults = {
+      limits: { event: { rateLimits: [{ period: 60000, rate: 720, kinds: [[3, 40, 41]] }] } },
+    } as any
+    const settings = { limits: { event: { rateLimits: [{ period: 1000, rate: 5 }] } } } as any
+
+    const next = setByPath(settings, 'limits.event.rateLimits[0].kinds[0]', 1, defaults) as any
+
+    expect(next.limits.event.rateLimits[0]).to.deep.equal({ period: 1000, rate: 5, kinds: [1] })
+  })
+
   it('rejects an out-of-range array index as a path validation issue', () => {
     expect(validatePathAgainstDefaults(`limits.event.content[${MAX_SETTINGS_PATH_INDEX}].maxLength`)).to.deep.equal([])
 

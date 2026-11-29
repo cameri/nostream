@@ -799,6 +799,9 @@ export const setByPath = (
       }
 
       const existing = current[token.key]
+      // A key the settings hold replaces the default value whole, so nothing below it is copied from the
+      // defaults: the operator's array carries its own entries, and filling a nested array from the default
+      // would apply the operator's rule to event kinds they never listed.
       const defaultChild =
         isPlainObject(currentDefaults) && hasOwn(currentDefaults, token.key) ? currentDefaults[token.key] : undefined
       if (existing === undefined) {
@@ -814,7 +817,9 @@ export const setByPath = (
       }
 
       current = current[token.key]
-      currentDefaults = defaultChild
+      // An object the settings hold is merged with the default object key by key, so the defaults below it still
+      // apply; an array the settings hold replaces the default array whole, so nothing below it may be copied.
+      currentDefaults = Array.isArray(existing) ? undefined : defaultChild
       continue
     }
 
@@ -834,7 +839,9 @@ export const setByPath = (
     }
 
     current = current[token.index]
-    currentDefaults = Array.isArray(currentDefaults) ? currentDefaults[token.index] : undefined
+    // Same rule one level down: an entry the settings hold is the operator's, and its missing fields are not
+    // filled from the default entry at that index.
+    currentDefaults = existing === undefined && Array.isArray(currentDefaults) ? currentDefaults[token.index] : undefined
   }
 
   const last = tokens[tokens.length - 1]
