@@ -6,6 +6,7 @@ import { adminSettingsPatchBodySchema } from '../../schemas/admin-settings-schem
 import {
   appendSettingsAuditLog,
   getByPath,
+  loadDefaults,
   loadMergedSettings,
   loadUserSettings,
   saveSettings,
@@ -62,6 +63,10 @@ export class PatchAdminSettingsController implements IController {
     >(() => {
       const userSettings = loadUserSettings() as unknown as Record<string, unknown>
       const merged = loadMergedSettings() as unknown as Record<string, unknown>
+      // The seed for an indexed write. Only a key the working settings lack is seeded, so the effective
+      // array there is the default one: reading it from `merged` (the pre-batch settings) would bring back
+      // an override an earlier change in the same batch removed.
+      const defaults = loadDefaults() as unknown as Record<string, unknown>
       // Taken before the changes are applied, in case applying them edits this object in place.
       const protectedBefore = JSON.parse(JSON.stringify(userSettings)) as Record<string, unknown>
       let nextUserSettings: Record<string, unknown>
@@ -70,9 +75,9 @@ export class PatchAdminSettingsController implements IController {
       // settings would replay change 3 before change 2 and fail on a batch whose final settings are valid.
       const applied: unknown[] = []
       try {
-        // With the merged settings, writing one field of a default array keeps the rest of that array.
+        // With the defaults, writing one field of a default array keeps the rest of that array.
         nextUserSettings = changes.reduce((settings, change) => {
-          const next = setByPath(settings, change.path, change.value, merged)
+          const next = setByPath(settings, change.path, change.value, defaults)
           applied.push(getByPath(next, change.path))
           return next
         }, userSettings)
@@ -94,14 +99,14 @@ export class PatchAdminSettingsController implements IController {
         }
       }
 
-      // The replay runs the same writes in the same order onto the merged settings, whose arrays are at least
-      // as long as the stored ones at every step, so it can only fail where the first pass already did.
+      // The replay runs the same writes in the same order onto the merged settings, with the same seed the
+      // first pass used, so it can only fail where the first pass already did.
       let mergedNext: Record<string, unknown>
       try {
-        // The seed is the same `merged`, as in the first pass: a replay of `limits.event = {}` leaves
-        // an array an earlier default carried to be copied again, not started empty.
+        // The seed is the same `defaults`, as in the first pass: a replay of `limits.event = {}` copies
+        // the default array again rather than starting it empty.
         mergedNext = changes.reduce(
-          (settings, change, index) => setByPath(settings, change.path, applied[index], merged),
+          (settings, change, index) => setByPath(settings, change.path, applied[index], defaults),
           merged,
         )
       } catch (error) {

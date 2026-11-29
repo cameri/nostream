@@ -767,16 +767,17 @@ const assertWritableIndex = (target: unknown[], index: number, path: string): vo
 /**
  * Returns a copy of `settings` with `value` written at `path`.
  *
- * An array in settings.yaml replaces the default array as a whole. When `effective` (the defaults merged with
- * `settings`) is given, an indexed write into an array that `settings` does not hold yet starts from a copy of the
- * effective array. So `limits.event.content[1].maxLength` changes that one field and keeps the other entries and
- * fields, instead of saving an array that holds only the field that was written.
+ * An array in settings.yaml replaces the default array as a whole. When `defaults` is given, an indexed write into
+ * an array that `settings` does not hold yet starts from a copy of the default array there. So
+ * `limits.event.content[1].maxLength` changes that one field and keeps the other entries and fields, instead of
+ * saving an array that holds only the field that was written. Pass the defaults, not the merged settings: a batch
+ * can remove an override before writing into the array, and the merged settings still carry it.
  */
 export const setByPath = (
   settings: Record<string, unknown>,
   path: string,
   value: unknown,
-  effective?: Record<string, unknown>,
+  defaults?: Record<string, unknown>,
 ): Record<string, unknown> => {
   const tokens = parsePath(path)
   const clone: Record<string, unknown> = structuredClone(settings)
@@ -786,7 +787,7 @@ export const setByPath = (
   }
 
   let current: unknown = clone
-  let currentEffective: unknown = effective
+  let currentDefaults: unknown = defaults
 
   for (let i = 0; i < tokens.length - 1; i++) {
     const token = tokens[i]
@@ -798,11 +799,11 @@ export const setByPath = (
       }
 
       const existing = current[token.key]
-      const effectiveChild =
-        isPlainObject(currentEffective) && hasOwn(currentEffective, token.key) ? currentEffective[token.key] : undefined
+      const defaultChild =
+        isPlainObject(currentDefaults) && hasOwn(currentDefaults, token.key) ? currentDefaults[token.key] : undefined
       if (existing === undefined) {
         if (nextToken.type === 'index') {
-          current[token.key] = Array.isArray(effectiveChild) ? structuredClone(effectiveChild) : []
+          current[token.key] = Array.isArray(defaultChild) ? structuredClone(defaultChild) : []
         } else {
           current[token.key] = {}
         }
@@ -813,7 +814,7 @@ export const setByPath = (
       }
 
       current = current[token.key]
-      currentEffective = effectiveChild
+      currentDefaults = defaultChild
       continue
     }
 
@@ -833,7 +834,7 @@ export const setByPath = (
     }
 
     current = current[token.index]
-    currentEffective = Array.isArray(currentEffective) ? currentEffective[token.index] : undefined
+    currentDefaults = Array.isArray(currentDefaults) ? currentDefaults[token.index] : undefined
   }
 
   const last = tokens[tokens.length - 1]

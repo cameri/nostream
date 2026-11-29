@@ -36,6 +36,7 @@ describe('PatchAdminSettingsController settings write lock', () => {
     sandbox.stub(settingsConfig, 'withSettingsWriteLock').callsFake(async (operation: () => unknown) => operation())
     sandbox.stub(settingsConfig, 'loadUserSettings').returns(baseSettings as any)
     sandbox.stub(settingsConfig, 'loadMergedSettings').returns(baseSettings as any)
+    sandbox.stub(settingsConfig, 'loadDefaults').returns(baseSettings as any)
     sandbox.stub(settingsConfig, 'saveSettings')
     sandbox.stub(settingsConfig, 'appendSettingsAuditLog')
     sandbox.stub(settingsConfig, 'validatePathAgainstDefaults').returns([])
@@ -170,6 +171,7 @@ describe('PatchAdminSettingsController settings write lock', () => {
       { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
     ]
     ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
+    ;(settingsConfig.loadDefaults as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
     request.body = { path: 'limits.event.content[1].maxLength', value: 500 }
 
     const controller = new PatchAdminSettingsController(outboxRepository as any)
@@ -206,6 +208,7 @@ describe('PatchAdminSettingsController settings write lock', () => {
       { description: 'kinds 11-39', maxLength: 200, kinds: [[11, 39]] },
     ]
     ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
+    ;(settingsConfig.loadDefaults as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { content } } })
     request.body = {
       changes: [
         { path: 'limits.event', value: {} },
@@ -219,6 +222,26 @@ describe('PatchAdminSettingsController settings write lock', () => {
     expect(response.status).to.have.been.calledOnceWithExactly(200)
     const saved = (settingsConfig.saveSettings as Sinon.SinonStub).firstCall.args[0]
     expect(saved.limits.event.content).to.deep.equal([content[0], { ...content[1], maxLength: 500 }])
+  })
+
+  it('does not bring back a stored override an earlier change in the batch removed', async () => {
+    const stored = { blacklist: ['a.example', 'b.example'] }
+    ;(settingsConfig.loadUserSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: stored } } })
+    ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: stored } } })
+    ;(settingsConfig.loadDefaults as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: { blacklist: [] } } } })
+    request.body = {
+      changes: [
+        { path: 'limits.event.pubkey', value: {} },
+        { path: 'limits.event.pubkey.blacklist[0]', value: 'c.example' },
+      ],
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    expect(response.status).to.have.been.calledOnceWithExactly(200)
+    const saved = (settingsConfig.saveSettings as Sinon.SinonStub).firstCall.args[0]
+    expect(saved.limits.event.pubkey.blacklist).to.deep.equal(['c.example'])
   })
 
   it('reports an unappliable batch as a path issue instead of a 500', async () => {
