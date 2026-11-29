@@ -63,38 +63,38 @@ export const changedWriteProtectedSettingsPaths = (before: unknown, after: unkno
   return [...paths].filter((path) => protectedBefore[path] !== protectedAfter[path]).sort()
 }
 
+const redactWalk = (value: unknown, path = ''): unknown => {
+  if (Array.isArray(value)) {
+    return value.map((entry, index) => redactWalk(entry, `${path}[${index}]`))
+  }
+
+  if (!isPlainObject(value)) {
+    return value
+  }
+
+  const result: Record<string, unknown> = {}
+
+  for (const [key, entry] of Object.entries(value)) {
+    const childPath = path ? `${path}.${key}` : key
+    if (isSensitiveSettingsPath(childPath) && typeof entry === 'string' && entry.length > 0) {
+      result[key] = '***'
+      continue
+    }
+
+    result[key] = redactWalk(entry, childPath)
+  }
+
+  return result
+}
+
+// A value written at a path above a sensitive one (replacing `admin.notifications` writes the webhook urls in its
+// targets) is redacted with the path it was written at, so the nested paths are the ones the rules know.
 export const redactSettingsValue = (path: string, value: unknown): unknown => {
   if (isSensitiveSettingsPath(path) && typeof value === 'string' && value.length > 0) {
     return '***'
   }
 
-  return value
+  return redactWalk(value, path)
 }
 
-export const redactSettingsSecrets = <T>(settings: T): T => {
-  const redactWalk = (value: unknown, path = ''): unknown => {
-    if (Array.isArray(value)) {
-      return value.map((entry, index) => redactWalk(entry, `${path}[${index}]`))
-    }
-
-    if (!isPlainObject(value)) {
-      return value
-    }
-
-    const result: Record<string, unknown> = {}
-
-    for (const [key, entry] of Object.entries(value)) {
-      const childPath = path ? `${path}.${key}` : key
-      if (isSensitiveSettingsPath(childPath) && typeof entry === 'string' && entry.length > 0) {
-        result[key] = '***'
-        continue
-      }
-
-      result[key] = redactWalk(entry, childPath)
-    }
-
-    return result
-  }
-
-  return redactWalk(settings) as T
-}
+export const redactSettingsSecrets = <T>(settings: T): T => redactWalk(settings) as T

@@ -133,6 +133,25 @@ describe('PatchAdminSettingsController settings write lock', () => {
     expect(readsWhileLocked).to.deep.equal([true, true])
   })
 
+  it('redacts a webhook url in the notification and the response when a parent path is replaced', async () => {
+    const url = 'https://hooks.slack.com/services/T00/B00/xxxxx'
+    request = {
+      body: {
+        path: 'admin.notifications',
+        value: { targets: [{ id: 'slack-ops', type: 'slack', enabled: true, url }] },
+      },
+      ip: '127.0.0.1',
+    }
+
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+    await controller.handleRequest(request as any, response as any)
+
+    const [, payload] = outboxRepository.enqueue.firstCall.args
+    expect(JSON.stringify(payload)).not.to.include(url)
+    expect(payload.changes[0].value.targets[0].url).to.equal('***')
+    expect(JSON.stringify(response.send.firstCall.args[0])).not.to.include(url)
+  })
+
   it('does not save when merged validation fails', async () => {
     ;(settingsConfig.validateSettings as Sinon.SinonStub).returns([{ path: 'payments', message: 'bad' }])
 
@@ -226,9 +245,18 @@ describe('PatchAdminSettingsController settings write lock', () => {
 
   it('does not bring back a stored override an earlier change in the batch removed', async () => {
     const stored = { blacklist: ['a.example', 'b.example'] }
-    ;(settingsConfig.loadUserSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: stored } } })
-    ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: stored } } })
-    ;(settingsConfig.loadDefaults as Sinon.SinonStub).returns({ ...baseSettings, limits: { event: { pubkey: { blacklist: [] } } } })
+    ;(settingsConfig.loadUserSettings as Sinon.SinonStub).returns({
+      ...baseSettings,
+      limits: { event: { pubkey: stored } },
+    })
+    ;(settingsConfig.loadMergedSettings as Sinon.SinonStub).returns({
+      ...baseSettings,
+      limits: { event: { pubkey: stored } },
+    })
+    ;(settingsConfig.loadDefaults as Sinon.SinonStub).returns({
+      ...baseSettings,
+      limits: { event: { pubkey: { blacklist: [] } } },
+    })
     request.body = {
       changes: [
         { path: 'limits.event.pubkey', value: {} },
