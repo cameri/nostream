@@ -141,6 +141,29 @@ proves nothing on its own. What proves the parser is reached is the target body 
 job's criteria grep for the call), and a figure near the stub baseline is the signal that the
 call was optimised away or gated off.
 
+### A wide pass, when the size bound matters
+
+The short campaign never approaches `-max_len`: libFuzzer's length controller grows inputs a
+little at a time from the seeds' size, which is why the runs above ended with `lim` under 4 KiB
+while the bound is 512 KiB. Inputs near the bound are exercised only with the controller off:
+`-len_control=0` lets the mutator jump straight for `-max_len`-sized inputs instead of crawling
+up to them.
+
+```
+cargo fuzz run client_frame corpus/client_frame -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run filter corpus/filter -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run settings corpus/settings -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run nip11 corpus/nip11 -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+```
+
+Every target reached `lim: 524288` within the minute on this host: `client_frame` 1 549 209
+runs, `filter` 2 053 925, `settings` 7 210, `nip11` 24 538; no artifacts, and libFuzzer printed
+`slowest_unit_time_sec: 0` for all four. The cost is the parser's: `settings` and `nip11` parse
+a document of up to the bound on every execution, so they complete thousands of runs where the
+frame targets do millions. All four are worth running — none is slow enough to be left out —
+but a wide pass is still a smoke test of the size range, not an exploration of it; exhaustive
+work at 512 KiB belongs to the gated long campaign.
+
 ## What a finding means
 
 An artifact file under `fuzz/artifacts/<target>/` is a crashing or hanging input. It is never
