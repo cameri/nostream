@@ -564,15 +564,12 @@ async fn the_write_tools_reach_the_opened_store() {
         json!({ "event": null, "outcome": "not_found" }),
         "{deleted}"
     );
-    for response in [&deleted, &acted] {
-        let text = response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default();
-        assert!(
-            !text.contains("storage::backend::wiring"),
-            "no tool answers the unwired bundle: {response}"
-        );
-    }
+    assert_eq!(acted["result"]["isError"], false, "{acted}");
+    assert_eq!(
+        acted["result"]["structuredContent"],
+        json!({ "reports": [], "changed": 0 }),
+        "an id no report names flips nothing and answers the empty rows: {acted}"
+    );
     assert!(outcome.status.success(), "{}", outcome.stderr);
 }
 
@@ -599,17 +596,20 @@ async fn the_store_family_tools_write_through_to_the_opened_store() {
         admitted["result"]["structuredContent"]["user"]["is_admitted"], true,
         "{admitted}"
     );
-    for (tool, response) in [
-        ("invoices_list", &listed),
-        ("invoices_get", &invoice),
-        ("reports_list", &queue),
+    // The empty store's own answers, not merely "some error that is not the stub": a tool that lost its
+    // store would answer `tool not found` or a wiring error and fail on the payload as well as on isError.
+    for (tool, response, expected) in [
+        ("invoices_list", &listed, json!({ "invoices": [] })),
+        ("invoices_get", &invoice, json!({ "invoice": null })),
+        ("reports_list", &queue, json!({ "reports": [] })),
     ] {
-        let text = response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default();
-        assert!(
-            !text.contains("storage::backend::wiring"),
-            "{tool} answers the store, not the unwired bundle: {response}"
+        assert_eq!(
+            response["result"]["isError"], false,
+            "{tool} answers the store, not an error: {response}"
+        );
+        assert_eq!(
+            response["result"]["structuredContent"], expected,
+            "{tool} answers the opened store's empty result: {response}"
         );
     }
 
