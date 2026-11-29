@@ -43,7 +43,8 @@ fuzz_target!(|data: &[u8]| {
     let defaults = shipped_defaults();
     let user = serde_yaml::from_slice::<Value>(data).unwrap_or(Value::Null);
     let merged = nostream_config::merge(defaults, &user);
-    let settings = nostream_config::fit(&merged, defaults).unwrap_or_else(|_| shipped_settings().clone());
+    let settings =
+        nostream_config::fit(&merged, defaults).unwrap_or_else(|_| shipped_settings().clone());
 
     let document = nostream_relay::nip11::document(&settings, VERSION, relay_pubkey);
 
@@ -65,8 +66,7 @@ fuzz_target!(|data: &[u8]| {
         if pow.floor_bits <= pow.ceiling_bits {
             match document.limitation.min_pow_difficulty {
                 Some(difficulty) => assert!(
-                    (u64::from(pow.floor_bits)..=u64::from(pow.ceiling_bits))
-                        .contains(&difficulty),
+                    (u64::from(pow.floor_bits)..=u64::from(pow.ceiling_bits)).contains(&difficulty),
                     "min_pow_difficulty {difficulty} outside [{}, {}]",
                     pow.floor_bits,
                     pow.ceiling_bits
@@ -110,8 +110,8 @@ fn check_outcome(
 
 /// The shipped `resources/default-settings.yaml`, parsed once per process.
 static DEFAULT_DOCUMENT: LazyLock<Value> = LazyLock::new(|| {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../resources/default-settings.yaml");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/default-settings.yaml");
     let raw = std::fs::read_to_string(&path).expect("the shipped defaults are readable");
     serde_yaml::from_str(&raw).expect("the shipped defaults are YAML")
 });

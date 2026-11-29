@@ -1,7 +1,8 @@
 //! The settings loader: `nostream_config::load`.
 //!
-//! Each input is planted as an operator's settings file in a per-process scratch directory and
-//! loaded with the shipped `resources/default-settings.yaml` as the defaults. `load` derives the
+//! Each input is planted as an operator's settings file in a scratch directory the harness
+//! creates for itself (0700, unique per run) and loaded with the shipped
+//! `resources/default-settings.yaml` as the defaults. `load` derives the
 //! user file's name from `config_base_dir` — `<dir>/settings.yaml`, then `<dir>/settings.json`
 //! when the first is absent (`crates/nostream-config/src/load.rs:168,179`) — and never reads
 //! `SettingsPaths.settings_file`/`legacy_settings_file`, whose only other reader is the save
@@ -60,10 +61,32 @@ fuzz_target!(|data: &[u8]| {
 });
 
 /// The directory every execution plants its document in, created once per process.
+///
+/// `create_dir`, not `create_dir_all`: a directory that already exists is a harness failure
+/// rather than one this process adopts, and the 0700 mode plus the per-run suffix keep another
+/// user from planting a `settings.yaml` symlink for `fs::write` to follow.
 static SCRATCH_DIRECTORY: LazyLock<PathBuf> = LazyLock::new(|| {
-    let directory =
-        std::env::temp_dir().join(format!("nostream-fuzz-settings-{}", std::process::id()));
-    fs::create_dir_all(&directory).expect("create the fuzz scratch directory");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let directory = std::env::temp_dir().join(format!(
+        "nostream-fuzz-settings-{}-{nanos:032x}",
+        std::process::id()
+    ));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .expect("create the fuzz scratch directory; an existing one is a harness failure");
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&directory)
+        .expect("create the fuzz scratch directory; an existing one is a harness failure");
+
     directory
 });
 

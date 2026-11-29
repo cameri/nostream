@@ -12,8 +12,9 @@
 //! - a refusal carries at least one issue: an empty `Err` would be an accepted filter the
 //!   caller cannot distinguish from a bug.
 //!
-//! A document that is not JSON is parsed as a JSON string instead, so the parser is still
-//! called — arbitrary bytes are refused by the same arm as `{"ids": null}`, at `path: ""`.
+//! Bytes that are not JSON become a JSON string, so the parser is still called — and a string
+//! is refused at the non-object arm, the same one `null` takes (`filter.rs:252-257`), with one
+//! issue at `path: ""`.
 
 #![no_main]
 
