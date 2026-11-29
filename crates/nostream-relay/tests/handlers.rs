@@ -1688,6 +1688,7 @@ async fn a_close_during_the_invite_mint_leaves_the_event_but_not_the_read() {
     let connection = Arc::new(Connection::new(
         "127.0.0.1".to_owned(),
         nostream_core::nip42::Nip42Session::with_challenge("challenge", 0),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
     ));
     // The invite mint is behind the NIP-42 identity check (`subscribe.rs:167-190`),
     // so the test authenticates before it subscribes.

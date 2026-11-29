@@ -18,6 +18,7 @@ use nostream_core::random::RandomSource;
 use nostream_core::{Event, Filter, Pubkey};
 
 use crate::error::RelayError;
+use crate::metrics::RelayMetrics;
 use crate::sink::FrameSink;
 
 /// The socket the acceptor hands over: a negotiated websocket over the accepted TCP stream.
@@ -39,6 +40,9 @@ pub struct Connection {
     subscriptions: Mutex<HashMap<String, Subscription>>,
     session: Mutex<Nip42Session>,
     in_flight: Mutex<InFlightReads>,
+    /// The process-wide subscription gauge, adjusted here so no path can remove a
+    /// subscription without decrementing (ADR 0021, decision 4).
+    metrics: Arc<RelayMetrics>,
 }
 
 /// The reads running on one socket, each owned by the generation it was given.
@@ -114,34 +118,54 @@ impl Connection {
                 },
             ));
 
-        Ok(Self::new(remote_address, session))
+        Ok(Self::new(
+            remote_address,
+            session,
+            Arc::clone(&context.metrics),
+        ))
     }
 
     /// The per-socket state, with no socket: the shape [`Connection::accept`] builds and the
     /// one tests build directly.
-    pub fn new(remote_address: String, session: Nip42Session) -> Self {
+    pub fn new(remote_address: String, session: Nip42Session, metrics: Arc<RelayMetrics>) -> Self {
         Self {
             remote_address,
             subscriptions: Mutex::new(HashMap::new()),
             session: Mutex::new(session),
             in_flight: Mutex::new(InFlightReads::default()),
+            metrics,
         }
     }
 
     /// Registers or replaces one subscription (`onSubscribed`).
+    ///
+    /// A re-`REQ` under an existing id replaces in place and adds nothing to the gauge: the
+    /// gauge counts registered subscriptions, not `REQ` frames (ADR 0021, decision 4).
     pub fn subscribe(&self, subscription: Subscription) {
-        self.subscriptions
+        let replaced = self
+            .subscriptions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(subscription.id.clone(), subscription);
+
+        if replaced.is_none() {
+            self.metrics.subscription_added();
+        }
     }
 
     /// Removes one subscription (`onUnsubscribed`), returning it when it existed.
     pub fn unsubscribe(&self, id: &str) -> Option<Subscription> {
-        self.subscriptions
+        let removed = self
+            .subscriptions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(id)
+            .remove(id);
+
+        if removed.is_some() {
+            self.metrics.subscriptions_removed(1);
+        }
+
+        removed
     }
 
     /// Every registered subscription, in id order, which is the order a drain writes its
@@ -322,10 +346,20 @@ impl Connection {
     /// Connection close (`onClientClose`): clears the subscription table and the auth
     /// session, and aborts every in-flight read.
     pub fn close(&self) {
-        self.subscriptions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+        let cleared = {
+            let mut subscriptions = self
+                .subscriptions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let cleared = subscriptions.len();
+            subscriptions.clear();
+            cleared
+        };
+
+        if cleared > 0 {
+            self.metrics
+                .subscriptions_removed(i64::try_from(cleared).unwrap_or(i64::MAX));
+        }
 
         self.session
             .lock()
@@ -344,11 +378,13 @@ impl Connection {
 }
 
 /// The state a connection is accepted with: the settings it reads through, the randomness its
-/// challenge is minted from, and the sink the challenge leaves through.
+/// challenge is minted from, the sink the challenge leaves through, and the counters this
+/// socket adjusts.
 pub struct ConnectionContext {
     pub settings: Arc<Settings>,
     pub random: Arc<dyn RandomSource>,
     pub sink: FrameSink,
+    pub metrics: Arc<RelayMetrics>,
 }
 
 /// One negentropy session (oracle `041fe34e`; no session file exists at this branch's capture).

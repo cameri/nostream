@@ -976,6 +976,7 @@ async fn a_failing_event_limiter_limits_the_event_without_a_backoff() {
     let connection = Arc::new(nostream_relay::connection::Connection::new(
         "127.0.0.1".to_owned(),
         nostream_core::nip42::Nip42Session::with_challenge("challenge", 0),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
     ));
     let limits = Arc::new(RateLimits::with_limiter(
         Arc::new(FailingLimiter),

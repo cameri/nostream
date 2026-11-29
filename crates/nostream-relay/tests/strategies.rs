@@ -104,6 +104,7 @@ fn socket(fixture: &Fixture) -> (HandlerContext, mpsc::UnboundedReceiver<String>
     let connection = Arc::new(Connection::new(
         "127.0.0.1".to_owned(),
         Nip42Session::with_challenge("challenge", 0),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
     ));
 
     (fixture.context(clock(), keys(), connection, sink), frames)

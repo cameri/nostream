@@ -45,21 +45,24 @@ const INVITE_REQUEST_KIND: Kind = Kind(28_935);
 /// the next frame. The continuation starts at the invite mint and is spawned into the
 /// socket's handler set, where it interleaves with the frames that follow.
 pub fn begin(message: SubscribeMessage, context: &Arc<HandlerContext>) -> Option<HandlerFuture> {
-    let (read, filters) = register(message, context)?;
+    let (read, filters, started_ms) = register(message, context)?;
     let context = Arc::clone(context);
 
     Some(Box::pin(async move {
         maybe_issue_invite_code(read.subscription_id(), &filters, &context).await;
 
-        fetch_and_send(read, &filters, &context).await;
+        fetch_and_send(read, &filters, started_ms, &context).await;
     }))
 }
 
 /// The prefix (`handleMessage`, `:51-69`): what the capture runs before its first `await`.
+///
+/// The third value is the registration instant the EOSE sample is measured from, in the
+/// handler's clock's milliseconds (ADR 0021, decision 4).
 fn register(
     message: SubscribeMessage,
     context: &HandlerContext,
-) -> Option<(InFlightRead, Vec<Filter>)> {
+) -> Option<(InFlightRead, Vec<Filter>, u64)> {
     let subscription_id = message.subscription_id;
     let search_enabled = context
         .settings
@@ -95,8 +98,9 @@ fn register(
 
     // Registered before the mint's only `await`, so the read a `CLOSE` aborts exists by then.
     let read = context.connection.begin_read(&subscription_id);
+    let started_ms = context.now_ms();
 
-    Some((read, filters))
+    Some((read, filters, started_ms))
 }
 
 /// NIP-43: kind 28935 is never published by a client and never stored. A REQ for it asks the
@@ -248,7 +252,12 @@ async fn mint_invite_code(
 /// event (`auth`), or a single-filter subscription's `limit` decided the answer
 /// (`finish`/`more`). A read with neither cause keeps `["EOSE", <id>]`, which is what makes
 /// every recorded session's EOSE byte-identical to the capture's.
-async fn fetch_and_send(mut read: InFlightRead, filters: &[Filter], context: &HandlerContext) {
+async fn fetch_and_send(
+    mut read: InFlightRead,
+    filters: &[Filter],
+    started_ms: u64,
+    context: &HandlerContext,
+) {
     let subscription_id = read.subscription_id().to_owned();
 
     // A cancellation set before the stream was opened (a `CLOSE` during the mint) ends the
@@ -525,6 +534,13 @@ async fn fetch_and_send(mut read: InFlightRead, filters: &[Filter], context: &Ha
         }
     }
 
+    // Recorded before the frame is queued, so a client that has read its EOSE has already seen
+    // the sample. A read that ends above, through a cancellation or a sink refusal, sends no
+    // EOSE and records none.
+    context
+        .metrics
+        .observe_eose_millis(context.now_ms().saturating_sub(started_ms));
+
     context.sink.send(&RelayMessage::Eose(EoseMessage {
         subscription_id,
         hints,
@@ -628,6 +644,7 @@ mod tests {
 
     use super::*;
     use crate::connection::Connection;
+    use crate::metrics::RelayMetrics;
     use crate::relay_key::RelayKeySource;
     use crate::sink::{FrameBudget, FrameSink, Refusal};
     use crate::testing::{Fixture, settings};
@@ -671,6 +688,7 @@ mod tests {
         let connection = Arc::new(Connection::new(
             "127.0.0.1".to_owned(),
             Nip42Session::with_challenge("challenge", 0),
+            Arc::new(RelayMetrics::default()),
         ));
         let context = Arc::new(fixture.context(
             Arc::new(TestClock::new(1_700_000_000_000)),

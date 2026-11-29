@@ -33,6 +33,7 @@ use crate::dispatch::{HttpFallback, Protocol, classify_socket};
 use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
 use crate::limits::RateLimits;
+use crate::metrics::RelayMetrics;
 use crate::relay_key::RelayKeySource;
 use crate::sink::{FrameBudget, FrameSink, Refusal};
 use crate::transport;
@@ -148,6 +149,7 @@ pub struct Relay {
     pow: Arc<Mutex<AdaptivePowState>>,
     frame_budget: Arc<FrameBudget>,
     connection_cap: Arc<ConnectionCap>,
+    metrics: Arc<RelayMetrics>,
     config: RelayConfig,
 }
 
@@ -197,6 +199,7 @@ impl Relay {
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
             frame_budget,
             connection_cap,
+            metrics: Arc::new(RelayMetrics::default()),
             config,
         })
     }
@@ -226,6 +229,11 @@ impl Relay {
         &self.connection_cap
     }
 
+    /// The process-wide counters the scrape endpoint renders.
+    pub fn metrics(&self) -> &Arc<RelayMetrics> {
+        &self.metrics
+    }
+
     /// The context one socket's handlers run in.
     fn handler_context(&self, connection: Arc<Connection>, sink: FrameSink) -> HandlerContext {
         HandlerContext {
@@ -241,6 +249,7 @@ impl Relay {
             keys: Arc::clone(&self.keys),
             broadcast: self.hub.clone(),
             pow: Arc::clone(&self.pow),
+            metrics: Arc::clone(&self.metrics),
         }
     }
 
@@ -422,6 +431,7 @@ impl Relay {
             settings: Arc::clone(&self.settings),
             random: Arc::clone(&self.random),
             sink: sink.clone(),
+            metrics: Arc::clone(&self.metrics),
         };
 
         let connection = match Connection::accept(&transport, &connection_context) {
@@ -431,6 +441,11 @@ impl Relay {
                 return;
             }
         };
+
+        // The one counter that moves after the frame it answers: the NIP-42 challenge is
+        // queued inside `Connection::accept`, and a socket the cap, the attempt limiter or the
+        // upgrade refused returns above without becoming a client (ADR 0021, decision 4).
+        self.metrics.connection_accepted();
 
         let context = Arc::new(self.handler_context(Arc::clone(&connection), sink.clone()));
 

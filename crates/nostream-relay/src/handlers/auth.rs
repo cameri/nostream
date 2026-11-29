@@ -23,16 +23,16 @@ pub fn handle(message: AuthMessage, context: &HandlerContext) {
     match nip42::authenticate(&event, &challenge, &relay_url, now) {
         Ok(pubkey) => {
             if !context.connection.authenticate(pubkey, event.id, now) {
-                context.send_ok(event.id, false, "invalid: auth event already used", None);
+                context.send_auth_ok(event.id, false, "invalid: auth event already used", None);
                 return;
             }
 
-            context.send_ok(event.id, true, "", None);
+            context.send_auth_ok(event.id, true, "", None);
         }
         Err(failure) => {
             let reason = format!("invalid: {}", failure.message());
 
-            context.send_ok(event.id, false, &reason, None);
+            context.send_auth_ok(event.id, false, &reason, None);
         }
     }
 }

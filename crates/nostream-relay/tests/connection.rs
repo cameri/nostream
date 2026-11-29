@@ -33,6 +33,7 @@ fn connection() -> Arc<Connection> {
     Arc::new(Connection::new(
         "127.0.0.1".to_owned(),
         nostream_core::nip42::Nip42Session::with_challenge("challenge", 0),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
     ))
 }
 
@@ -415,6 +416,7 @@ async fn closing_the_socket_aborts_an_in_flight_read() {
     let connection = Arc::new(Connection::new(
         "127.0.0.1".to_owned(),
         nostream_core::nip42::Nip42Session::with_challenge("challenge", 0),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
     ));
     let context = Arc::new(fixture.context(
         Arc::new(TestClock::new(NOW_MS)),
@@ -500,6 +502,7 @@ async fn restricted_read_with(authenticate_mid_read: bool) -> Vec<String> {
     let connection = Arc::new(Connection::new(
         "127.0.0.1".to_owned(),
         nostream_core::nip42::Nip42Session::with_challenge("challenge", 3_600),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
     ));
     let context = Arc::new(fixture.context(
         Arc::new(TestClock::new(NOW_MS)),
