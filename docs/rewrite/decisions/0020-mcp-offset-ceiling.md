@@ -57,10 +57,10 @@ bounds the walk at about a tenth of the answer it precedes. A ceiling at the pag
 rejected because at `limit: 500` it leaves a caller two pages deep; 5,000 leaves eleven.
 
 **Cost:** the ceiling is the door's own number, so the day the walk is re-measured it moves here and
-nowhere else. A pending set deeper than 5,500 rows at `limit: 500` is unreachable through MCP; that reach is
-what the bounded skip trades away, and nothing in the tree measures how deep a real deployment's
-pending set is. Paid for: no cross-crate coupling — a relay or storage change cannot move this
-door's published `maximum`, fail its snapshot, or leave its prose stale.
+nowhere else. A pending set deeper than 5,500 rows at `limit: 500` is unreachable through MCP; that
+reach is what the bounded skip trades away, and nothing in the tree measures how deep a real
+deployment's pending set is. Paid for: no cross-crate coupling — a relay or storage change cannot
+move this door's published `maximum`, fail its snapshot, or leave its prose stale.
 
 ### D3 — The refusal is the door's, with one fixed text
 
