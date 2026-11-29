@@ -169,12 +169,7 @@ impl HandlerContext {
             self.metrics.event_rejected(message);
         }
 
-        self.sink.send(&RelayMessage::Ok(CommandResult {
-            event_id,
-            accepted,
-            message: message.to_owned(),
-            params,
-        }));
+        self.queue_ok(event_id, accepted, message, params);
     }
 
     /// The AUTH handler's `["OK", <id>, <accepted>, <message>]`: the identical frame
@@ -183,6 +178,17 @@ impl HandlerContext {
     /// AUTH's three replies — its `true` and its two `invalid: …` refusals — are counted in
     /// neither the accepted nor the rejected family (ADR 0021, decision 4).
     pub fn send_auth_ok(
+        &self,
+        event_id: nostream_core::EventId,
+        accepted: bool,
+        message: &str,
+        params: Option<String>,
+    ) {
+        self.queue_ok(event_id, accepted, message, params);
+    }
+
+    /// Queues the OK frame both verdict paths send; whether it counts is the caller's.
+    fn queue_ok(
         &self,
         event_id: nostream_core::EventId,
         accepted: bool,
