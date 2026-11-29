@@ -207,7 +207,7 @@ function buildCases(): BenchmarkCase[] {
     {
       name: 'hasActiveRequestToVanish (pubkey + kind=62 + not deleted)',
       description:
-        'Exact query `UserRepository.isVanished` runs when a pubkey has no users row, on the master so a lagging replica cannot decide what is stored; it is not on the per-message path. This is the only query in the set that filters on deleted_at.',
+        'Exact query `UserRepository.isVanished` runs when a pubkey has no users row, on the master so a lagging replica cannot decide what is stored; it is not on the per-message path. This is the only query in the set that reads `deleted_at IS NULL`; the retention sweep reads the same column with `IS NOT NULL`.',
       skipIf: (ctx) => (ctx.samplePubkey ? undefined : 'no events rows found'),
       build: (ctx) =>
         ctx.db('events')
