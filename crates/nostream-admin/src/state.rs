@@ -193,6 +193,22 @@ pub struct AdminStateConfig {
     pub worker_count_override: Option<u32>,
     /// `ADMIN_PASSWORD` when the environment set a non-empty one (Value 10).
     pub password_override: Option<String>,
+    /// The scrape endpoint, when the composition root enabled it. `None` leaves
+    /// `<prefix>/metrics` unregistered, so it answers the router's `404` (ADR 0021,
+    /// decision 2).
+    pub metrics: Option<Arc<PrometheusMetrics>>,
+}
+
+/// The scrape endpoint's composition: the bearer token it accepts and the counters it renders.
+///
+/// Built by the daemon's edge from `METRICS_ENABLED` and `METRICS_TOKEN` (ADR 0021, decision
+/// 2); a case constructs it directly. `token: None` is the enabled endpoint with no token
+/// configured, which answers `401` to everything.
+#[derive(Debug)]
+pub struct PrometheusMetrics {
+    pub token: Option<Vec<u8>>,
+    pub counters: Arc<nostream_relay::metrics::RelayMetrics>,
+    pub connections: Arc<nostream_relay::connection_cap::ConnectionCap>,
 }
 
 /// The Grafana links the dashboard template substitutes (`src/utils/admin-grafana.ts`).
@@ -229,6 +245,7 @@ pub struct AdminState {
     worker_index: Option<String>,
     worker_count_override: Option<u32>,
     password_override: Option<String>,
+    metrics: Option<Arc<PrometheusMetrics>>,
 }
 
 impl AdminState {
@@ -257,7 +274,13 @@ impl AdminState {
             worker_index: config.worker_index,
             worker_count_override: config.worker_count_override,
             password_override: config.password_override,
+            metrics: config.metrics,
         }
+    }
+
+    /// The scrape endpoint, when the composition root enabled it.
+    pub fn prometheus_metrics(&self) -> Option<&Arc<PrometheusMetrics>> {
+        self.metrics.as_ref()
     }
 
     /// The resolved settings paths.

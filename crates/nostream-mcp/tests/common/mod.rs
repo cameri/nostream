@@ -268,6 +268,7 @@ impl TestMcp {
                 worker_index: None,
                 worker_count_override: Some(1),
                 password_override: None,
+                metrics: None,
             },
             Arc::new(SystemRandom),
         ));

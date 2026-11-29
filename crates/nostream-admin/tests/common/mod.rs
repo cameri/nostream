@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nostream_admin::state::AdminStateConfig;
-use nostream_admin::{AdminState, GrafanaSettings};
+use nostream_admin::{AdminState, GrafanaSettings, PrometheusMetrics};
 use nostream_config::{SettingsPaths, load_defaults};
 use nostream_core::clock::{Clock, TestClock};
 use nostream_core::nip05::Nip05Fetch;
@@ -79,6 +79,8 @@ pub struct Fixture {
         Option<Arc<dyn nostream_storage::repositories::NotificationDeliveryLogRepository>>,
     /// The NIP-05 fetch seam, when a case scripts the verification outcome.
     pub fetch: Option<Arc<dyn Nip05Fetch>>,
+    /// The scrape endpoint, when the case enables it (ADR 0021, decision 2).
+    pub metrics: Option<Arc<PrometheusMetrics>>,
 }
 
 impl Default for Fixture {
@@ -94,6 +96,7 @@ impl Default for Fixture {
             nip05: None,
             delivery_log: None,
             fetch: None,
+            metrics: None,
         }
     }
 }
@@ -206,6 +209,7 @@ impl TestServer {
                 worker_index: None,
                 worker_count_override: fixture.worker_count,
                 password_override: fixture.password_override,
+                metrics: fixture.metrics,
             },
             Arc::new(SystemRandom),
         ));
