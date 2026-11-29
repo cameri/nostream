@@ -256,6 +256,45 @@ describe('WotGraphService', () => {
       expect(await wot.getDistance('x')).to.equal(2)
     })
 
+    it('waits for a rebuild under the new settings when a lookup joins one started under the old', async () => {
+      settings.wot!.maxDepth = 1 // x is two hops away, so the first build leaves it out
+      followsOf[seedPubkey] = ['a']
+      followsOf.a = ['x']
+      const gates: Array<{ promise: Promise<void>; release: () => void }> = [0, 1].map(() => {
+        let release!: () => void
+        const promise = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return { promise, release }
+      })
+      let builds = 0
+      getSetMembersStub.callsFake(async (key: string) => {
+        if (key === `wot:follows:${seedPubkey}`) {
+          await gates[builds++]?.promise // each build stops on its first read, the seed's follows
+        }
+        return followsOf[key.replace('wot:follows:', '')] ?? []
+      })
+      const tick = () => new Promise((resolve) => setImmediate(resolve))
+
+      const wot = service()
+      const first = wot.getDistance('x') // starts a build under maxDepth 1 and pauses in it
+      await tick()
+      settings.wot!.maxDepth = 2
+      let secondSettled = false
+      const second = wot.getDistance('x').then((distance) => {
+        secondSettled = true
+        return distance
+      }) // joins the build in flight, built for the old settings
+
+      gates[0].release()
+      await tick()
+      expect(secondSettled).to.equal(false) // it waits for the build under the new settings
+
+      gates[1].release()
+      expect(await second).to.equal(2)
+      expect(await first).to.equal(2)
+    })
+
     it('does not answer from a graph built for other settings when the rebuild fails', async () => {
       followsOf[seedPubkey] = ['a']
       const wot = service()
