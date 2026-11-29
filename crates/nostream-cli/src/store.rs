@@ -15,49 +15,37 @@ use nostream_core::EventStoreBackend;
 use nostream_storage::repositories::{
     EventRepository, InviteCodeRepository, InvoiceRepository, UserRepository,
 };
-use nostream_storage::{LmdbBackend, StorageError, backend};
+use nostream_storage::{LmdbBackend, Repositories, StorageError, backend};
 
 use crate::env_file::Environment;
 use crate::error::CliError;
 
-/// An opened store, one of the two shipped backends.
-#[derive(Debug)]
-pub enum Opened {
-    Lmdb(Box<LmdbBackend>),
-    Postgres(Box<nostream_storage::PostgresBackend>),
-}
+/// An opened store: the repositories of whichever shipped backend the settings name.
+///
+/// The nine handles are `nostream_storage::Repositories`, the same the daemon builds its
+/// bundles from; the CLI reads four of them, borrowed for the command's lifetime.
+#[derive(Debug, Clone)]
+pub struct Opened(Repositories);
 
 impl Opened {
     /// The event store, whatever backend answered.
     pub fn events(&self) -> &dyn EventRepository {
-        match self {
-            Self::Lmdb(backend) => backend.as_ref(),
-            Self::Postgres(backend) => backend.as_ref(),
-        }
+        self.0.events.as_ref()
     }
 
     /// The invite-code store.
     pub fn invites(&self) -> &dyn InviteCodeRepository {
-        match self {
-            Self::Lmdb(backend) => backend.as_ref(),
-            Self::Postgres(backend) => backend.as_ref(),
-        }
+        self.0.invites.as_ref()
     }
 
     /// The invoice store.
     pub fn invoices(&self) -> &dyn InvoiceRepository {
-        match self {
-            Self::Lmdb(backend) => backend.as_ref(),
-            Self::Postgres(backend) => backend.as_ref(),
-        }
+        self.0.invoices.as_ref()
     }
 
     /// The user store.
     pub fn users(&self) -> &dyn UserRepository {
-        match self {
-            Self::Lmdb(backend) => backend.as_ref(),
-            Self::Postgres(backend) => backend.as_ref(),
-        }
+        self.0.users.as_ref()
     }
 }
 
@@ -105,7 +93,7 @@ pub async fn open(
             let store = LmdbBackend::open(root)
                 .await
                 .map_err(|error| storage_error(&error))?;
-            Ok(Opened::Lmdb(Box::new(store)))
+            Ok(Opened(Repositories::over(store)))
         }
         EventStoreBackend::Postgres => {
             if !postgres_configured(env) {
@@ -116,7 +104,7 @@ pub async fn open(
             let store = nostream_storage::PostgresBackend::from_lookup(&|key: &str| env.get(key))
                 .await
                 .map_err(|error| storage_error(&error))?;
-            Ok(Opened::Postgres(Box::new(store)))
+            Ok(Opened(Repositories::over(store)))
         }
     }
 }

@@ -13,6 +13,12 @@ pub enum DaemonError {
     #[error("daemon setup failed: {0}")]
     Setup(String),
 
+    /// The event store the settings name could not be opened: the LMDB backend has no
+    /// `--data-dir`, or the backend itself refused (an unreachable Postgres, an unopenable
+    /// LMDB root). The daemon refuses to start rather than serve a wire that stores nothing.
+    #[error("event store: {0}")]
+    Store(String),
+
     /// Settings failed validation; the daemon refuses to start.
     #[error("settings invalid: {count} issues")]
     InvalidSettings { count: usize },

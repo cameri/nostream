@@ -273,6 +273,26 @@ fn rebuild_lock(path: &Path) -> Arc<Mutex<()>> {
     Arc::clone(locks.entry(path.to_path_buf()).or_default())
 }
 
+/// The file beside `data.mdb` whose exclusive lock serialises the search-index check and rebuild
+/// between processes.
+pub const REBUILD_LOCK_FILE: &str = "search-index.lock";
+
+/// Takes the exclusive, process-wide advisory lock on `<path>/search-index.lock`, waiting for a
+/// holder in another process. The lock goes with the returned file, and with the process.
+fn lock_rebuild_file(path: &Path) -> Result<std::fs::File, StorageError> {
+    let lock_path = path.join(REBUILD_LOCK_FILE);
+    let locked = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .and_then(|file| file.lock().map(|()| file));
+    locked.map_err(|source| StorageError::RebuildLock {
+        path: lock_path,
+        source,
+    })
+}
+
 /// An embedded LMDB event store with its metadata tail, built from the root a caller supplies.
 #[derive(Debug, Clone)]
 pub struct LmdbBackend {
@@ -307,6 +327,11 @@ impl LmdbBackend {
             let rebuilding = rebuilding
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // The same section, across processes: the relay and a `--mcp-stdio` sidecar open one
+            // store (#1206), and LMDB serialises their write transactions but not this
+            // read-modify-write. The operating system drops the lock with its holder, so a
+            // process killed mid-rebuild leaves nothing to recover (ADR 0012 D9).
+            let across_processes = lock_rebuild_file(handle.path())?;
             let mut transaction = handle.write_txn()?;
             let databases = Databases::create(&handle, &mut transaction)?;
             let marker = databases
@@ -319,6 +344,7 @@ impl LmdbBackend {
             if marker.as_deref() != Some(&[search::SEARCH_INDEX_VERSION][..]) {
                 search::rebuild(&handle, &databases)?;
             }
+            drop(across_processes);
             drop(rebuilding);
             let used_bytes = handle.non_free_pages_size()?;
             Ok::<_, StorageError>((environment, databases, used_bytes))
@@ -1324,6 +1350,43 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    /// #1206 puts a second process on one store (the relay and its `--mcp-stdio` sidecar), so the
+    /// marker check and rebuild are serialised by a file lock as well as the in-process mutex. A
+    /// second descriptor on the lock file contends exactly as another process does — `flock` is
+    /// per open file description — so this one stands in for that process.
+    #[tokio::test]
+    async fn an_open_waits_while_another_holder_has_the_rebuild_lock() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        drop(
+            LmdbBackend::open(directory.path())
+                .await
+                .expect("the store opens"),
+        );
+        let lock_path = crate::backend::store_dir(directory.path()).join(REBUILD_LOCK_FILE);
+        assert!(lock_path.is_file(), "the first open leaves the lock file");
+
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&lock_path)
+            .expect("the lock file opens");
+        held.lock().expect("the stand-in process takes the lock");
+
+        let root = directory.path().to_path_buf();
+        let opening = tokio::spawn(async move { LmdbBackend::open(root).await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            !opening.is_finished(),
+            "the open waits for the other holder instead of reading the marker beside it"
+        );
+
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(5), opening)
+            .await
+            .expect("the open finishes once the lock is released")
+            .expect("the task ran")
+            .expect("the store opens");
+    }
 
     #[tokio::test]
     async fn the_backend_opens_and_creates_every_database() {

@@ -49,6 +49,7 @@ pub mod admin_http;
 pub mod error;
 pub mod mcp_stdio;
 pub mod settings_gate;
+pub mod stores;
 pub mod telemetry;
 pub mod workers;
 

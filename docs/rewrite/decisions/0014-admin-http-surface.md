@@ -128,10 +128,17 @@ A consequence, stated so it is not read as a defect: the daemon still wires
 `unavailable::stores()` (the store is not wired into `nostreamd` yet), so a storage-backed
 route answers `500` in the daemon until that job lands. The oracle proves those routes against
 a real LMDB store; the daemon's composition is what changes when the store is wired.
-
 The one surface handed a bundle of its own is the MCP mode: `nostreamd --mcp-stdio` is a second
 process, so it composes its own `unavailable::stores()` rather than this `Arc` (D18). The two
 composition sites are independent, and wiring the store means wiring both.
+
+**Amended by #1206 — the store is wired, and both sites were wired in one change.** `serve` opens
+the backend the settings name (`crates/nostreamd/src/stores.rs`) and builds this bundle from it
+(`ServiceStores::from(&Repositories)`), and `--mcp-stdio` opens the same store rather than a
+`unavailable::stores()` of its own, so a storage-backed route answers from rows instead of `500`.
+The MCP mode's bundle is still its own value in its own process (D18); what changed is only that
+the two independent compositions now open the same backend the same way. LMDB needs
+`--data-dir`, and each open takes the search-index file lock ADR 0012 D9 records.
 
 ### D8 — Settings are read per request and written through a `nostream-config` store
 

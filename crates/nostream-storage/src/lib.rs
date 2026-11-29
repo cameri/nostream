@@ -38,6 +38,7 @@ mod keys;
 #[cfg(feature = "lmdb")]
 pub mod lmdb;
 pub mod migration;
+pub mod opened;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod records;
@@ -49,6 +50,7 @@ pub use backend::data_dir;
 pub use error::StorageError;
 #[cfg(feature = "lmdb")]
 pub use lmdb::{LmdbBackend, MapUsage};
+pub use opened::Repositories;
 #[cfg(feature = "postgres")]
 pub use postgres::{PostgresBackend, PostgresTransaction};
 

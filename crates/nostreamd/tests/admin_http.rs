@@ -47,7 +47,7 @@ fn start_daemon() -> (Daemon, tempfile::TempDir) {
     drop(listener);
 
     let settings = format!(
-        "info:\n  name: Example\n  relay_url: ws://127.0.0.1:{port}\nadmin:\n  enabled: true\n  passwordHash: \"{PASSWORD_HASH}\"\n"
+        "info:\n  name: Example\n  relay_url: ws://127.0.0.1:{port}\nadmin:\n  enabled: true\n  passwordHash: \"{PASSWORD_HASH}\"\neventStore:\n  backend: lmdb\n"
     );
     let mut file = std::fs::File::create(config_dir.join("settings.yaml")).expect("settings");
     file.write_all(settings.as_bytes()).expect("write settings");
@@ -60,6 +60,9 @@ fn start_daemon() -> (Daemon, tempfile::TempDir) {
         .arg(port.to_string())
         .arg("--log-level")
         .arg("info")
+        // The daemon opens a real store (#1206): a scratch LMDB root beside the settings.
+        .arg("--data-dir")
+        .arg(temp.path().join("data"))
         .current_dir(&workspace)
         .env("SECRET", "a-test-secret")
         // One runtime worker, so a verification that ran on the runtime would stall the

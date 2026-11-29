@@ -32,6 +32,9 @@ fn run_daemon(config_dir: &Path, control_port: u16) -> (Option<i32>, String) {
             "0",
             "--log-level",
             "info",
+            // The daemon opens a real store (#1206): a scratch LMDB root in the config dir.
+            "--data-dir",
+            config_dir.join("data").to_str().expect("utf-8"),
         ])
         .env("TOR_HOST", "127.0.0.1")
         .env("TOR_CONTROL_PORT", control_port.to_string())
@@ -88,6 +91,11 @@ fn a_silent_control_port_does_not_hold_the_daemon_open_past_the_drain() {
     });
 
     let directory = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        directory.path().join("settings.yaml"),
+        "eventStore:\n  backend: lmdb\n",
+    )
+    .expect("write");
     let (code, logs) = run_daemon(directory.path(), control_port);
 
     assert_eq!(code, Some(0), "the daemon drained: {logs}");

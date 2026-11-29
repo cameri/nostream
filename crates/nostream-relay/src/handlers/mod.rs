@@ -67,6 +67,20 @@ pub struct Stores {
     pub reports: Arc<dyn ReportRepository>,
 }
 
+impl From<&nostream_storage::Repositories> for Stores {
+    /// The six of an opened backend's nine repositories the handlers call.
+    fn from(repositories: &nostream_storage::Repositories) -> Self {
+        Self {
+            events: Arc::clone(&repositories.events),
+            users: Arc::clone(&repositories.users),
+            nip05: Arc::clone(&repositories.nip05),
+            invites: Arc::clone(&repositories.invites),
+            dvm_jobs: Arc::clone(&repositories.dvm_jobs),
+            reports: Arc::clone(&repositories.reports),
+        }
+    }
+}
+
 /// The context one socket shares across handlers (`src/@types/message-handlers.ts`).
 ///
 /// `settings` is the loaded document, read through on every check (R27); `pow` is this

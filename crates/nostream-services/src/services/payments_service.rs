@@ -154,6 +154,14 @@ impl PaymentsService {
     }
 
     /// `confirmInvoice`: the three guards, the confirmation, admission and the outbox row.
+    ///
+    /// The capture runs the three writes in one `SERIALIZABLE` transaction. Here they are three
+    /// repository calls on either backend: the traits carry no transaction (only
+    /// `PostgresTransaction` does, and LMDB has no counterpart), so a process that stops between
+    /// them leaves the invoice confirmed without the admission or the notification. Each write
+    /// is safe to repeat — confirming a confirmed invoice and admitting an admitted user change
+    /// nothing — so a retry finishes the work, at the cost of a second outbox row. A
+    /// cross-repository transaction on the seam is what would close this (#1206).
     pub async fn confirm_invoice(&self, invoice: &Invoice) -> Result<(), ServicesError> {
         let Some(confirmed_at) = invoice.confirmed_at else {
             return Err(ServicesError::Payment(

@@ -289,6 +289,20 @@ failure modes. With no second writer to justify it, the lock is the whole answer
 live store, or a relay started twice on one volume. The sentinel above, or a directory lock the
 operating system drops when its holder dies, then stops being optional.
 
+**Amended by #1206 — the second process arrived.** The daemon now opens the store its settings name,
+and `--mcp-stdio` is a sidecar that opens the same one, which is the first trigger above. The rejected
+sentinel stays rejected; the second remedy is taken instead. `open` takes an exclusive `flock`
+(`std::fs::File::lock`) on `<root>/lmdb/search-index.lock` inside the per-path mutex and holds it
+across the same section — the marker read, its comparison and the rebuild — so a second process waits
+and then finds the marker current. The operating system drops the lock with its holder, so a process
+killed mid-rebuild leaves nothing behind and the next open simply rebuilds. What it does not cover is
+unchanged from the paragraph below: a writer in another process is not fenced from a rebuild, so the
+contract is still that a rebuild must not overlap writes. Two processes of the same version satisfy
+it, because whichever opens first makes the marker current before either serves a write; a sidecar
+of a newer index version started against a running relay of an older one does not, and is a
+deployment the operator must not run. Measured by
+`lmdb::tests::an_open_waits_while_another_holder_has_the_rebuild_lock`.
+
 **A second handle in the same process.** The lock closes the case the static stage found — two `open`
 calls rebuilding at once — but it is taken by `open`, not by writers. A second `LmdbBackend` over the
 same path (same heed `Env`) that *writes* while the first is inside its rebuild can therefore have its
