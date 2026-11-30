@@ -51,9 +51,9 @@ eight `crates/*/src/lib.rs` files whose crates have a TypeScript ancestor; brace
 directory tokens were expanded to their files. 305 of the 357 head files are named by a `lib.rs`
 block; the others are named here from a call site, an ADR, or a recorded reason.
 
-**Totals over the 357 rows**, by the crate named first in column 2: `nostream-admin` 63, `nostreamd` 49, `nostream-services` 37, `nostream-core` 42, `nostream-relay` 36, `nostream-cli` 22, `nostream-storage` 22, `nostream-config` 9; 77 rows
-name no crate because nothing replaced them. By class: `moved` 222, `split` 28,
-`type-only` 30, and 77 rows that are `not moved`, naming `#865` 16, `#867` 38, `#868` 1, `#1036` 14, `#1336` 8.
+**Totals over the 357 rows**, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 38, `nostream-relay` 37, `nostream-cli` 22, `nostream-storage` 22, `nostream-config` 9; 86 rows
+name no crate because nothing replaced them. By class: `moved` 213, `split` 28,
+`type-only` 30, and 86 rows that are `not moved`, naming `#865` 19, `#867` 42, `#868` 1, `#1036` 15, `#1336` 9.
 
 ## How to read a row
 
@@ -63,6 +63,10 @@ name no crate because nothing replaced them. By class: `moved` 222, `split` 28,
 | Rust module | the module the port lives in, named where a same-named port exists, else the crate's `lib.rs` — the ownership declaration |
 | citation | the `path:line` in this tree that records the mapping |
 | disposition | the class, then the reason: see below |
+
+Where no same-named module exists the row names the crate root — `shortcut: the crate's lib.rs
+where no same-named module exists (48 rows), upgrade when a per-module attribution is needed for
+the cutover audit`.
 
 The disposition's first word is the class, from the list the spec fixes:
 
@@ -75,7 +79,8 @@ The disposition's first word is the class, from the list the spec fixes:
   `dropped` when the surface was decided against or is still owed, `added-after-capture` when the
   file itself postdates the capture.
 - A row whose only Rust answer is a `Phase 1`/`Phase 2` stub is `not moved`, never `moved`: a
-  stub is not a port, and every factory that composes it says the same thing.
+  stub is not a port, and every factory that composes it says the same thing. A module that
+  merely names the capture file in its doc comment is not a port either.
 
 ## The capture's modules (296 rows)
 
@@ -149,7 +154,7 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/constants/adapter.ts` | `crates/nostream-relay/src/transport.rs` | `crates/nostream-relay/src/transport.rs:1-3` | moved — the emitter's event names are not kept; #865 owns the transport's states |
 | `src/constants/base.ts` | `crates/nostream-core/src/lib.rs` | `crates/nostream-core/src/lib.rs:7` | moved |
 | `src/constants/caching.ts` | — | `crates/nostream-storage/src/lib.rs:22-24` | not moved (#1336) — dropped: the cache keys have no cache to key (ADR 0010) |
-| `src/controllers/admin/get-health-controller.ts` | `crates/nostream-admin/src/controllers/get_health.rs` | `crates/nostream-admin/src/lib.rs:12` | moved |
+| `src/controllers/admin/get-health-controller.ts` | `crates/nostream-admin/src/controllers/get_admin_health.rs` | `crates/nostream-admin/src/controllers/get_admin_health.rs:2` | moved — mounted at crates/nostream-admin/src/routes/mod.rs:222 |
 | `src/controllers/admin/get-metrics-controller.ts` | `crates/nostream-admin/src/controllers/get_metrics.rs` | `crates/nostream-admin/src/lib.rs:12` | moved |
 | `src/controllers/admin/get-network-health-controller.ts` | `crates/nostream-admin/src/controllers/get_network_health.rs` | `crates/nostream-admin/src/lib.rs:12` | moved |
 | `src/controllers/admin/get-notification-delivery-log-controller.ts` | `crates/nostream-admin/src/controllers/get_notification_delivery_log.rs` | `crates/nostream-admin/src/lib.rs:12` | moved |
@@ -175,40 +180,40 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/controllers/invoices/post-invoice-controller.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — dropped: only the Phase 2 stub exists |
 | `src/database/client.ts` | `crates/nostream-storage/src/lib.rs` | `crates/nostream-storage/src/lib.rs:9` | moved |
 | `src/database/transaction.ts` | `crates/nostream-storage/src/lib.rs` | `crates/nostream-storage/src/lib.rs:9` | moved |
-| `src/factories/admin-auth-provider-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
+| `src/factories/admin-auth-provider-factory.ts` | `crates/nostream-admin/src/auth.rs` | `crates/nostream-admin/src/auth.rs:1` | moved — the constructor; the factory has no module |
 | `src/factories/app-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-health-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-metrics-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-network-health-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-notification-delivery-log-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-notifications-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-session-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-settings-backups-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-settings-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admin-settings-schema-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/get-admission-check-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
+| `src/factories/controllers/get-admin-health-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_admin_health.rs` | `crates/nostream-admin/src/controllers/get_admin_health.rs:2` | moved |
+| `src/factories/controllers/get-admin-metrics-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_metrics.rs` | `crates/nostream-admin/src/controllers/get_metrics.rs:2` | moved |
+| `src/factories/controllers/get-admin-network-health-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_network_health.rs` | `crates/nostream-admin/src/controllers/get_network_health.rs:2` | moved |
+| `src/factories/controllers/get-admin-notification-delivery-log-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_notification_delivery_log.rs` | `crates/nostream-admin/src/controllers/get_notification_delivery_log.rs:2` | moved |
+| `src/factories/controllers/get-admin-notifications-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_notifications.rs` | `crates/nostream-admin/src/controllers/get_notifications.rs:2` | moved |
+| `src/factories/controllers/get-admin-session-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_session.rs` | `crates/nostream-admin/src/controllers/get_session.rs:2` | moved |
+| `src/factories/controllers/get-admin-settings-backups-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_settings_backups.rs` | `crates/nostream-admin/src/controllers/get_settings_backups.rs:2` | moved |
+| `src/factories/controllers/get-admin-settings-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_settings.rs` | `crates/nostream-admin/src/controllers/get_settings.rs:2` | moved |
+| `src/factories/controllers/get-admin-settings-schema-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_settings_schema.rs` | `crates/nostream-admin/src/controllers/get_settings_schema.rs:2` | moved |
+| `src/factories/controllers/get-admission-check-controller-factory.ts` | `crates/nostream-relay/src/limits.rs` | `crates/nostream-relay/src/lib.rs:12-13` | moved — the limiter and the cap; the factory has no module |
 | `src/factories/controllers/get-invoice-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
 | `src/factories/controllers/get-invoice-status-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
 | `src/factories/controllers/lnbits-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
 | `src/factories/controllers/nodeless-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
 | `src/factories/controllers/opennode-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
-| `src/factories/controllers/patch-admin-notifications-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/patch-admin-settings-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/post-admin-login-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/post-admin-logout-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/post-admin-notification-test-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/post-admin-settings-restore-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/controllers/post-admin-settings-validate-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
+| `src/factories/controllers/patch-admin-notifications-controller-factory.ts` | `crates/nostream-admin/src/controllers/patch_notifications.rs` | `crates/nostream-admin/src/controllers/patch_notifications.rs:2` | moved |
+| `src/factories/controllers/patch-admin-settings-controller-factory.ts` | `crates/nostream-admin/src/controllers/patch_settings.rs` | `crates/nostream-admin/src/controllers/patch_settings.rs:3` | moved |
+| `src/factories/controllers/post-admin-login-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_login.rs` | `crates/nostream-admin/src/controllers/post_login.rs:26` | moved |
+| `src/factories/controllers/post-admin-logout-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_logout.rs` | `crates/nostream-admin/src/controllers/post_logout.rs:20` | moved |
+| `src/factories/controllers/post-admin-notification-test-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_notification_test.rs` | `crates/nostream-admin/src/controllers/post_notification_test.rs:2` | moved |
+| `src/factories/controllers/post-admin-settings-restore-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_settings_restore.rs` | `crates/nostream-admin/src/controllers/post_settings_restore.rs:2` | moved |
+| `src/factories/controllers/post-admin-settings-validate-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_settings_validate.rs` | `crates/nostream-admin/src/controllers/post_settings_validate.rs:2` | moved |
 | `src/factories/controllers/post-invoice-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
 | `src/factories/controllers/zebedee-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
 | `src/factories/dvm-orchestrator-worker-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
 | `src/factories/event-repository-factory.ts` | `crates/nostream-storage/src/lib.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-storage/src/lib.rs:16`, `crates/nostreamd/src/lib.rs:14` | split — the repository; the daemon composes it |
 | `src/factories/event-strategy-factory.ts` | `crates/nostream-relay/src/lib.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-relay/src/lib.rs:17`, `crates/nostreamd/src/lib.rs:14` | split — the registry; the daemon composes it |
 | `src/factories/logger-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/maintenance-service-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
+| `src/factories/maintenance-service-factory.ts` | `crates/nostream-services/src/services/maintenance_service.rs` | `crates/nostream-services/src/services/maintenance_service.rs:1` | moved — the constructor; the factory has no module |
 | `src/factories/maintenance-worker-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
 | `src/factories/message-handler-factory.ts` | `crates/nostream-relay/src/lib.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-relay/src/lib.rs:17`, `crates/nostreamd/src/lib.rs:14` | split — the registry; the daemon composes it |
-| `src/factories/notification-outbox-service-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
+| `src/factories/notification-outbox-service-factory.ts` | `crates/nostream-services/src/services/notification_outbox_service.rs` | `crates/nostream-services/src/services/notification_outbox_service.rs:1` | moved — the constructor; the factory has no module |
 | `src/factories/payments-processor-factory.ts` | `crates/nostream-services/src/payments/processors/mod.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-services/src/lib.rs:13`, `crates/nostreamd/src/lib.rs:14` | split — the selection; the daemon composes it |
 | `src/factories/payments-processors/lnbits-payments-processor-factory.ts` | `crates/nostream-services/src/payments/processors/lnbits.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-services/src/lib.rs:13`, `crates/nostreamd/src/lib.rs:14` | split — the processor; the daemon composes it |
 | `src/factories/payments-processors/lnurl-payments-processor-factory.ts` | `crates/nostream-services/src/payments/processors/lnurl.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-services/src/lib.rs:13`, `crates/nostreamd/src/lib.rs:14` | split — the processor; the daemon composes it |
@@ -216,14 +221,14 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/factories/payments-processors/nwc-payments-processor-factory.ts` | `crates/nostream-services/src/payments/processors/nwc.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-services/src/lib.rs:13`, `crates/nostreamd/src/lib.rs:14` | split — the processor; the daemon composes it |
 | `src/factories/payments-processors/opennode-payments-processor-factory.ts` | `crates/nostream-services/src/payments/processors/opennode.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-services/src/lib.rs:13`, `crates/nostreamd/src/lib.rs:14` | split — the processor; the daemon composes it |
 | `src/factories/payments-processors/zebedee-payments-processor-factory.ts` | `crates/nostream-services/src/payments/processors/zebedee.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-services/src/lib.rs:13`, `crates/nostreamd/src/lib.rs:14` | split — the processor; the daemon composes it |
-| `src/factories/payments-service-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
+| `src/factories/payments-service-factory.ts` | `crates/nostream-services/src/services/payments_service.rs` | `crates/nostream-services/src/services/payments_service.rs:1` | moved — the constructor; the factory has no module |
 | `src/factories/rate-limiter-factory.ts` | `crates/nostream-relay/src/lib.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-relay/src/lib.rs:17`, `crates/nostreamd/src/lib.rs:14` | split — the limiter; the daemon composes it |
 | `src/factories/relay-monitor-worker-factory.ts` | — | `crates/nostreamd/src/lib.rs:37-38` | not moved (#865) — dropped: it composes the probe worker #865 does not register |
 | `src/factories/settings-factory.ts` | `crates/nostream-config/src/settings.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-config/src/lib.rs:12`, `crates/nostreamd/src/lib.rs:14` | split — the loaded value; the daemon owns it |
 | `src/factories/web-app-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
 | `src/factories/websocket-adapter-factory.ts` | `crates/nostream-relay/src/lib.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-relay/src/lib.rs:17`, `crates/nostreamd/src/lib.rs:14` | split — the transport; the daemon binds it |
 | `src/factories/worker-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
-| `src/factories/wot-graph-service-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
+| `src/factories/wot-graph-service-factory.ts` | `crates/nostream-services/src/services/wot_graph_service.rs` | `crates/nostream-services/src/services/wot_graph_service.rs:1` | moved — the constructor; the factory has no module |
 | `src/handlers/auth-message-handler.ts` | `crates/nostream-relay/src/handlers/auth.rs` | `crates/nostream-relay/src/lib.rs:8` | moved |
 | `src/handlers/count-message-handler.ts` | `crates/nostream-relay/src/handlers/count.rs` | `crates/nostream-relay/src/lib.rs:8` | moved |
 | `src/handlers/event-message-handler.ts` | `crates/nostream-relay/src/handlers/event.rs` | `crates/nostream-relay/src/lib.rs:8` | moved |
@@ -320,14 +325,14 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/event.ts` | `crates/nostream-core/src/event.rs` | `crates/nostream-core/src/lib.rs:12` | moved |
 | `src/utils/ewma-rate-limiter.ts` | `crates/nostream-relay/src/limits.rs` | `crates/nostream-relay/src/lib.rs:14` | moved |
 | `src/utils/filter.ts` | `crates/nostream-core/src/filter.rs` | `crates/nostream-core/src/lib.rs:13` | moved |
-| `src/utils/geohash.ts` | `crates/nostream-core/src/geohash.rs` | `crates/nostream-core/src/lib.rs:13` | moved |
+| `src/utils/geohash.ts` | `crates/nostream-core/src/filter.rs` | `crates/nostream-core/src/filter.rs:16` | moved — the alphabet and the #g prefix rule |
 | `src/utils/hidden-content-cache.ts` | `crates/nostream-relay/src/hidden_content.rs` (`crates/nostream-storage/src/lib.rs`) | `crates/nostream-relay/src/lib.rs:14`, `crates/nostream-storage/src/lib.rs:11` | split — the mirror; storage owns the query |
 | `src/utils/html.ts` | `crates/nostream-admin/src/controllers/get_dashboard.rs` | `crates/nostream-admin/src/controllers/get_dashboard.rs:19-24` | moved — the only escape helper the tree needs, in the dashboard it renders |
 | `src/utils/http.ts` | `crates/nostream-core/src/lib.rs` (`crates/nostream-admin/src/lib.rs`) | `crates/nostream-core/src/lib.rs:14`, `crates/nostream-admin/src/lib.rs:15` | split — the request types; admin owns the response half |
 | `src/utils/invoice.ts` | `crates/nostream-services/src/invoice.rs` | `crates/nostream-services/src/lib.rs:17` | moved |
 | `src/utils/messages.ts` | `crates/nostream-core/src/messages.rs` | `crates/nostream-core/src/lib.rs:14` | moved |
 | `src/utils/misc.ts` | — | `crates/nostream-core/src/lib.rs:14` | not moved (#1336) — dropped: `delayMs` is `tokio::time::sleep`; no module of the name exists |
-| `src/utils/monitor-identity.ts` | `crates/nostream-services/src/monitor.rs` | `crates/nostream-services/src/monitor.rs:2` | moved |
+| `src/utils/monitor-identity.ts` | — | `crates/nostream-services/src/monitor.rs:2` | not moved (#865) — dropped: the module names the family and implements none of it |
 | `src/utils/negentropy.ts` | `crates/nostream-core/src/negentropy.rs` | `crates/nostream-core/src/lib.rs:15` | moved |
 | `src/utils/network-health-mismatches.ts` | — | `crates/nostream-services/src/monitor.rs:20` | not moved (#865) — dropped: part of the NIP-66 probe family |
 | `src/utils/nip03.ts` | `crates/nostream-core/src/nip03.rs` | `crates/nostream-core/src/lib.rs:15` | moved |
@@ -339,12 +344,12 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/nip43.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | moved |
 | `src/utils/nip44.ts` | `crates/nostream-core/src/nip44.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
 | `src/utils/nip56.ts` | `crates/nostream-core/src/nip56.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
-| `src/utils/nip65.ts` | `crates/nostream-core/src/nip65.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
+| `src/utils/nip65.ts` | — | `crates/nostream-core/src/nip65.rs:16` | not moved (#867) — dropped: the entry is a modelled type; the reader is a Phase 1 stub |
 | `src/utils/nip66-events.ts` | `crates/nostream-core/src/nip66.rs` | `crates/nostream-core/src/lib.rs:19` | moved |
 | `src/utils/nip66-nip11-tags.ts` | `crates/nostream-core/src/nip66.rs` | `crates/nostream-core/src/lib.rs:19` | moved |
 | `src/utils/nip66-schedule.ts` | `crates/nostream-core/src/nip66.rs` | `crates/nostream-core/src/lib.rs:20` | moved |
-| `src/utils/nip98-replay.ts` | `crates/nostream-core/src/nip98.rs` | `crates/nostream-core/src/lib.rs:21` | moved |
-| `src/utils/nip98.ts` | `crates/nostream-core/src/nip98.rs` | `crates/nostream-core/src/lib.rs:20` | moved |
+| `src/utils/nip98-replay.ts` | — | `crates/nostream-core/src/nip98.rs:18` | not moved (#867) — dropped: the replay claim is stubbed with the verifier |
+| `src/utils/nip98.ts` | — | `crates/nostream-core/src/nip98.rs:18` | not moved (#867) — dropped: the verifier is a Phase 1 stub; the claims type is modelled |
 | `src/utils/operator-notification-enqueue.ts` | `crates/nostream-services/src/services/operator_notification_service.rs` | `crates/nostream-services/src/services/operator_notification_service.rs:162` | moved |
 | `src/utils/prometheus-client.ts` | — | `crates/nostream-admin/src/utils/mod.rs:1-4` | not moved (#867) — added-after-capture: the console's Prometheus query client has no counterpart |
 | `src/utils/proof-of-work.ts` | `crates/nostream-core/src/pow.rs` | `crates/nostream-core/src/lib.rs:21` | moved |
@@ -352,10 +357,10 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/relay-broadcast-message.ts` | — | `crates/nostream-relay/src/broadcast.rs:15-27` | not moved (#865) — dropped: `broadcast.rs` is a Phase 1 stub and carries no behaviour |
 | `src/utils/relay-broadcast-state.ts` | — | `crates/nostream-relay/src/broadcast.rs:15-27` | not moved (#865) — dropped: `broadcast.rs` is a Phase 1 stub and carries no behaviour |
 | `src/utils/relay-probe-snapshot.ts` | `crates/nostream-services/src/monitor.rs` | `crates/nostream-services/src/monitor.rs:13` | type-only |
-| `src/utils/relay-probe-targets.ts` | `crates/nostream-services/src/monitor.rs` | `crates/nostream-services/src/monitor.rs:2` | moved |
+| `src/utils/relay-probe-targets.ts` | — | `crates/nostream-services/src/monitor.rs:2` | not moved (#865) — dropped: the module names the family and implements none of it |
 | `src/utils/relay-probe/dns-cache.ts` | — | `crates/nostream-services/src/monitor.rs:20` | not moved (#865) — dropped: the probe is a Phase 2 stub |
 | `src/utils/relay-probe/dns-probe.ts` | — | `crates/nostream-services/src/monitor.rs:20` | not moved (#865) — dropped: the probe is a Phase 2 stub |
-| `src/utils/relay-probe/index.ts` | `crates/nostream-services/src/monitor.rs` | `crates/nostream-services/src/monitor.rs:1-2` | moved |
+| `src/utils/relay-probe/index.ts` | — | `crates/nostream-services/src/monitor.rs:2` | not moved (#865) — dropped: the module names the family and implements none of it |
 | `src/utils/relay-probe/nip11-probe.ts` | — | `crates/nostream-services/src/monitor.rs:20` | not moved (#865) — dropped: the probe is a Phase 2 stub |
 | `src/utils/relay-probe/run-probe.ts` | — | `crates/nostream-services/src/monitor.rs:20` | not moved (#865) — dropped: the probe is a Phase 2 stub |
 | `src/utils/relay-probe/target.ts` | `crates/nostream-services/src/monitor.rs` | `crates/nostream-services/src/monitor.rs:6` | type-only |
@@ -403,20 +408,20 @@ says so.
 | `src/controllers/admin/post-moderation-actions-controller.ts` | `crates/nostream-admin/src/controllers/post_moderation_actions.rs` | `crates/nostream-admin/src/lib.rs:12` | moved — added after the capture |
 | `src/controllers/admin/post-ops-nip05-reverify-controller.ts` | `crates/nostream-admin/src/controllers/post_ops_nip05_reverify.rs` | `crates/nostream-admin/src/lib.rs:12` | moved — added after the capture |
 | `src/controllers/subscriptions/get-subscription-status-controller.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: the subscription tables are not in the Rust schema |
-| `src/factories/admin-ops-cache-adapter-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/get-admin-audit-log-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/get-admin-diagnostics-export-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/get-admin-moderation-limits-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/get-admin-moderation-stats-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/get-admin-network-health-history-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/get-admin-ops-nip05-verifications-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/get-admin-ops-storage-counts-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/get-admin-ops-workers-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
+| `src/factories/admin-ops-cache-adapter-factory.ts` | — | `crates/nostream-storage/src/lib.rs:22-24` | not moved (#1336) — added-after-capture: the ops cache is the Redis adapter ADR 0010 does not port |
+| `src/factories/controllers/get-admin-audit-log-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_audit_log.rs` | `crates/nostream-admin/src/controllers/get_audit_log.rs:2` | moved — added after the capture |
+| `src/factories/controllers/get-admin-diagnostics-export-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_diagnostics_export.rs` | `crates/nostream-admin/src/controllers/get_diagnostics_export.rs:2` | moved — added after the capture |
+| `src/factories/controllers/get-admin-moderation-limits-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_moderation_limits.rs` | `crates/nostream-admin/src/controllers/get_moderation_limits.rs:2` | moved — added after the capture |
+| `src/factories/controllers/get-admin-moderation-stats-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_moderation_stats.rs` | `crates/nostream-admin/src/controllers/get_moderation_stats.rs:2` | moved — added after the capture |
+| `src/factories/controllers/get-admin-network-health-history-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_network_health_history.rs` | `crates/nostream-admin/src/controllers/get_network_health_history.rs:2` | moved — added after the capture |
+| `src/factories/controllers/get-admin-ops-nip05-verifications-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_ops_nip05_verifications.rs` | `crates/nostream-admin/src/controllers/get_ops_nip05_verifications.rs:2` | moved — added after the capture |
+| `src/factories/controllers/get-admin-ops-storage-counts-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_ops_storage_counts.rs` | `crates/nostream-admin/src/controllers/get_ops_storage_counts.rs:2` | moved — added after the capture |
+| `src/factories/controllers/get-admin-ops-workers-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_ops_workers.rs` | `crates/nostream-admin/src/controllers/get_ops_workers.rs:2` | moved — added after the capture |
 | `src/factories/controllers/get-subscription-status-controller-factory.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: it composes the subscription controller |
-| `src/factories/controllers/patch-admin-moderation-limits-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/post-admin-moderation-actions-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/post-admin-network-health-run-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
-| `src/factories/controllers/post-admin-ops-nip05-reverify-controller-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved — added after the capture |
+| `src/factories/controllers/patch-admin-moderation-limits-controller-factory.ts` | `crates/nostream-admin/src/controllers/patch_moderation_limits.rs` | `crates/nostream-admin/src/controllers/patch_moderation_limits.rs:2` | moved — added after the capture |
+| `src/factories/controllers/post-admin-moderation-actions-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_moderation_actions.rs` | `crates/nostream-admin/src/controllers/post_moderation_actions.rs:2` | moved — added after the capture |
+| `src/factories/controllers/post-admin-network-health-run-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_network_health_run.rs` | `crates/nostream-admin/src/controllers/post_network_health_run.rs:2` | moved — added after the capture |
+| `src/factories/controllers/post-admin-ops-nip05-reverify-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_ops_nip05_reverify.rs` | `crates/nostream-admin/src/controllers/post_ops_nip05_reverify.rs:2` | moved — added after the capture |
 | `src/factories/subscription-service-factory.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: it composes the service the crate does not own |
 | `src/handlers/neg-close-message-handler.ts` | — | `crates/nostream-core/src/nip77.rs:4-6` | not moved (#1036) — added-after-capture: no handler module is claimed; NIP-77 is cut against `041fe34e` |
 | `src/handlers/neg-msg-message-handler.ts` | — | `crates/nostream-core/src/nip77.rs:4-6` | not moved (#1036) — added-after-capture: no handler module is claimed; NIP-77 is cut against `041fe34e` |
@@ -427,21 +432,21 @@ says so.
 | `src/scripts/bench-gate.ts` | — | `docs/rewrite/benchmarks.md:248` | not moved (#868) — added-after-capture: the gate is the capture's TypeScript tooling |
 | `src/services/subscription-service.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: no subscription service; the tables are not in the Rust schema |
 | `src/telemetry/ops-metrics.ts` | — | `crates/nostream-services/src/monitor.rs:20` | not moved (#865) — added-after-capture: the probe counters go with the probe family |
-| `src/utils/admin-audit-store.ts` | `crates/nostream-admin/src/lib.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
+| `src/utils/admin-audit-store.ts` | `crates/nostream-admin/src/state.rs` | `crates/nostream-admin/src/state.rs:582` | moved — added after the capture |
 | `src/utils/admin-diagnostics-export.ts` | `crates/nostream-admin/src/utils/diagnostics.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
-| `src/utils/admin-moderation-persist.ts` | `crates/nostream-admin/src/lib.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
+| `src/utils/admin-moderation-persist.ts` | `crates/nostream-admin/src/utils/moderation.rs` | `crates/nostream-admin/src/utils/moderation.rs:168` | moved — added after the capture |
 | `src/utils/admin-moderation-stats.ts` | `crates/nostream-admin/src/utils/moderation.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
 | `src/utils/admin-moderation.ts` | `crates/nostream-admin/src/utils/moderation.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
-| `src/utils/admin-ops-config.ts` | `crates/nostream-admin/src/lib.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
+| `src/utils/admin-ops-config.ts` | `crates/nostream-admin/src/utils/workers.rs` | `crates/nostream-admin/src/utils/workers.rs:45` | moved — added after the capture |
 | `src/utils/admin-ops-nip05.ts` | `crates/nostream-admin/src/utils/nip05.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
-| `src/utils/admin-ops-sanitize.ts` | `crates/nostream-admin/src/lib.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
+| `src/utils/admin-ops-sanitize.ts` | — | `crates/nostream-admin/src/utils/mod.rs:3` | not moved (#867) — added-after-capture: the module list claims the ops helpers and none truncates an error |
 | `src/utils/admin-ops-storage.ts` | `crates/nostream-admin/src/utils/storage.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
-| `src/utils/admin-ops-store.ts` | `crates/nostream-admin/src/lib.rs` | `crates/nostream-admin/src/lib.rs:14` | moved — added after the capture |
+| `src/utils/admin-ops-store.ts` | `crates/nostream-admin/src/utils/workers.rs` | `crates/nostream-admin/src/utils/workers.rs:106` | moved — added after the capture |
 | `src/utils/banner.ts` | — | `crates/nostreamd/src/lib.rs:3-8` | not moved (#1336) — added-after-capture: no banner is printed; the ownership block has no entry |
 | `src/utils/moderation-rate-limit-stats.ts` | — | `crates/nostream-admin/src/utils/mod.rs:1-4` | not moved (#867) — added-after-capture: the Redis-sorted-set stats panel has no Rust counterpart |
 | `src/utils/negentropy-sessions.ts` | `crates/nostream-core/src/negentropy.rs` | `crates/nostream-core/src/lib.rs:48` | moved — added after the capture |
 | `src/utils/nip05-reverification.ts` | `crates/nostream-admin/src/utils/nip05.rs` | `crates/nostream-admin/src/utils/nip05.rs:2` | moved |
-| `src/utils/nip77.ts` | `crates/nostream-core/src/nip77.rs` | `crates/nostream-core/src/lib.rs:46` | moved — added after the capture |
+| `src/utils/nip77.ts` | — | `crates/nostream-core/src/nip77.rs:19` | not moved (#1036) — added-after-capture: the session constants are unmodelled; the frame encoder is a Phase 1 stub |
 | `src/utils/ops-trust-notifications.ts` | — | `crates/nostream-config/src/notifications.rs:70-76` | not moved (#1036) — dropped: the three toggles are modelled, the emitter is not |
 | `src/utils/peering-auth.ts` | — | `crates/nostream-config/src/settings.rs:805` | not moved (#1036) — added-after-capture: the settings model exists; the peer authenticator is #1036's |
 | `src/utils/record-admin-audit.ts` | — | `docs/rewrite/decisions/0010-services-worker-model-and-cache.md:41` | not moved (#867) — added-after-capture: the audit log is the admin job's |
