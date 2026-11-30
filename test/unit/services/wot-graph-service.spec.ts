@@ -216,6 +216,96 @@ describe('WotGraphService', () => {
       expect(await service().getDistance('x')).to.equal(3)
     })
 
+    it('counts a follow list that repeats a p tag as one vote', async () => {
+      settings.wot!.minimumFollowers = 2
+      followsOf[seedPubkey] = ['a']
+      followsOf.a = ['x', 'x', 'x'] // one account naming x three times is still one follower
+
+      expect(await service().getDistance('x')).to.be.undefined
+    })
+
+    it('counts a repeated p tag once when the follow list comes from the database', async () => {
+      settings.wot!.minimumFollowers = 2
+      followsOf[seedPubkey] = ['a']
+      findByFiltersStub.callsFake(async (filters: any[]) =>
+        filters[0].authors[0] === 'a'
+          ? [
+              dbEventWithFollows([
+                ['p', 'x'],
+                ['p', 'x'],
+              ]),
+            ]
+          : [],
+      )
+
+      expect(await service().getDistance('x')).to.be.undefined
+    })
+
+    it('withholds a distance built for other settings until the graph is rebuilt for the new ones', async () => {
+      followsOf[seedPubkey] = ['a', 'b']
+      followsOf.a = ['x']
+      const wot = service()
+      expect(await wot.getDistance('x')).to.equal(2) // minimumFollowers 1
+
+      settings.wot!.minimumFollowers = 2
+      expect(await wot.getDistance('x')).to.be.undefined // only one follower of x
+
+      followsOf.b = ['x']
+      await wot.updateFollowList('b', ['x'])
+      await (wot as any).building
+      expect(await wot.getDistance('x')).to.equal(2)
+    })
+
+    it('waits for a rebuild under the new settings when a lookup joins one started under the old', async () => {
+      settings.wot!.maxDepth = 1 // x is two hops away, so the first build leaves it out
+      followsOf[seedPubkey] = ['a']
+      followsOf.a = ['x']
+      const gates: Array<{ promise: Promise<void>; release: () => void }> = [0, 1].map(() => {
+        let release!: () => void
+        const promise = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return { promise, release }
+      })
+      let builds = 0
+      getSetMembersStub.callsFake(async (key: string) => {
+        if (key === `wot:follows:${seedPubkey}`) {
+          await gates[builds++]?.promise // each build stops on its first read, the seed's follows
+        }
+        return followsOf[key.replace('wot:follows:', '')] ?? []
+      })
+      const tick = () => new Promise((resolve) => setImmediate(resolve))
+
+      const wot = service()
+      const first = wot.getDistance('x') // starts a build under maxDepth 1 and pauses in it
+      await tick()
+      settings.wot!.maxDepth = 2
+      let secondSettled = false
+      const second = wot.getDistance('x').then((distance) => {
+        secondSettled = true
+        return distance
+      }) // joins the build in flight, built for the old settings
+
+      gates[0].release()
+      await tick()
+      expect(secondSettled).to.equal(false) // it waits for the build under the new settings
+
+      gates[1].release()
+      expect(await second).to.equal(2)
+      expect(await first).to.equal(2)
+    })
+
+    it('does not answer from a graph built for other settings when the rebuild fails', async () => {
+      followsOf[seedPubkey] = ['a']
+      const wot = service()
+      expect(await wot.getDistance('a')).to.equal(1)
+
+      settings.wot!.maxDepth = 3
+      getSetMembersStub.rejects(new Error('cache unavailable'))
+
+      expect(await wot.getDistance('a')).to.be.undefined
+    })
+
     it('treats an invalid seedPubkey as an empty graph instead of throwing', async () => {
       settings.wot!.seedPubkey = 'not-a-valid-hex-pubkey'
 

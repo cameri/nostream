@@ -13,6 +13,14 @@ const SEED_PUBKEY_PATTERN = /^[0-9a-f]{64}$/i
 
 const followSetKey = (pubkey: Pubkey): string => `wot:follows:${pubkey}`
 
+// The settings a built graph depends on. A graph built for one key must not
+// answer for another: a hot-reloaded seed, depth or follower threshold would
+// otherwise keep granting distances computed under the old values.
+type WotSettings = NonNullable<Settings['wot']>
+
+const graphKey = (wot: WotSettings | undefined): string =>
+  JSON.stringify([Boolean(wot?.enabled), wot?.seedPubkey ?? null, wot?.maxDepth ?? 2, wot?.minimumFollowers ?? 1])
+
 const extractFollowedPubkeys = (tags: Tag[]): Pubkey[] =>
   tags
     .filter((tag) => tag[0] === EventTags.Pubkey && typeof tag[1] === 'string' && tag[1].length > 0)
@@ -22,6 +30,8 @@ export class WotGraphService implements IWotGraphService {
   private distances: Map<Pubkey, number> = new Map()
 
   private ready = false
+
+  private builtKey: string | undefined
 
   private building: Promise<void> | undefined
 
@@ -62,6 +72,12 @@ export class WotGraphService implements IWotGraphService {
 
     await this.ensureBuilt()
 
+    // Fail closed: if the settings changed and the rebuild for them did not
+    // finish (it failed), do not answer from a graph built for other settings.
+    if (this.builtKey !== graphKey(this.settings().wot)) {
+      return undefined
+    }
+
     return this.distances.get(pubkey)
   }
 
@@ -91,10 +107,17 @@ export class WotGraphService implements IWotGraphService {
   }
 
   private async ensureBuilt(): Promise<void> {
-    if (this.ready) {
-      return
+    // scheduleRebuild() hands back a rebuild that may already be in flight for
+    // the previous settings, so check the key again once it finishes; a
+    // second pass builds for the current settings. Two passes are enough: a
+    // third settings change during the second pass is picked up by the next
+    // call.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (this.ready && this.builtKey === graphKey(this.settings().wot)) {
+        return
+      }
+      await this.scheduleRebuild()
     }
-    await this.scheduleRebuild()
   }
 
   // Ensures at most one rebuild runs at a time. A trigger that lands while a
@@ -127,8 +150,10 @@ export class WotGraphService implements IWotGraphService {
 
   private async rebuild(): Promise<void> {
     const wot = this.settings().wot
+    const key = graphKey(wot)
     if (!wot?.enabled || !wot.seedPubkey) {
       this.distances = new Map()
+      this.builtKey = key
       this.ready = true
       return
     }
@@ -136,6 +161,7 @@ export class WotGraphService implements IWotGraphService {
     if (!SEED_PUBKEY_PATTERN.test(wot.seedPubkey)) {
       logger.error('wot.seedPubkey %o is not a 64-character hex pubkey; trust graph will be empty', wot.seedPubkey)
       this.distances = new Map()
+      this.builtKey = key
       this.ready = true
       return
     }
@@ -156,7 +182,9 @@ export class WotGraphService implements IWotGraphService {
 
       for (const pubkey of frontier) {
         const follows = await this.getFollows(pubkey)
-        for (const followed of follows) {
+        // One account is one vote: a contact list that repeats a `p` tag must
+        // not count more than once towards minimumFollowers.
+        for (const followed of new Set(follows)) {
           if (followed === wot.seedPubkey || distances.has(followed)) {
             continue
           }
@@ -180,6 +208,7 @@ export class WotGraphService implements IWotGraphService {
     }
 
     this.distances = distances
+    this.builtKey = key
     this.ready = true
     logger('rebuilt wot graph: %d pubkeys within %d hops of %s', distances.size, maxDepth, wot.seedPubkey)
   }
