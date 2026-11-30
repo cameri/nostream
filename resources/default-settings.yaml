@@ -140,8 +140,8 @@ nip66:
   historyRetentionHours: 0
 wot:
   # Web of Trust graph. When enabled, the relay builds a trust graph rooted
-  # at seedPubkey from NIP-02 contact lists, updated in real time as kind-3
-  # events arrive.
+  # at seedPubkey from NIP-02 contact lists, and rebuilds it as kind-3
+  # events from accounts in the graph arrive.
   enabled: false
   # The relay owner's pubkey in hex. This is the root of the trust graph.
   # Required when enabled is true.
@@ -151,6 +151,17 @@ wot:
   minimumFollowers: 1
   # How many hops out from seedPubkey the trust graph extends.
   maxDepth: 2
+  # Limits on one rebuild. A rebuild that reaches one stops, logs which one,
+  # and keeps the graph built so far, so it can only trust fewer accounts.
+  # Most distinct pubkeys a rebuild counts followers for.
+  maxPubkeys: 500000
+  # Most follow lists a rebuild reads.
+  maxFollowListReads: 10000
+  # Most follows a rebuild counts (each account a list names, once).
+  maxEdges: 2000000
+  # Seconds a rebuild triggered by a contact list waits after the previous
+  # rebuild ended. Updates in the meantime share one rebuild. 0 rebuilds at once.
+  minRebuildIntervalSeconds: 60
   # Reserved for a future periodic rebuild; not yet read by any code.
   refreshIntervalHours: 24
 nip56:

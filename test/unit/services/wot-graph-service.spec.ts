@@ -8,12 +8,15 @@ chai.use(chaiAsPromised)
 
 const { expect } = chai
 
+import pino from 'pino'
+
 import { ICacheAdapter } from '../../../src/@types/adapters'
 import { Tag } from '../../../src/@types/base'
 import { DBEvent } from '../../../src/@types/event'
 import { IEventRepository } from '../../../src/@types/repositories'
 import { Settings } from '../../../src/@types/settings'
-import { WotGraphService } from '../../../src/services/wot-graph-service'
+import { logger as baseLogger } from '../../../src/logger'
+import { WOT_FOLLOW_LIST_BATCH_SIZE, WotGraphService } from '../../../src/services/wot-graph-service'
 
 describe('WotGraphService', () => {
   const seedPubkey = 'a'.repeat(64)
@@ -31,11 +34,11 @@ describe('WotGraphService', () => {
 
   let originalConsoleError: typeof console.error
 
-  const dbEventWithFollows = (tags: Tag[]): DBEvent =>
+  const dbEventWithFollows = (tags: Tag[], author = seedPubkey): DBEvent =>
     ({
       id: 'row-id',
       event_id: Buffer.from('00', 'hex'),
-      event_pubkey: Buffer.from('00', 'hex'),
+      event_pubkey: Buffer.from(author, 'hex'),
       event_kind: 3,
       event_created_at: 0,
       event_content: '',
@@ -88,6 +91,7 @@ describe('WotGraphService', () => {
         seedPubkey,
         minimumFollowers: 1,
         maxDepth: 2,
+        minRebuildIntervalSeconds: 0,
         refreshIntervalHours: 24,
       },
     } as any
@@ -216,6 +220,13 @@ describe('WotGraphService', () => {
       expect(await service().getDistance('x')).to.equal(3)
     })
 
+    it('keeps the shortest distance of an account followed again deeper in the graph', async () => {
+      followsOf[seedPubkey] = ['a', 'b']
+      followsOf.a = ['b', seedPubkey]
+
+      expect(await service().getDistance('b')).to.equal(1)
+    })
+
     it('counts a follow list that repeats a p tag as one vote', async () => {
       settings.wot!.minimumFollowers = 2
       followsOf[seedPubkey] = ['a']
@@ -226,14 +237,18 @@ describe('WotGraphService', () => {
 
     it('counts a repeated p tag once when the follow list comes from the database', async () => {
       settings.wot!.minimumFollowers = 2
-      followsOf[seedPubkey] = ['a']
+      const follower = 'b'.repeat(64)
+      followsOf[seedPubkey] = [follower]
       findByFiltersStub.callsFake(async (filters: any[]) =>
-        filters[0].authors[0] === 'a'
+        filters[0].authors[0] === follower
           ? [
-              dbEventWithFollows([
-                ['p', 'x'],
-                ['p', 'x'],
-              ]),
+              dbEventWithFollows(
+                [
+                  ['p', 'x'],
+                  ['p', 'x'],
+                ],
+                follower,
+              ),
             ]
           : [],
       )
@@ -404,6 +419,285 @@ describe('WotGraphService', () => {
       findByFiltersStub.resolves([]) // "recovery"
       await wot.getDistance('anyone') // must retry, not hang on the earlier failure
       expect(wot.isReady()).to.equal(true)
+    })
+  })
+
+  describe('rebuild limits', () => {
+    let logLines: Sinon.SinonStub
+
+    const warnings = (): string[] =>
+      logLines.args
+        .map(([line]) => JSON.parse(String(line)))
+        .filter((entry) => entry.level === pino.levels.values.warn && entry.scope?.endsWith(':wot-graph-service'))
+        .map((entry) => entry.msg)
+
+    // Every account follows three new ones, so the graph only ends where a limit or maxDepth ends it.
+    const endlessGraph = () => {
+      getSetMembersStub.callsFake(async (key: string) => {
+        const pubkey = key.replace('wot:follows:', '')
+        const name = pubkey === seedPubkey ? 'seed' : pubkey
+        return [0, 1, 2].map((index) => `${name}/${index}`)
+      })
+    }
+
+    beforeEach(() => {
+      logLines = sandbox.stub((baseLogger as any)[pino.symbols.streamSym], 'write')
+      settings.wot!.maxDepth = 8
+    })
+
+    it('stops at wot.maxFollowListReads, keeping the graph read up to it, and reports the limit', async () => {
+      endlessGraph()
+      settings.wot!.maxFollowListReads = 3
+      const wot = service()
+
+      expect(await wot.getDistance('seed/2')).to.equal(1)
+      expect(await wot.getDistance('seed/1/2')).to.equal(2)
+      expect(await wot.getDistance('seed/2/0')).to.be.undefined
+      expect(await wot.getDistance('seed/0/0/0')).to.be.undefined
+      expect(getSetMembersStub).to.have.callCount(3)
+      expect(warnings()).to.have.lengthOf(1)
+      expect(warnings()[0]).to.match(/^wot graph rebuild stopped at wot\.maxFollowListReads after 3 follow list reads/)
+    })
+
+    it('reports a list left unread in the last layer', async () => {
+      endlessGraph()
+      settings.wot!.maxDepth = 2
+      settings.wot!.maxFollowListReads = 3
+
+      expect(await service().getDistance('seed/2/0')).to.be.undefined
+      expect(warnings()).to.have.lengthOf(1)
+      expect(warnings()[0]).to.match(/stopped at wot\.maxFollowListReads/)
+    })
+
+    it('does not report a limit the rebuild did not need to pass', async () => {
+      endlessGraph()
+      settings.wot!.maxDepth = 2
+      settings.wot!.maxFollowListReads = 4
+
+      expect(await service().getDistance('seed/2/0')).to.equal(2)
+      expect(warnings()).to.deep.equal([])
+    })
+
+    it('stops at wot.maxEdges', async () => {
+      endlessGraph()
+      settings.wot!.maxEdges = 5
+      const wot = service()
+
+      expect(await wot.getDistance('seed/0/1')).to.equal(2)
+      expect(await wot.getDistance('seed/0/2')).to.be.undefined
+      expect(await wot.getDistance('seed/1/0')).to.be.undefined
+      expect(warnings()).to.have.lengthOf(1)
+      expect(warnings()[0]).to.match(/stopped at wot\.maxEdges after 4 follow list reads and 5 follows/)
+    })
+
+    it('stops at wot.maxPubkeys', async () => {
+      endlessGraph()
+      settings.wot!.maxPubkeys = 4
+      const wot = service()
+
+      expect(await wot.getDistance('seed/0/0')).to.equal(2)
+      expect(await wot.getDistance('seed/0/1')).to.be.undefined
+      expect(warnings()).to.have.lengthOf(1)
+      expect(warnings()[0]).to.match(/stopped at wot\.maxPubkeys after 4 follow list reads and 4 follows/)
+    })
+
+    it('only ever trusts fewer accounts when it stops early: votes it did not read are missing', async () => {
+      settings.wot!.maxDepth = 2
+      settings.wot!.minimumFollowers = 2
+      settings.wot!.maxFollowListReads = 2
+      followsOf[seedPubkey] = ['a', 'b']
+      followsOf.a = ['x']
+      followsOf.b = ['x']
+
+      expect(await service().getDistance('x')).to.be.undefined
+    })
+
+    it('rebuilds when a limit changes', async () => {
+      endlessGraph()
+      settings.wot!.maxDepth = 2
+      settings.wot!.maxFollowListReads = 1
+      const wot = service()
+      expect(await wot.getDistance('seed/0/0')).to.be.undefined
+
+      settings.wot!.maxFollowListReads = 10
+      expect(await wot.getDistance('seed/0/0')).to.equal(2)
+    })
+
+    it('uses the default for a limit that is not a positive integer', async () => {
+      endlessGraph()
+      settings.wot!.maxDepth = 2
+      settings.wot!.maxEdges = 0
+      settings.wot!.maxPubkeys = -1
+      settings.wot!.maxFollowListReads = 1.5
+
+      expect(await service().getDistance('seed/2/2')).to.equal(2)
+      expect(warnings()).to.deep.equal([])
+    })
+  })
+
+  describe('reading follow lists', () => {
+    const hexKey = (index: number) => index.toString(16).padStart(64, '0')
+
+    it('reads a layer in batches, with one database query per batch for the lists Redis does not have', async () => {
+      const follows = Array.from({ length: WOT_FOLLOW_LIST_BATCH_SIZE + 50 }, (_, index) => hexKey(index))
+      followsOf[seedPubkey] = follows
+      let inFlight = 0
+      let mostInFlight = 0
+      getSetMembersStub.callsFake(async (key: string) => {
+        inFlight++
+        mostInFlight = Math.max(mostInFlight, inFlight)
+        await new Promise((resolve) => setImmediate(resolve))
+        inFlight--
+        return followsOf[key.replace('wot:follows:', '')] ?? []
+      })
+
+      await service().getDistance('someone')
+
+      expect(mostInFlight).to.equal(WOT_FOLLOW_LIST_BATCH_SIZE)
+      expect(findByFiltersStub.args.map(([filters]) => filters)).to.deep.equal([
+        [{ kinds: [3], authors: follows.slice(0, WOT_FOLLOW_LIST_BATCH_SIZE), limit: WOT_FOLLOW_LIST_BATCH_SIZE }],
+        [{ kinds: [3], authors: follows.slice(WOT_FOLLOW_LIST_BATCH_SIZE), limit: 50 }],
+      ])
+    })
+
+    it('gives each author its own stored contact list, the newest one, and caches it under that author', async () => {
+      const [alice, bob] = [hexKey(1), hexKey(2)]
+      followsOf[seedPubkey] = [alice, bob]
+      findByFiltersStub.resolves([
+        dbEventWithFollows([['p', 'x']], bob),
+        dbEventWithFollows([['p', 'y']], alice),
+        dbEventWithFollows([['p', 'z']], alice),
+      ])
+      const wot = service()
+
+      expect(await wot.getDistance('x')).to.equal(2)
+      expect(await wot.getDistance('y')).to.equal(2)
+      expect(await wot.getDistance('z')).to.be.undefined
+      expect(addToSetStub).to.have.been.calledWithExactly(`wot:follows:${alice}`, ['y'])
+      expect(addToSetStub).to.have.been.calledWithExactly(`wot:follows:${bob}`, ['x'])
+    })
+
+    it('asks the database only for 64-character hex keys, so a short p value is never read as a prefix', async () => {
+      const upper = 'B'.repeat(64)
+      followsOf[seedPubkey] = ['b', 'not-a-pubkey', upper]
+      findByFiltersStub.resolves([dbEventWithFollows([['p', 'x']], upper.toLowerCase())])
+
+      expect(await service().getDistance('x')).to.equal(2)
+      expect(findByFiltersStub).to.have.been.calledOnceWithExactly([
+        { kinds: [3], authors: [upper.toLowerCase()], limit: 1 },
+      ])
+    })
+  })
+
+  describe('rebuilds triggered by contact lists', () => {
+    const day = 24 * 60 * 60 * 1000
+    let clock: Sinon.SinonFakeTimers
+
+    const seedReads = () =>
+      getSetMembersStub.getCalls().filter((call) => call.args[0] === `wot:follows:${seedPubkey}`).length
+
+    beforeEach(() => {
+      clock = sandbox.useFakeTimers()
+      settings.wot!.minRebuildIntervalSeconds = 60
+      followsOf[seedPubkey] = ['a']
+    })
+
+    it('starts at most one rebuild per interval however many contact lists arrive', async () => {
+      const wot = service()
+      await wot.getDistance('a')
+
+      for (let second = 0; second < 300; second++) {
+        await wot.updateFollowList('a', [`f${second}`])
+        await clock.tickAsync(1000)
+      }
+
+      expect(seedReads()).to.equal(1 + 300 / 60)
+      expect(await wot.getDistance('f299')).to.equal(2)
+    })
+
+    it('applies a contact list that lands during a rebuild one interval after that rebuild ends', async () => {
+      followsOf[seedPubkey] = ['a', 'd']
+      const wot = service()
+      await wot.getDistance('a')
+      await clock.tickAsync(60_000)
+
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      getSetMembersStub.callsFake(async (key: string) => {
+        const pubkey = key.replace('wot:follows:', '')
+        if (pubkey === 'd') {
+          await gate
+        }
+        return followsOf[pubkey] ?? []
+      })
+
+      await wot.updateFollowList('a', ['b'])
+      await clock.tickAsync(0)
+      await wot.updateFollowList('a', ['c'])
+      release()
+      await clock.tickAsync(0)
+
+      expect(await wot.getDistance('b')).to.equal(2)
+      expect(await wot.getDistance('c')).to.be.undefined
+
+      await clock.tickAsync(59_999)
+      expect(await wot.getDistance('c')).to.be.undefined
+      await clock.tickAsync(1)
+      expect(await wot.getDistance('c')).to.equal(2)
+    })
+
+    it('lets a rebuild started for another reason serve a contact list that was waiting', async () => {
+      const wot = service()
+      await wot.getDistance('a')
+      await wot.updateFollowList('a', ['b'])
+
+      settings.wot!.maxDepth = 3
+      expect(await wot.getDistance('b')).to.equal(2)
+      expect(seedReads()).to.equal(2)
+
+      await clock.tickAsync(60_000)
+      expect(seedReads()).to.equal(2)
+    })
+
+    it('applies a changed interval from the next contact list', async () => {
+      settings.wot!.minRebuildIntervalSeconds = 3600
+      const wot = service()
+      await wot.getDistance('a')
+      await wot.updateFollowList('a', ['b'])
+
+      settings.wot!.minRebuildIntervalSeconds = 60
+      await clock.tickAsync(30_000)
+      await wot.updateFollowList('a', ['c'])
+      await clock.tickAsync(29_999)
+      expect(seedReads()).to.equal(1)
+      await clock.tickAsync(1)
+      expect(seedReads()).to.equal(2)
+    })
+
+    it('waits out an interval longer than one timer can', async () => {
+      settings.wot!.minRebuildIntervalSeconds = (30 * day) / 1000
+      const wot = service()
+      await wot.getDistance('a')
+      await wot.updateFollowList('a', ['b'])
+
+      await clock.tickAsync(30 * day - 1)
+      expect(seedReads()).to.equal(1)
+      await clock.tickAsync(1)
+      expect(seedReads()).to.equal(2)
+    })
+
+    it('uses the default interval for a value that is not a non-negative integer', async () => {
+      settings.wot!.minRebuildIntervalSeconds = -1
+      const wot = service()
+      await wot.getDistance('a')
+      await wot.updateFollowList('a', ['b'])
+
+      await clock.tickAsync(59_999)
+      expect(seedReads()).to.equal(1)
+      await clock.tickAsync(1)
+      expect(seedReads()).to.equal(2)
     })
   })
 })

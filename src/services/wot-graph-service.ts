@@ -9,17 +9,52 @@ import { toNostrEvent } from '../utils/event'
 
 const logger = createLogger('wot-graph-service')
 
-const SEED_PUBKEY_PATTERN = /^[0-9a-f]{64}$/i
+const HEX_PUBKEY_PATTERN = /^[0-9a-f]{64}$/i
+
+export const DEFAULT_WOT_MAX_PUBKEYS = 500_000
+export const DEFAULT_WOT_MAX_FOLLOW_LIST_READS = 10_000
+export const DEFAULT_WOT_MAX_EDGES = 2_000_000
+export const DEFAULT_WOT_MIN_REBUILD_INTERVAL_SECONDS = 60
+export const WOT_FOLLOW_LIST_BATCH_SIZE = 100
+
+// The longest delay a Node.js timer accepts; a longer wait is re-armed.
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
 const followSetKey = (pubkey: Pubkey): string => `wot:follows:${pubkey}`
 
-// The settings a built graph depends on. A graph built for one key must not
-// answer for another: a hot-reloaded seed, depth or follower threshold would
-// otherwise keep granting distances computed under the old values.
 type WotSettings = NonNullable<Settings['wot']>
 
-const graphKey = (wot: WotSettings | undefined): string =>
-  JSON.stringify([Boolean(wot?.enabled), wot?.seedPubkey ?? null, wot?.maxDepth ?? 2, wot?.minimumFollowers ?? 1])
+const positiveIntegerOr = (value: unknown, fallback: number): number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
+
+const rebuildLimits = (wot: WotSettings | undefined) => ({
+  maxPubkeys: positiveIntegerOr(wot?.maxPubkeys, DEFAULT_WOT_MAX_PUBKEYS),
+  maxFollowListReads: positiveIntegerOr(wot?.maxFollowListReads, DEFAULT_WOT_MAX_FOLLOW_LIST_READS),
+  maxEdges: positiveIntegerOr(wot?.maxEdges, DEFAULT_WOT_MAX_EDGES),
+})
+
+const minRebuildIntervalMs = (wot: WotSettings | undefined): number => {
+  const seconds = wot?.minRebuildIntervalSeconds
+  const valid = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds >= 0
+  return (valid ? seconds : DEFAULT_WOT_MIN_REBUILD_INTERVAL_SECONDS) * 1000
+}
+
+// The settings a built graph depends on. A graph built for one key must not
+// answer for another: a hot-reloaded seed, depth or follower threshold would
+// otherwise keep granting distances computed under the old values, and a
+// changed rebuild limit applies at once.
+const graphKey = (wot: WotSettings | undefined): string => {
+  const { maxPubkeys, maxFollowListReads, maxEdges } = rebuildLimits(wot)
+  return JSON.stringify([
+    Boolean(wot?.enabled),
+    wot?.seedPubkey ?? null,
+    wot?.maxDepth ?? 2,
+    wot?.minimumFollowers ?? 1,
+    maxPubkeys,
+    maxFollowListReads,
+    maxEdges,
+  ])
+}
 
 const extractFollowedPubkeys = (tags: Tag[]): Pubkey[] =>
   tags
@@ -36,6 +71,12 @@ export class WotGraphService implements IWotGraphService {
   private building: Promise<void> | undefined
 
   private rebuildQueued = false
+
+  private rebuildRequested = false
+
+  private rebuildTimer: NodeJS.Timeout | undefined
+
+  private lastRebuildEndedAt: number | undefined
 
   public constructor(
     private readonly cache: ICacheAdapter,
@@ -98,11 +139,10 @@ export class WotGraphService implements IWotGraphService {
 
     // A pubkey outside the current trust graph publishing a new follow list
     // can't change anyone's distance from the seed, so only rebuild when the
-    // change could actually matter. Fire-and-forget: the event path must not
-    // block on a full graph rebuild, and scheduleRebuild() coalesces any
-    // other triggers that land while one is already in flight.
+    // change could actually matter. The event path never waits for the
+    // rebuild, and requestRebuild() spaces these rebuilds out.
     if (pubkey === wot.seedPubkey || this.distances.has(pubkey)) {
-      void this.scheduleRebuild()
+      this.requestRebuild()
     }
   }
 
@@ -122,16 +162,21 @@ export class WotGraphService implements IWotGraphService {
 
   // Ensures at most one rebuild runs at a time. A trigger that lands while a
   // rebuild is already in flight doesn't start a second one -- it just marks
-  // that another rebuild should run once the current one finishes, so a
-  // burst of kind-3 events collapses into at most one extra rebuild rather
-  // than one per event. Failures are caught here (not left to the caller) so
-  // `this.building` always clears -- otherwise every future call would keep
-  // awaiting the same rejected promise until a restart.
+  // that another rebuild should run once the current one finishes. Failures
+  // are caught here (not left to the caller) so `this.building` always
+  // clears -- otherwise every future call would keep awaiting the same
+  // rejected promise until a restart.
   private scheduleRebuild(): Promise<void> {
     if (this.building) {
       this.rebuildQueued = true
       return this.building
     }
+
+    // A rebuild that starts now reads every follow list stored before it, so
+    // it answers any request still waiting.
+    this.rebuildRequested = false
+    clearTimeout(this.rebuildTimer)
+    this.rebuildTimer = undefined
 
     this.building = this.rebuild()
       .catch((error) => {
@@ -139,13 +184,51 @@ export class WotGraphService implements IWotGraphService {
       })
       .finally(() => {
         this.building = undefined
+        this.lastRebuildEndedAt = performance.now()
         if (this.rebuildQueued) {
           this.rebuildQueued = false
           void this.scheduleRebuild()
+        } else {
+          this.startRequestedRebuild()
         }
       })
 
     return this.building
+  }
+
+  // Rebuilds asked for by contact-list updates wait until
+  // wot.minRebuildIntervalSeconds after the previous rebuild ended, and every
+  // request made in the meantime is served by that one rebuild. Each request
+  // re-arms the timer, so a changed interval applies from the next one.
+  private requestRebuild(): void {
+    this.rebuildRequested = true
+    this.startRequestedRebuild()
+  }
+
+  private startRequestedRebuild(): void {
+    if (!this.rebuildRequested || this.building) {
+      return
+    }
+
+    clearTimeout(this.rebuildTimer)
+    this.rebuildTimer = undefined
+    const wait =
+      this.lastRebuildEndedAt === undefined
+        ? 0
+        : this.lastRebuildEndedAt + minRebuildIntervalMs(this.settings().wot) - performance.now()
+    if (wait <= 0) {
+      void this.scheduleRebuild()
+      return
+    }
+
+    this.rebuildTimer = setTimeout(
+      () => {
+        this.rebuildTimer = undefined
+        this.startRequestedRebuild()
+      },
+      Math.min(Math.ceil(wait), MAX_TIMER_DELAY_MS),
+    )
+    this.rebuildTimer.unref()
   }
 
   private async rebuild(): Promise<void> {
@@ -158,7 +241,7 @@ export class WotGraphService implements IWotGraphService {
       return
     }
 
-    if (!SEED_PUBKEY_PATTERN.test(wot.seedPubkey)) {
+    if (!HEX_PUBKEY_PATTERN.test(wot.seedPubkey)) {
       logger.error('wot.seedPubkey %o is not a 64-character hex pubkey; trust graph will be empty', wot.seedPubkey)
       this.distances = new Map()
       this.builtKey = key
@@ -168,6 +251,7 @@ export class WotGraphService implements IWotGraphService {
 
     const maxDepth = wot.maxDepth ?? 2
     const minimumFollowers = wot.minimumFollowers ?? 1
+    const limits = rebuildLimits(wot)
 
     const distances = new Map<Pubkey, number>()
     // Persists across depth levels (not reset per level) so a candidate's
@@ -176,20 +260,51 @@ export class WotGraphService implements IWotGraphService {
     // documented meaning at any maxDepth, not only maxDepth=2.
     const followerCounts = new Map<Pubkey, number>()
     let frontier = [wot.seedPubkey]
+    let reads = 0
+    let edges = 0
+    // Set when a limit stops the rebuild. Every layer before the current one
+    // is complete and the current one only misses votes, so the graph kept is
+    // part of the full graph, with the same distances.
+    let stoppedAt: string | undefined
 
-    for (let depth = 1; depth <= maxDepth && frontier.length; depth++) {
+    for (let depth = 1; depth <= maxDepth && frontier.length && !stoppedAt; depth++) {
       const layerCandidates = new Set<Pubkey>()
 
-      for (const pubkey of frontier) {
-        const follows = await this.getFollows(pubkey)
-        // One account is one vote: a contact list that repeats a `p` tag must
-        // not count more than once towards minimumFollowers.
-        for (const followed of new Set(follows)) {
-          if (followed === wot.seedPubkey || distances.has(followed)) {
-            continue
+      let start = 0
+      while (start < frontier.length && !stoppedAt) {
+        if (reads === limits.maxFollowListReads) {
+          stoppedAt = 'wot.maxFollowListReads'
+          break
+        }
+        const batch = frontier.slice(
+          start,
+          start + Math.min(WOT_FOLLOW_LIST_BATCH_SIZE, limits.maxFollowListReads - reads),
+        )
+        start += batch.length
+        reads += batch.length
+
+        for (const follows of await this.getFollowLists(batch)) {
+          // One account is one vote: a contact list that repeats a `p` tag must
+          // not count more than once towards minimumFollowers.
+          for (const followed of new Set(follows)) {
+            if (edges === limits.maxEdges) {
+              stoppedAt = 'wot.maxEdges'
+              break
+            }
+            if (followed !== wot.seedPubkey && !distances.has(followed)) {
+              const followers = followerCounts.get(followed)
+              if (followers === undefined && followerCounts.size === limits.maxPubkeys) {
+                stoppedAt = 'wot.maxPubkeys'
+                break
+              }
+              followerCounts.set(followed, (followers ?? 0) + 1)
+              layerCandidates.add(followed)
+            }
+            edges++
           }
-          followerCounts.set(followed, (followerCounts.get(followed) ?? 0) + 1)
-          layerCandidates.add(followed)
+          if (stoppedAt) {
+            break
+          }
         }
       }
 
@@ -210,32 +325,63 @@ export class WotGraphService implements IWotGraphService {
     this.distances = distances
     this.builtKey = key
     this.ready = true
-    logger('rebuilt wot graph: %d pubkeys within %d hops of %s', distances.size, maxDepth, wot.seedPubkey)
+    if (stoppedAt) {
+      logger.warn(
+        'wot graph rebuild stopped at %s after %d follow list reads and %d follows; kept %d pubkeys within %d hops of %s',
+        stoppedAt,
+        reads,
+        edges,
+        distances.size,
+        maxDepth,
+        wot.seedPubkey,
+      )
+    } else {
+      logger('rebuilt wot graph: %d pubkeys within %d hops of %s', distances.size, maxDepth, wot.seedPubkey)
+    }
   }
 
-  private async getFollows(pubkey: Pubkey): Promise<Pubkey[]> {
-    // Redis is the fast path once a pubkey's follow list has gone through
-    // updateFollowList(); a pubkey that genuinely follows no one is
-    // indistinguishable from an uncached one here and falls back to the DB
-    // on every rebuild -- acceptable for a first pass, since that's the rare
-    // case in a real follow graph.
-    const cached = await this.cache.getSetMembers(followSetKey(pubkey))
-    if (cached.length) {
-      return cached
+  // Redis is the fast path once a pubkey's follow list has gone through
+  // updateFollowList(); a pubkey that genuinely follows no one is
+  // indistinguishable from an uncached one here and falls back to the DB on
+  // every rebuild -- acceptable for a first pass, since that's the rare case
+  // in a real follow graph. The pubkeys Redis has no list for share one query.
+  private async getFollowLists(pubkeys: Pubkey[]): Promise<Pubkey[][]> {
+    const lists = await Promise.all(pubkeys.map((pubkey) => this.cache.getSetMembers(followSetKey(pubkey))))
+
+    // A `p` value that is not a 64-character hex key would be read as an
+    // author prefix and match other authors' contact lists.
+    const misses = [
+      ...new Set(
+        pubkeys
+          .filter((pubkey, index) => !lists[index].length && HEX_PUBKEY_PATTERN.test(pubkey))
+          .map((pubkey) => pubkey.toLowerCase()),
+      ),
+    ]
+    if (!misses.length) {
+      return lists
     }
 
-    const [event] = await this.eventRepository.findByFilters([
-      { kinds: [EventKinds.CONTACT_LIST], authors: [pubkey], limit: 1 },
+    const stored = new Map<Pubkey, Pubkey[]>()
+    const rows = await this.eventRepository.findByFilters([
+      { kinds: [EventKinds.CONTACT_LIST], authors: misses, limit: misses.length },
     ])
-
-    if (!event) {
-      return []
+    for (const row of rows) {
+      const event = toNostrEvent(row)
+      if (!stored.has(event.pubkey)) {
+        stored.set(event.pubkey, extractFollowedPubkeys(event.tags))
+      }
     }
 
-    const follows = extractFollowedPubkeys(toNostrEvent(event).tags)
-    if (follows.length) {
-      await this.cache.addToSet(followSetKey(pubkey), follows)
-    }
-    return follows
+    await Promise.all(
+      pubkeys.map(async (pubkey, index) => {
+        const follows = lists[index].length ? undefined : stored.get(pubkey.toLowerCase())
+        if (follows?.length) {
+          lists[index] = follows
+          await this.cache.addToSet(followSetKey(pubkey), follows)
+        }
+      }),
+    )
+
+    return lists
   }
 }
