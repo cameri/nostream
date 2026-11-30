@@ -1,14 +1,27 @@
 import { Agent, AgentOptions } from 'node:https'
 import { connect as netConnect, isIP, Socket } from 'node:net'
-import { connect as tlsConnect } from 'node:tls'
+import { connect as tlsConnect, ConnectionOptions } from 'node:tls'
 
 import { createSafeLookup, isBlockedAddress } from './safe-lookup'
 
 const CONNECT_TIMEOUT_MS = 10_000
+// The whole setup of one tunnel: resolving the host, reaching the proxy and the CONNECT, retries included. The request's
+// own timeout starts only once a socket is assigned, so it does not cover this wait.
+const DEFAULT_SETUP_TIMEOUT_MS = 10_000
 const MAX_RESPONSE_HEAD_BYTES = 8 * 1024
 const HTTPS_PORT = 443
 
 type Lookup = ReturnType<typeof createSafeLookup>
+
+export interface PinnedProxyAgentOptions extends AgentOptions {
+  /** Time allowed to set up one tunnel, in milliseconds. */
+  setupTimeoutMs?: number
+}
+
+interface TunnelSetup {
+  expired: boolean
+  pending?: Socket
+}
 
 const hostForAuthority = (address: string): string => (isIP(address) === 6 ? `[${address}]` : address)
 
@@ -25,8 +38,14 @@ export class PinnedProxyAgent extends Agent {
 
   private readonly lookup: Lookup
 
-  public constructor(proxyUrl: string, target: string, options: AgentOptions = {}) {
+  private readonly tlsOptions: AgentOptions
+
+  private readonly setupTimeoutMs: number
+
+  public constructor(proxyUrl: string, target: string, { setupTimeoutMs, ...options }: PinnedProxyAgentOptions = {}) {
     super(options)
+    this.tlsOptions = options
+    this.setupTimeoutMs = setupTimeoutMs ?? DEFAULT_SETUP_TIMEOUT_MS
     this.proxy = new URL(proxyUrl)
     if (this.proxy.protocol !== 'http:' && this.proxy.protocol !== 'https:') {
       throw new Error(`unsupported proxy protocol ${this.proxy.protocol} for ${target}`)
@@ -59,6 +78,28 @@ export class PinnedProxyAgent extends Agent {
 
   private async tunnel(options: { host?: string; hostname?: string; port?: number | string }): Promise<Socket> {
     const hostname = String(options.host ?? options.hostname ?? '')
+    const setup: TunnelSetup = { expired: false }
+    let timer: NodeJS.Timeout | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        setup.expired = true
+        setup.pending?.destroy()
+        reject(new Error(`timed out setting up a tunnel to ${hostname} through proxy ${this.proxy.host}`))
+      }, this.setupTimeoutMs)
+    })
+
+    try {
+      return await Promise.race([this.openTunnel(options, hostname, setup), deadline])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async openTunnel(
+    options: { host?: string; hostname?: string; port?: number | string },
+    hostname: string,
+    setup: TunnelSetup,
+  ): Promise<Socket> {
     const port = Number(options.port) || HTTPS_PORT
     const addresses = await this.resolve(hostname)
 
@@ -66,7 +107,11 @@ export class PinnedProxyAgent extends Agent {
     // checked address, the way a direct connection moves on to the next one.
     let lastError: Error | undefined
     for (const address of addresses) {
-      const proxySocket = await this.connectToProxy()
+      if (setup.expired) {
+        break
+      }
+
+      const proxySocket = await this.connectToProxy(hostname, setup)
 
       try {
         await this.requestTunnel(proxySocket, hostname, `${hostForAuthority(address)}:${port}`)
@@ -76,28 +121,38 @@ export class PinnedProxyAgent extends Agent {
         continue
       }
 
-      return tlsConnect({ socket: proxySocket, servername: hostname }) as unknown as Socket
+      if (setup.expired) {
+        proxySocket.destroy()
+        break
+      }
+
+      // The agent's TLS options (a CA, rejectUnauthorized) and the request's apply to the origin, as they would to a
+      // direct connection. The socket is the tunnel, and the certificate is checked against the host name.
+      const origin = { ...options, ...this.tlsOptions, socket: proxySocket, servername: hostname }
+      return tlsConnect(origin as ConnectionOptions) as unknown as Socket
     }
 
     throw lastError ?? new Error(`no address to connect to for ${hostname}`)
   }
 
-  private connectToProxy(): Promise<Socket> {
+  private connectToProxy(hostname: string, setup: TunnelSetup): Promise<Socket> {
     const port = Number(this.proxy.port) || (this.proxy.protocol === 'https:' ? 443 : 80)
     const host = this.proxy.hostname.replace(/^\[|\]$/g, '')
 
     return new Promise((resolve, reject) => {
-      const socket: Socket =
-        this.proxy.protocol === 'https:'
-          ? (tlsConnect({ host, port, servername: host }) as unknown as Socket)
-          : netConnect({ host, port })
-      const onError = (error: Error) => reject(new Error(`could not reach proxy ${this.proxy.host}: ${error.message}`))
+      const secure = this.proxy.protocol === 'https:'
+      const socket: Socket = secure
+        ? (tlsConnect({ ...this.tlsOptions, host, port, servername: host }) as unknown as Socket)
+        : netConnect({ host, port })
+      setup.pending = socket
+      const onError = (error: Error) =>
+        reject(new Error(`could not reach proxy ${this.proxy.host} for ${hostname}: ${error.message}`))
       socket.setTimeout(CONNECT_TIMEOUT_MS, () => {
         socket.destroy()
-        reject(new Error(`timed out reaching proxy ${this.proxy.host}`))
+        reject(new Error(`timed out reaching proxy ${this.proxy.host} for ${hostname}`))
       })
       socket.once('error', onError)
-      socket.once(this.proxy.protocol === 'https:' ? 'secureConnect' : 'connect', () => {
+      socket.once(secure ? 'secureConnect' : 'connect', () => {
         socket.off('error', onError)
         socket.setTimeout(0)
         resolve(socket)
@@ -121,10 +176,12 @@ export class PinnedProxyAgent extends Agent {
       const onData = (chunk: Buffer) => {
         head = Buffer.concat([head, chunk])
         const end = head.indexOf('\r\n\r\n')
+        // The same reply must be refused or accepted however it is split into chunks.
+        if ((end === -1 ? head.length : end) > MAX_RESPONSE_HEAD_BYTES) {
+          fail('response too large')
+          return
+        }
         if (end === -1) {
-          if (head.length > MAX_RESPONSE_HEAD_BYTES) {
-            fail('response too large')
-          }
           return
         }
 

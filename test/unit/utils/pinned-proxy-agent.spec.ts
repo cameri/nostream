@@ -1,5 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import dns from 'node:dns'
-import { AddressInfo, createServer, Server, Socket } from 'node:net'
+import fs from 'node:fs'
+import { AddressInfo, connect as netConnect, createServer, Server, Socket } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import tls from 'node:tls'
 import chai from 'chai'
 import chaiAsPromised from 'chai-as-promised'
@@ -81,7 +85,6 @@ describe('PinnedProxyAgent', () => {
 
     expect(tlsConnect).to.have.been.calledOnce
     expect(tlsConnect.firstCall.args[0].servername).to.equal('example.com')
-    expect(tlsConnect.firstCall.args[0].host).to.equal(undefined)
   })
 
   it('sends proxy credentials from the proxy URL', async () => {
@@ -182,11 +185,201 @@ describe('PinnedProxyAgent', () => {
     await new Promise((resolve) => server.close(resolve)) // nothing listens on it any more
 
     await expect(connect(new PinnedProxyAgent(url, 'NIP-05'), 'example.com')).to.be.rejectedWith(
-      `could not reach proxy ${new URL(url).host}`,
+      `could not reach proxy ${new URL(url).host} for example.com`,
     )
+  })
+
+  it('refuses a reply whose head is over the limit, however it is split into chunks', async () => {
+    const oversized = `HTTP/1.1 200 OK\r\nX-Padding: ${'a'.repeat(9 * 1024)}\r\n\r\n`
+    const proxy = await startProxy(oversized)
+    dnsLookup.resolves([{ address: '93.184.216.34', family: 4 }])
+
+    await expect(connect(new PinnedProxyAgent(proxy.url, 'NIP-05'), 'example.com')).to.be.rejectedWith(
+      'refused CONNECT to example.com: response too large',
+    )
+    expect(tlsConnect).not.to.have.been.called
+  })
+
+  it('gives up when resolving the host takes longer than the setup time, without contacting the proxy', async () => {
+    const proxy = await startProxy('HTTP/1.1 200 OK\r\n\r\n')
+    dnsLookup.returns(new Promise(() => undefined)) // never answers
+
+    await expect(
+      connect(new PinnedProxyAgent(proxy.url, 'NIP-05', { setupTimeoutMs: 50 }), 'example.com'),
+    ).to.be.rejectedWith(`timed out setting up a tunnel to example.com through proxy ${new URL(proxy.url).host}`)
+    expect(proxy.connections).to.equal(0)
+  })
+
+  it('gives up and closes the proxy connection when the proxy never answers the CONNECT', async () => {
+    let closed = false
+    const server = createServer((socket) => {
+      socket.on('close', () => {
+        closed = true
+      })
+      socket.on('error', () => undefined)
+      socket.resume() // read, so the close of the other end is seen
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    dnsLookup.resolves([{ address: '93.184.216.34', family: 4 }])
+
+    await expect(
+      connect(new PinnedProxyAgent(url, 'NIP-05', { setupTimeoutMs: 100 }), 'example.com'),
+    ).to.be.rejectedWith('timed out setting up a tunnel to example.com')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(closed).to.equal(true)
   })
 
   it('rejects a proxy URL that is not http or https', () => {
     expect(() => new PinnedProxyAgent('socks5://127.0.0.1:1080', 'NIP-05')).to.throw('unsupported proxy protocol')
+  })
+})
+
+describe('PinnedProxyAgent over real TLS', () => {
+  const sandbox = Sinon.createSandbox()
+  const servers: Server[] = []
+  let dir: string
+  let originCert: string
+  let originKey: string
+  let proxyCert: string
+  let proxyKey: string
+  let dnsLookup: Sinon.SinonStub
+
+  const makeCertificate = (name: string, altName: string) => {
+    const key = path.join(dir, `${name}.key`)
+    const cert = path.join(dir, `${name}.pem`)
+    execFileSync(
+      'openssl',
+      ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2'].concat([
+        '-subj',
+        `/CN=${name}`,
+        '-addext',
+        `subjectAltName=${altName}`,
+      ]),
+      { stdio: 'ignore' },
+    )
+    return { key: fs.readFileSync(key, 'utf8'), cert: fs.readFileSync(cert, 'utf8') }
+  }
+
+  const listen = async (server: Server) => {
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    return (server.address() as AddressInfo).port
+  }
+
+  // The origin is a TLS server whose certificate is for good.example.
+  const startOrigin = () =>
+    listen(
+      tls.createServer({ key: originKey, cert: originCert }, (socket) => {
+        socket.on('error', () => undefined)
+        socket.end('hello')
+      }),
+    )
+
+  // A tunnel that answers any CONNECT and then relays to the origin, whatever address was asked for.
+  const relay = (socket: Socket, originPort: number, authorities: string[]) => {
+    socket.on('error', () => undefined)
+    socket.once('data', (data) => {
+      authorities.push(/^CONNECT (\S+) /.exec(data.toString())?.[1] ?? '')
+      const upstream = netConnect({ host: '127.0.0.1', port: originPort }, () => {
+        socket.write('HTTP/1.1 200 Connection established\r\n\r\n')
+        socket.pipe(upstream)
+        upstream.pipe(socket)
+      })
+      upstream.on('error', () => socket.destroy())
+    })
+  }
+
+  const handshake = (socket: Socket) =>
+    new Promise<tls.TLSSocket>((resolve, reject) => {
+      const secure = socket as tls.TLSSocket
+      secure.once('secureConnect', () => resolve(secure))
+      secure.once('error', reject)
+    })
+
+  const open = (agent: PinnedProxyAgent, host: string) =>
+    new Promise<Socket>((resolve, reject) => {
+      agent.createConnection({ host, port: 443 }, (error, socket) =>
+        error ? reject(error) : resolve(socket as Socket),
+      )
+    })
+
+  before(function () {
+    try {
+      execFileSync('openssl', ['version'], { stdio: 'ignore' })
+    } catch {
+      this.skip() // needs the openssl binary to make test certificates
+    }
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-pinned-proxy-'))
+    const origin = makeCertificate('good.example', 'DNS:good.example')
+    const proxy = makeCertificate('proxy', 'IP:127.0.0.1')
+    originCert = origin.cert
+    originKey = origin.key
+    proxyCert = proxy.cert
+    proxyKey = proxy.key
+  })
+
+  after(() => {
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  beforeEach(() => {
+    dnsLookup = sandbox.stub(dns.promises, 'lookup').resolves([{ address: '93.184.216.34', family: 4 }] as any)
+  })
+
+  afterEach(async () => {
+    sandbox.restore()
+    await Promise.all(servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))))
+  })
+
+  it('accepts the certificate of the host, through a tunnel to a pinned address', async () => {
+    const originPort = await startOrigin()
+    const authorities: string[] = []
+    const proxyPort = await listen(createServer((socket) => relay(socket, originPort, authorities)))
+    const agent = new PinnedProxyAgent(`http://127.0.0.1:${proxyPort}`, 'NIP-05', { ca: originCert })
+
+    const socket = await handshake(await open(agent, 'good.example'))
+
+    expect(socket.authorized).to.equal(true)
+    expect(authorities).to.deep.equal(['93.184.216.34:443'])
+    socket.destroy()
+  })
+
+  it('rejects a certificate that is not for the host, so servername is the host and not the pinned address', async () => {
+    const originPort = await startOrigin()
+    const proxyPort = await listen(createServer((socket) => relay(socket, originPort, [])))
+    const agent = new PinnedProxyAgent(`http://127.0.0.1:${proxyPort}`, 'NIP-05', { ca: originCert })
+
+    await expect(handshake(await open(agent, 'other.example'))).to.be.rejectedWith(/altnames|not in the cert/i)
+  })
+
+  it('rejects a certificate the agent does not trust', async () => {
+    const originPort = await startOrigin()
+    const proxyPort = await listen(createServer((socket) => relay(socket, originPort, [])))
+    const agent = new PinnedProxyAgent(`http://127.0.0.1:${proxyPort}`, 'NIP-05')
+
+    await expect(handshake(await open(agent, 'good.example'))).to.be.rejectedWith(/self.signed|unable to verify/i)
+  })
+
+  it('reaches the proxy over TLS when the proxy URL is https', async () => {
+    const originPort = await startOrigin()
+    const authorities: string[] = []
+    const proxyPort = await listen(
+      tls.createServer({ key: proxyKey, cert: proxyCert }, (socket) =>
+        relay(socket as Socket, originPort, authorities),
+      ),
+    )
+    const agent = new PinnedProxyAgent(`https://127.0.0.1:${proxyPort}`, 'NIP-05', { ca: [originCert, proxyCert] })
+
+    const socket = await handshake(await open(agent, 'good.example'))
+
+    expect(socket.authorized).to.equal(true)
+    expect(authorities).to.deep.equal(['93.184.216.34:443'])
+    expect(dnsLookup).to.have.been.calledWith('good.example')
+    socket.destroy()
   })
 })
