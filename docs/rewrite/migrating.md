@@ -142,8 +142,15 @@ completed (`crates/nostream-cli/src/commands/migrate.rs:427-436`). A re-run read
 and continues from `after`; it does not start over.
 
 **Deleting the manifest does not restart a half-filled store.** A store that holds rows and no
-manifest is refused, because a manifest-less store cannot be told from a store the copy already
-filled, and starting over would double-write keys the manifest no longer accounts for:
+manifest is refused, and the hazard is the one the code names: copying over it leaves the
+displaced rows' *index* entries behind — a completed invoice keeps its `invoices_pending` entry —
+and `--verify` scans the primary databases only, so it could never report them
+(`crates/nostream-cli/src/commands/migrate.rs:160-172`). The copy's sentence is
+`<target> already holds rows (<table>): an empty target, or one that carries a manifest, is
+required` (`crates/nostream-cli/src/commands/migrate.rs:163-171`).
+
+`--verify` says the same thing from the other side, and that one is measurable here — a store
+seeded with three events and no manifest:
 
 ```
 $ nostream-cli seed --count 3 --data-dir /tmp/046-scratch/mig/seed      # a store with rows, no manifest
@@ -155,12 +162,12 @@ exit 1
 ```
 
 Starting over therefore takes a fresh `--target`, or removing the manifest and the store
-together — which is what the help text says and what the refusal above protects.
+together — which is what the help text says and what the two refusals protect.
 
-[unverified] because no Postgres was reachable, so a real copy was never interrupted: the
-resume path is stated from the code and the manifest's own fields
-(`crates/nostream-cli/src/commands/migrate.rs:7-10`, `:427-436`), and the two refusals above are
-the measured half.
+[unverified] because the copy's own rows refusal is only reached after the source connects, and
+no Postgres exists here: its sentence above is a code reading
+(`crates/nostream-cli/src/commands/migrate.rs:163-171`), not a transcript, and the resume path
+rests on the manifest's fields (`:7-10`, `:427-436`).
 
 ## Verify
 
