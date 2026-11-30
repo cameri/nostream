@@ -393,7 +393,7 @@ says so.
 |---|---|---|---|
 | `src/@types/admin-audit.ts` | `crates/nostream-admin/src/lib.rs` | `crates/nostream-admin/src/lib.rs:17` | type-only — added after the capture |
 | `src/@types/admin-ops.ts` | `crates/nostream-admin/src/lib.rs` | `crates/nostream-admin/src/lib.rs:17` | type-only — added after the capture |
-| `src/@types/negentropy.ts` | `crates/nostream-core/src/nip77.rs` | `crates/nostream-core/src/nip77.rs:1-2` | type-only |
+| `src/@types/negentropy.ts` | `crates/nostream-core/src/nip77.rs` | `crates/nostream-core/src/nip77.rs:1-2` | type-only — added after the capture |
 | `src/@types/user-subscription.ts` | — | `crates/nostream-storage/src/lib.rs:26-28` | not moved (#1036) — added-after-capture: `user_subscriptions` has no Rust trait |
 | `src/controllers/admin/get-admin-audit-log-controller.ts` | `crates/nostream-admin/src/controllers/get_audit_log.rs` | `crates/nostream-admin/src/lib.rs:12` | moved — added after the capture |
 | `src/controllers/admin/get-admin-diagnostics-export-controller.ts` | `crates/nostream-admin/src/controllers/get_diagnostics_export.rs` | `crates/nostream-admin/src/lib.rs:12` | moved — added after the capture |
@@ -445,12 +445,12 @@ says so.
 | `src/utils/banner.ts` | — | `crates/nostreamd/src/lib.rs:3-8` | not moved (#1336) — added-after-capture: no banner is printed; the ownership block has no entry |
 | `src/utils/moderation-rate-limit-stats.ts` | — | `crates/nostream-admin/src/utils/mod.rs:1-4` | not moved (#867) — added-after-capture: the Redis-sorted-set stats panel has no Rust counterpart |
 | `src/utils/negentropy-sessions.ts` | `crates/nostream-core/src/negentropy.rs` | `crates/nostream-core/src/lib.rs:48` | moved — added after the capture |
-| `src/utils/nip05-reverification.ts` | `crates/nostream-admin/src/utils/nip05.rs` | `crates/nostream-admin/src/utils/nip05.rs:2` | moved |
+| `src/utils/nip05-reverification.ts` | `crates/nostream-admin/src/utils/nip05.rs` | `crates/nostream-admin/src/utils/nip05.rs:2` | moved — added after the capture |
 | `src/utils/nip77.ts` | — | `crates/nostream-core/src/nip77.rs:19` | not moved (#1036) — added-after-capture: the session constants are unmodelled; the frame encoder is a Phase 1 stub |
-| `src/utils/ops-trust-notifications.ts` | — | `crates/nostream-config/src/notifications.rs:70-76` | not moved (#1036) — dropped: the three toggles are modelled, the emitter is not |
+| `src/utils/ops-trust-notifications.ts` | — | `crates/nostream-config/src/notifications.rs:70-76` | not moved (#1036) — added-after-capture: dropped, the three toggles are modelled and the emitter is not |
 | `src/utils/peering-auth.ts` | — | `crates/nostream-config/src/settings.rs:805` | not moved (#1036) — added-after-capture: the settings model exists; the peer authenticator is #1036's |
 | `src/utils/record-admin-audit.ts` | — | `docs/rewrite/decisions/0010-services-worker-model-and-cache.md:41` | not moved (#867) — added-after-capture: the audit log is the admin job's |
-| `src/utils/relay-probe-history.ts` | — | `crates/nostream-config/src/settings.rs:688` | not moved (#1036) — dropped: `nip66.historyRetentionRuns` is modelled, nothing retains history |
+| `src/utils/relay-probe-history.ts` | — | `crates/nostream-config/src/settings.rs:688` | not moved (#1036) — added-after-capture: dropped, `nip66.historyRetentionRuns` is modelled and nothing retains history |
 | `src/utils/subscription.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: recurring plans; the tables are not in the Rust schema |
 
 ## Rust modules with no TypeScript ancestor
@@ -509,10 +509,11 @@ invoice contract, and `src/@types/subscription.ts` is named by the same bullet w
 - **The TypeScript sources' internals.** A row says where a module went, not what changed on
   the way; the ADRs own the behavioural deltas.
 - **A per-function mapping.** The unit is the file, as the row names it. A file whose port
-  folded two modules into one (the six `utils/settings*.ts` files, the three `nip66-*` files)
+  folded two modules into one (the five `utils/settings*.ts` files, the three `nip66-*` files)
   gets one row per file, both naming the single module.
-- **The 40 `.rs` files outside `crates/*/src`.** Tests, examples and the benchmark rig are
-  the port's own, and have no capture ancestor to map.
+- **The `.rs` files outside `crates/*/src`.** 102 of them are the tests, their `common`
+  helpers and one example; four are the fuzz targets `docs/rewrite/fuzz.md` owns. They are the
+  port's own, and have no capture ancestor to map.
 - **What each crate weighs.** The line counts and the benchmark are
   `docs/rewrite/benchmarks.md`'s; this map counts modules, not lines.
 - **The TypeScript tree at `main`.** `main` still ships it and still advances; this map is
