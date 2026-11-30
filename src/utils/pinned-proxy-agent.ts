@@ -23,6 +23,21 @@ interface TunnelSetup {
   pending?: Socket
 }
 
+const HEAD_TERMINATOR = '\r\n\r\n'
+
+// How many bytes at the end of an unfinished head could be the start of the terminator, split by a chunk boundary.
+const partialTerminatorLength = (head: Buffer): number => {
+  for (let length = HEAD_TERMINATOR.length - 1; length > 0; length--) {
+    if (
+      head.length >= length &&
+      head.subarray(head.length - length).toString('latin1') === HEAD_TERMINATOR.slice(0, length)
+    ) {
+      return length
+    }
+  }
+  return 0
+}
+
 const hostForAuthority = (address: string): string => (isIP(address) === 6 ? `[${address}]` : address)
 
 /**
@@ -175,9 +190,11 @@ export class PinnedProxyAgent extends Agent {
       }
       const onData = (chunk: Buffer) => {
         head = Buffer.concat([head, chunk])
-        const end = head.indexOf('\r\n\r\n')
-        // The same reply must be refused or accepted however it is split into chunks.
-        if ((end === -1 ? head.length : end) > MAX_RESPONSE_HEAD_BYTES) {
+        const end = head.indexOf(HEAD_TERMINATOR)
+        // The size of the head without its terminator, so the same reply is refused or accepted however it is split
+        // into chunks, a split inside the terminator included.
+        const size = end === -1 ? head.length - partialTerminatorLength(head) : end
+        if (size > MAX_RESPONSE_HEAD_BYTES) {
           fail('response too large')
           return
         }

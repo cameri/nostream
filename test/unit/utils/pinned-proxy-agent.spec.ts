@@ -200,6 +200,47 @@ describe('PinnedProxyAgent', () => {
     expect(tlsConnect).not.to.have.been.called
   })
 
+  describe('the size limit of the proxy reply head', () => {
+    const limit = 8 * 1024
+    const terminator = '\r\n\r\n'
+    // A reply whose head is `size` bytes long, without the terminator.
+    const replyOfHeadSize = (size: number) => {
+      const start = 'HTTP/1.1 200 OK\r\nX-Padding: '
+      return `${start}${'a'.repeat(size - start.length)}${terminator}`
+    }
+
+    // A proxy that sends its reply in two writes, split `at` bytes in.
+    const startSplittingProxy = async (reply: string, at: number) => {
+      const server = createServer((socket) => {
+        socket.on('error', () => undefined)
+        socket.once('data', () => {
+          socket.write(reply.slice(0, at))
+          setTimeout(() => socket.write(reply.slice(at)), 20)
+        })
+      })
+      servers.push(server)
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    }
+
+    const attempt = async (size: number, at: number) => {
+      dnsLookup.resolves([{ address: '93.184.216.34', family: 4 }])
+      const url = await startSplittingProxy(replyOfHeadSize(size), at)
+      return connect(new PinnedProxyAgent(url, 'NIP-05'), 'example.com')
+    }
+
+    for (const offset of [0, 1, 2, 3, 4]) {
+      it(`accepts a head at the limit when the chunk ends ${offset} byte(s) into the terminator`, async () => {
+        const socket = await attempt(limit, limit + offset)
+        socket.destroy()
+      })
+
+      it(`refuses a head over the limit when the chunk ends ${offset} byte(s) into the terminator`, async () => {
+        await expect(attempt(limit + 1, limit + 1 + offset)).to.be.rejectedWith('response too large')
+      })
+    }
+  })
+
   it('gives up when resolving the host takes longer than the setup time, without contacting the proxy', async () => {
     const proxy = await startProxy('HTTP/1.1 200 OK\r\n\r\n')
     dnsLookup.returns(new Promise(() => undefined)) // never answers
