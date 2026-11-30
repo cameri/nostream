@@ -6,8 +6,9 @@ the files the porting window added — because the left column is the capture's 
 today's.
 
 **Tree.** Checked against `9c25d743` (the job's base, `rewrite/main`), whose `src/` holds 357
-`.ts` files; the ownership blocks name `242a3001`. The Rust tree at `9c25d743` is 359 `.rs`
-files and 121,879 lines, 257 of them under `crates/*/src`.
+`.ts` files; the ownership blocks name `242a3001`. The Rust tree at `9c25d743` is 363 `.rs`
+files: 359 under `crates/` — 121,879 lines there, 257 of those files and 69,552 of those lines
+under `crates/*/src` — and the four `fuzz/fuzz_targets` files outside it.
 
 ## The three counts, and why the groups exist
 
