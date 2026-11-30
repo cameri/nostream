@@ -193,11 +193,11 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/factories/controllers/get-admin-settings-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_settings.rs` | `crates/nostream-admin/src/controllers/get_settings.rs:2` | moved |
 | `src/factories/controllers/get-admin-settings-schema-controller-factory.ts` | `crates/nostream-admin/src/controllers/get_settings_schema.rs` | `crates/nostream-admin/src/controllers/get_settings_schema.rs:2` | moved |
 | `src/factories/controllers/get-admission-check-controller-factory.ts` | `crates/nostream-relay/src/limits.rs` | `crates/nostream-relay/src/lib.rs:12-13` | moved — the limiter and the cap; the factory has no module |
-| `src/factories/controllers/get-invoice-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
-| `src/factories/controllers/get-invoice-status-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
-| `src/factories/controllers/lnbits-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
-| `src/factories/controllers/nodeless-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
-| `src/factories/controllers/opennode-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
+| `src/factories/controllers/get-invoice-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — dropped: it composes a controller that is a stub |
+| `src/factories/controllers/get-invoice-status-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — dropped: it composes a controller that is a stub |
+| `src/factories/controllers/lnbits-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — dropped: it composes a controller that is a stub |
+| `src/factories/controllers/nodeless-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — dropped: it composes a controller that is a stub |
+| `src/factories/controllers/opennode-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — dropped: it composes a controller that is a stub |
 | `src/factories/controllers/patch-admin-notifications-controller-factory.ts` | `crates/nostream-admin/src/controllers/patch_notifications.rs` | `crates/nostream-admin/src/controllers/patch_notifications.rs:2` | moved |
 | `src/factories/controllers/patch-admin-settings-controller-factory.ts` | `crates/nostream-admin/src/controllers/patch_settings.rs` | `crates/nostream-admin/src/controllers/patch_settings.rs:3` | moved |
 | `src/factories/controllers/post-admin-login-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_login.rs` | `crates/nostream-admin/src/controllers/post_login.rs:26` | moved |
@@ -205,8 +205,8 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/factories/controllers/post-admin-notification-test-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_notification_test.rs` | `crates/nostream-admin/src/controllers/post_notification_test.rs:2` | moved |
 | `src/factories/controllers/post-admin-settings-restore-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_settings_restore.rs` | `crates/nostream-admin/src/controllers/post_settings_restore.rs:2` | moved |
 | `src/factories/controllers/post-admin-settings-validate-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_settings_validate.rs` | `crates/nostream-admin/src/controllers/post_settings_validate.rs:2` | moved |
-| `src/factories/controllers/post-invoice-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
-| `src/factories/controllers/zebedee-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — added-after-capture: it composes a controller that is a stub |
+| `src/factories/controllers/post-invoice-controller-factory.ts` | — | `crates/nostream-services/src/controllers/invoice_controller.rs:5` | not moved (#867) — dropped: it composes a controller that is a stub |
+| `src/factories/controllers/zebedee-callback-controller-factory.ts` | — | `crates/nostream-services/src/controllers/callback_controller.rs:5` | not moved (#867) — dropped: it composes a controller that is a stub |
 | `src/factories/dvm-orchestrator-worker-factory.ts` | `crates/nostreamd/src/lib.rs` | `crates/nostreamd/src/lib.rs:14` | moved |
 | `src/factories/event-repository-factory.ts` | `crates/nostream-storage/src/lib.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-storage/src/lib.rs:16`, `crates/nostreamd/src/lib.rs:14` | split — the repository; the daemon composes it |
 | `src/factories/event-strategy-factory.ts` | `crates/nostream-relay/src/lib.rs` (`crates/nostreamd/src/lib.rs`) | `crates/nostream-relay/src/lib.rs:17`, `crates/nostreamd/src/lib.rs:14` | split — the registry; the daemon composes it |
@@ -352,7 +352,7 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/nip98-replay.ts` | — | `crates/nostream-core/src/nip98.rs:18` | not moved (#867) — dropped: the replay claim is stubbed with the verifier |
 | `src/utils/nip98.ts` | — | `crates/nostream-core/src/nip98.rs:18` | not moved (#867) — dropped: the verifier is a Phase 1 stub; the claims type is modelled |
 | `src/utils/operator-notification-enqueue.ts` | `crates/nostream-services/src/services/operator_notification_service.rs` | `crates/nostream-services/src/services/operator_notification_service.rs:162` | moved |
-| `src/utils/prometheus-client.ts` | — | `crates/nostream-admin/src/utils/mod.rs:1-4` | not moved (#867) — added-after-capture: the console's Prometheus query client has no counterpart |
+| `src/utils/prometheus-client.ts` | — | `crates/nostream-admin/src/utils/mod.rs:1-4` | not moved (#867) — dropped: the console's Prometheus query client has no counterpart |
 | `src/utils/proof-of-work.ts` | `crates/nostream-core/src/pow.rs` | `crates/nostream-core/src/lib.rs:21` | moved |
 | `src/utils/relay-broadcast-deduplicator.ts` | — | `crates/nostream-relay/src/broadcast.rs:24-27` | not moved (#865) — dropped: `broadcast.rs` is a Phase 1 stub and carries no behaviour |
 | `src/utils/relay-broadcast-message.ts` | — | `crates/nostream-relay/src/broadcast.rs:15-27` | not moved (#865) — dropped: `broadcast.rs` is a Phase 1 stub and carries no behaviour |
