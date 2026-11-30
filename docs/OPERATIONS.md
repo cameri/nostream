@@ -1,6 +1,6 @@
 # Operations
 
-Running, backing up and maintaining a relay after it is set up.
+Running, administering, backing up and maintaining a relay after it is set up.
 
 ## Running as a service
 
@@ -42,6 +42,52 @@ The logs can be viewed with:
 ```
 journalctl -u nostream
 ```
+
+## Admin console
+
+The relay serves a web console for operators at `/admin` on its own HTTP address, for example
+`https://relay.example.com/admin`. It is off by default; when it is off, every `/admin` path
+answers 404.
+
+It has six views:
+
+- **Metrics**: health, throughput, events and resource use. The charts need Prometheus
+  (`PROMETHEUS_URL`), and the embedded dashboards need Grafana (`GRAFANA_URL`).
+- **Operations**: background workers, peering and its invoices, Tor/I2P and network probes,
+  NIP-05 verifications, and storage counts.
+- **Notifications**: operator notification targets, a test send, and the delivery history.
+- **Trust**: a diagnostics export and the admin audit log.
+- **Moderation**: quick actions on pubkeys and events, the last seven days' activity, top
+  publishers and client IPs, rate-limit hits, and the pubkey and kind allow and block lists.
+- **Settings**: edit the effective settings, validate them and preview the diff before saving, or
+  restore a backup. A save rewrites `.nostr/settings.yaml`, which keeps values but drops comments.
+
+### Turning it on
+
+1. Set `admin.enabled: true` in `.nostr/settings.yaml`.
+2. Give it a password, in one of two ways:
+   - Set `ADMIN_PASSWORD` in the relay's environment (`.env`). It is compared as plain text and
+     wins over a hash when both are set.
+   - Or store a scrypt hash in `admin.passwordHash`, so no password sits in the environment. This
+     prints one in the format the relay reads:
+
+     ```
+     node -e "const c=require('crypto');const s=c.randomBytes(16);console.log('scrypt:'+s.toString('base64')+':'+c.scryptSync(process.argv[1],s,64).toString('base64'))" 'your-password'
+     ```
+
+     The password ends up in your shell history this way, so clear that line afterwards.
+3. Open `/admin` and sign in. Settings are reloaded while the relay runs, so step 1 needs no
+   restart; a change to `.env` does.
+
+With neither a password nor a hash set, every sign-in is refused. The console cannot change
+`admin.passwordHash` itself; edit the file to change it.
+
+A session lasts `admin.sessionTtlSeconds` (24 hours by default), and signing out ends it on every
+worker. Scripts can call the same API with NIP-98 instead of a session; see `admin.nip98.*` in
+[CONFIGURATION.md](../CONFIGURATION.md).
+
+Serve the console only over TLS, behind the same reverse proxy as the relay (see
+[Production setup](SETUP.md)): the session cookie and the password travel on every sign-in.
 
 ## Importing events
 You can import NIP-01 events from `.jsonl` (JSON Lines) or `.json` (JSON array) files directly into the relay database.
