@@ -31,7 +31,8 @@ Phase 6 row 5 of #868. Six lenses read the rewrite's two largest crates as they 
 - Wave 1 — code, architecture, security — the code lens has to map the handler and storage paths before a seam or a standing surface can be judged, so it ran first and its two crate runs are the behaviour oracle the other five cite; architecture and security then read the same tree against the design records, the import graph and the four surfaces the row names.
 - Wave 2 — performance, ux, ui — performance could not share the host with three other readers and produce a comparable number, so it ran on its own against named benchmarks rather than a wall clock; ux and ui read the operator-facing strings and the two rendered artifacts once the code had named the files that carry them.
 
-Each lens wrote its own file, `round-1/review-<lens>.md` — the repository's job tree, not the worktree — and this document is their assembly. Every `### F<n>` block's `- where:` value, `- severity:` band and `- evidence:` command appear in the lens file its `- lens:` line names, and no finding exists here that its lens file does not carry. Three pairs were merged because two lenses found one defect from two sides: the ux lens marked its first two findings merged with the ui lens, which cites the same lines, so each is one block here in the ux section with the other lens's consequence attached; and the security lens's store-directory finding is the architecture lens's, measured from the opener instead of the migration tool, so it is one block in the architecture section with both measurements. A merged block names one lens, as a block carries one lens, and its three values are that lens's.
+Each lens wrote its own file, `round-1/review-<lens>.md` — the repository's job tree, not the worktree — and this document is their assembly. Every `### F<n>` block's `- where:` value, `- severity:` band and `- evidence:` command appear in the lens file its `- lens:` line names, and no finding exists here that its lens file does not carry. Three defects were found twice, from two sides, and each side keeps its own block with its own citation and one line naming its twin: the ux and ui lenses both found the console's fixed metrics failure state (F25, F41) and its permanent Redis fault (F26, F42), and the security lens's store-directory finding is the architecture lens's measured from the opener instead of the migration tool (F11, F21). A merged block would have hidden which lens measured which line, so the twins cross-reference each other instead.
+The one exception is F31's citation: the ux lens writes `storage.rs:63-66`, line 63 is blank, so that block cites `64-66` and says so.
 
 **The behaviour oracle.** A lens's behavioural oracle is the target that decides the claim: `cargo test -p nostream-relay --all-features` or `cargo test -p nostream-storage --all-features`, or one `--test <target>` of them. A behaviour claim names the target and the test, never "the suite passes". The workspace run is not the oracle: on this host `cargo test --workspace --all-features --no-fail-fast` exits 101 with 1850 passed and 8 failed, all `nostream-admin --test query_limits` ten-second response-head timeouts, and that target alone passes 30/30 in 16.5 s. It is load-sensitive, so those eight are environmental and never a finding. The relay and storage crate runs give 320 passed / 0 failed / 0 ignored and 223 passed / 0 failed / 9 ignored, which is the 543 / 0 / 9 baseline above.
 
@@ -244,7 +245,7 @@ Four shapes now describe one opened store: `Repositories` (nine public fields), 
 - lens: architecture
 - where: `crates/nostream-cli/src/store.rs:96`
 - severity: medium — an operator's count and the wire's count of one store disagree whenever NIP-56 is on, and no file says which opener is the intended one
-- evidence: `sed -n '96p' crates/nostream-cli/src/store.rs` → Ok(Opened(Repositories::over(store)))
+- evidence: `sed -n '96p' crates/nostream-cli/src/store.rs` →             Ok(Opened(Repositories::over(store)))
 - dedupe: none — checked against 149 open issues (gh issue list --state open --limit 400 --json number --jq length, 149 at this head where recon measured 147) and the 31 at recon.md:253-283
 - disposition: filed #1302
 `crates/nostreamd/src/stores.rs:44-62` and `crates/nostream-cli/src/store.rs:86-109` are the same `match EventStoreBackend` over the same two constructors, ending in the same `Repositories::over(store)`, and each binary maps the error into its own type. They have already drifted in two measurable ways. First, the daemon attaches the settings gates `.with_settings(Arc::clone(settings))` at `nostreamd/src/stores.rs:53` and `:60`; the CLI's arms do not, so `Opened`'s backend answers `LmdbBackend::gates()` with `self.settings == None` and gets `Gates::default()` — `lmdb/mod.rs:443-446` states that as the rule ("Absent settings mean both features are off"). One consequence is visible in the tree: `nostream-cli info`'s `getEventCount` (`crates/nostream-cli/src/commands/info.rs:202`, comment "the live rows") counts through `count_by_filters` at `:211` with `nip56` off, while the relay's COUNT handler issues the same call at `crates/nostream-relay/src/handlers/count.rs:33` on a settings-attached store, so the two numbers answer the same question differently whenever `nip56.hide_actionable_reports` is on; `search_rule()` likewise answers `SubstringTerms` for the CLI where the daemon answers `ToTsvector` (`lmdb/mod.rs:590-597`). Second, the refusals differ: the CLI refuses a Postgres backend whose `DB_URI`/`DB_HOST` is absent (`store.rs:99-103`) while the daemon dials the assembly's default host. Nothing in either file says these differences are intended, and the LMDB data-dir message is duplicated verbatim (`store.rs:90`, `nostreamd/src/stores.rs:47`). The pattern the repository already has is one home per rule: `backend::store_dir` exists so "the openers, the CLI's target check and its messages cannot disagree about where the store is" (`backend.rs:29-33`), and `event_store::configured_backend` exists so the settings-to-backend rule has one home (the CLI calls it at `store.rs:53-55`). Opening is the one part of that contract without a home, and the next caller — a third binary or a test — will copy whichever file it reads first. Put an `open(backend, settings, data_dir, lookup)` beside `Repositories::over` that attaches the settings and refuses a missing data dir, and leave only genuinely CLI-side policy (the `DB_URI || DB_HOST` presence rule) in `store.rs`, named as policy and called before it.
@@ -253,11 +254,11 @@ Four shapes now describe one opened store: `Repositories` (nine public fields), 
 - lens: architecture
 - where: `crates/nostream-cli/src/commands/migrate.rs:862`
 - severity: medium — a store directory any local user can write is refused by the migration tool and served without a word by the daemon
-- evidence: `sed -n '862p' crates/nostream-cli/src/commands/migrate.rs` → if mode & 0o022 != 0 {
+- evidence: `sed -n '862p' crates/nostream-cli/src/commands/migrate.rs` →         if mode & 0o022 != 0 {
 - dedupe: none — checked against 149 open issues (gh issue list --state open --limit 400 --json number --jq length, 149 at this head where recon measured 147) and the 31 at recon.md:253-283
 - disposition: filed #1303
 The rule "a store directory is writable by its owner alone" has two halves in two crates. The owner creates one: `LmdbEnv::open` (`crates/nostream-storage/src/backend.rs:96-119`) makes the directory with `DirBuilder::mode(0o700)` and then opens it. The owner never judges an existing one: `create` is a no-op on a directory that is already there, and no code in `nostream-storage` outside its own tests reads a mode (`permissions()` appears once there, at `lmdb/mod.rs:1478`, inside `mod tests`) — the two `0o022` checks in the workspace are both in `migrate.rs`, at `:862` and `:942`. The migration target therefore refuses `<root>/lmdb` at 0755 (`refuse_unsafe_target_for` tests both `options.target` and `store_path(&options.target)`, `migrate.rs:825`), while `nostreamd` and `nostream-cli export`/`clean-db`/`seed` open the same directory through the same `LmdbEnv::open` and serve it. A store restored from a backup, copied with `cp -r`, created by root under `umask 0`, or simply `chmod`ed is thus in a state the tool that copies rows refuses and the process that serves them accepts; the migration tool's own message ("the target must be a directory only its owner can write to") describes an invariant nothing on the serving path checks. This is the "moved rule with no single owner" shape: the invariant belongs to the crate that owns the store and the files in it (`backend.rs` already owns the create half and the `data.mdb` naming), and it is enforced by one client. Move the mode and ownership judgement for an existing store into a `backend::verify_store_dir` called from `LmdbEnv::open` before `open_with`, so both binaries and the migration target ask the same question; the CLI keeps its ancestry walk and directory pin, which are about the copy's destination and the TOCTOU window rather than the store.
-The security lens's F2 is this rule measured from the opener side, and its disposition was `linked #1303`, so the two are one block: a pre-existing `777 d` lmdb directory opens and stays 0777 (measured on `/tmp/045-store-loose`), and a symlinked `lmdb` is followed rather than refused (measured on `/tmp/045-store-sym2`, whose data lands in `/tmp/045-real2`), while `refuse_unsafe_target_for` refuses both shapes at `crates/nostream-cli/src/commands/migrate.rs:824-870`. The finding's own citation is the refusal that does the judging; the opener that does not is `crates/nostream-storage/src/backend.rs:103-110`, whose `DirBuilder::create` leaves an existing component's mode alone.
+The security lens measured the same rule from the opener side and its block is F21: a pre-existing `777 d` lmdb directory opens and stays 0777 (measured on `/tmp/045-store-loose`), and a symlinked `lmdb` is followed rather than refused (measured on `/tmp/045-store-sym2`, whose data lands in `/tmp/045-real2`), while `refuse_unsafe_target_for` refuses both shapes at `crates/nostream-cli/src/commands/migrate.rs:824-870`. The finding's own citation is the refusal that does the judging; the opener that does not is `crates/nostream-storage/src/backend.rs:103-110`, whose `DirBuilder::create` leaves an existing component's mode alone.
 
 ### F12 ADR 0003's serializable transaction has no production caller, and the code points at a closed issue
 - lens: architecture
@@ -273,7 +274,7 @@ The only tracker for that gap was #1206, which is CLOSED (gh issue view 1206 --j
 - lens: architecture
 - where: `crates/nostream-services/src/unavailable.rs:72`
 - severity: medium — every fix to #1207 must also move a storage double out of the relay, and services cannot build its no-store bundle without the relay crate
-- evidence: `sed -n '72p' crates/nostream-services/src/unavailable.rs` → reports: Arc::new(nostream_relay::unavailable::UnavailableReportRepository),
+- evidence: `sed -n '72p' crates/nostream-services/src/unavailable.rs` →         reports: Arc::new(nostream_relay::unavailable::UnavailableReportRepository),
 - dedupe: existing #1207
 - disposition: linked #1207
 #1207 measures the edge at `crates/nostream-services/Cargo.toml:13` and names four things it exists for: `WotGraph`, `RelayKeySource`, a relay event-deletion strategy and a transport helper. At this head the edge is eight files in `crates/nostream-services/src` and one of the sites is not vocabulary: the services' fallback bundle, whose own doc calls it "the doubles for a caller with no storage backend", is built partly from the relay's no-op implementation (`unavailable.rs:61-74`). So the crate that must work with no store at all cannot be built without the relay; `nostream_relay::unavailable` is a *storage* answer that lives in the protocol crate, which is F5's subject seen from the other side. A second site is test support: `nostream-services/src/testing.rs:40` takes `nostream_relay::testing::settings()`, and `:1931` takes `nostream_relay::testing::InMemoryReportRepository`. ADR 0017 D3 leans on the edge by name — "unavailable::stores() reuses nostream_relay's `UnavailableReportRepository` (the dependency already exists)" — so closing #1207 requires amending D3 and moving that double with `WotGraph` and `RelayKeySource`, not only the four things the issue lists. The direction the repository already uses for shared vocabulary is `nostream-core` (both crates depend on it and on nothing above it), which is what #1207 asks for; the new fact is that `unavailable`'s report double is part of the move, and that it is production code rather than a test.
@@ -298,7 +299,7 @@ The function is a faithful port and its shape is the right one (settings resolve
 
 ## Lens: security
 
-The security lens read the four named surfaces at the same tree: the MCP credential and scope gate, the settings loader and its precedence, the PG→LMDB migration tool, and LMDB file permissions. Six findings: four standing defects in those surfaces, one contract claim the code does not carry, and one test gap. Five appear below as blocks; the sixth, the store directory's `0700` rule enforced only by the migration tool, is the architecture lens's F11 measured from the opener side — the security lens's own disposition for it was the same issue — so it is one block there with both measurements. The relay's transport and subscription bounds were also read as an optional fifth subject and yielded no defect.
+The security lens read the four named surfaces at the same tree: the MCP credential and scope gate, the settings loader and its precedence, the PG→LMDB migration tool, and LMDB file permissions. Six findings, all six below as blocks: four standing defects in those surfaces, one contract claim the code does not carry, and one test gap. The store directory's `0700` rule appears twice in this record — F11 in the architecture section, from the migration tool's side, and F21 here, from the opener's — because two lenses measured it from opposite ends and each block names its twin. The relay's transport and subscription bounds were also read as an optional fifth subject and yielded no defect.
 
 - command: `cargo test -p nostream-mcp --test auth` → `test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s`
 - command: `cargo test -p nostream-config --test load` → `test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s`
@@ -341,7 +342,7 @@ The MCP payload-ceiling signal (#1267/#1268) is present at this head: `offset_bo
 - lens: security
 - where: `crates/nostream-config/src/load.rs:417-424`
 - severity: medium — one bad field anywhere in settings.yaml silently swaps an LMDB deployment onto the old Postgres store, so the relay serves and accepts writes into the wrong dataset while the data directory it was pointed at sits unused
-- evidence: `sed -n '421p' crates/nostream-config/src/load.rs` → settings: defaults_settings,
+- evidence: `sed -n '421p' crates/nostream-config/src/load.rs` →                 settings: defaults_settings,
 - dedupe: none — checked against 149 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1305
 `load` merges, validates and fits, and on any issue returns the shipped defaults with used_defaults true (load.rs:417-424; the unreadable-file arm at :395-406 does the same). The relay does not refuse those defaults: `settings_gate` logs the issues and continues unless `--check` (settings_gate.rs:41-45). The shipped `eventStore.backend` is postgres (resources/default-settings.yaml:232), and `resolved_backend(&settings, false)` takes it (nostreamd/src/main.rs:238) into `stores::open`, which dials the DB_* family (nostreamd/src/stores.rs:56-62). The store path is not the hazard the ADR's rule is safe for — `--data-dir` and the fixed 64 GiB map size ([`LMDB_MAP_SIZE`], lmdb/mod.rs:51) do not come from settings — but the backend selection does: a typo on an LMDB deployment lands on Postgres. If DB_URI is set (it is for the migration run), the daemon serves and writes the old database; if it is unset, the start fails. The loader's preference is deliberate (the capture's rule) and the fallback's privileged features are off (admin, payments, NIP-43), so this is a store-selection hazard rather than a privilege one; the fix is either a refusal when the rejected document named a backend the defaults disagree with, or a louder startup signal than one stderr line.
@@ -381,6 +382,16 @@ The manifest's rows and checksum are folded from the same batches the store rece
 - dedupe: none — checked against 149 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1316
 `checked` judges type, permission bits and size only (credential.rs:273-292); the refusal text claims "no one but its owner can read or rewrite it", but the owner it names is never compared to the process. The file form re-reads the document on every call, so this is a live grant: an owner other than the daemon's euid can rewrite `{"scopes":["write"]}` between a read call and a write call. The exposure needs a root-run `--mcp-stdio` pointed at a file another user owns (a non-root daemon cannot open a foreign 0600 file at all, which is the fail-closed half), so it is low, not high. The code comment calls this a shortcut that "needs a dependency this crate was not given" (credential.rs:218-221); that reason is not true at the workspace level — the CLI's migration target reads the same fact from `/proc/self/status` with no dependency (migrate.rs:817 `effective_uid`) and refuses a target owned by another uid (migrate.rs:844-853). Reuse that helper or move it to a shared crate, and add a case beside `a_group_readable_descriptor_refuses_to_start` in tests/auth.rs.
+
+### F21 the store's `0700` directory rule is create-time only, and a symlinked `lmdb` directory is followed
+- lens: security
+- where: `crates/nostream-storage/src/backend.rs:103-110`
+- severity: medium — the 0700 rule is enforced only on a directory the open creates, so a pre-existing group- or world-writable lmdb directory is opened as-is and a symlinked one is followed, letting a local user who can write the data root replace or redirect the environment the daemon maps
+- evidence: `grep -n 'create(&path)' crates/nostream-storage/src/backend.rs` → 106:            .create(&path)
+- dedupe: none — checked against 182 open issues (`gh issue list --state open --limit 400 --json number --jq length` → 182) and recon.md's 31-issue table; #1303 is this row's own filing for the same rule, recorded from the migration tool's side as F11, so it is a twin rather than a pre-existing issue
+- disposition: filed #1303
+
+Same defect as F11, which records the migration tool's side of it. `DirBuilder::create` with mode `0o700` creates missing components and leaves an existing `lmdb` component untouched: measured with the bench example under umask 0022, a fresh store is `700 d /tmp/045-store-fresh`, `700 d /tmp/045-store-fresh/lmdb`, `600 f …/data.mdb`, `600 f …/lock.mdb`; the same open against a pre-created `777 d /tmp/045-store-loose/lmdb` exits 0 and the directory stays 0777; and an `lmdb` that is a symlink is followed, with the store's files created under the link's target (`/tmp/045-store-sym2` → `/tmp/045-real2`). `refuse_unsafe_target_for` refuses both shapes at `crates/nostream-cli/src/commands/migrate.rs:824-870`, so the two openers of one directory disagree. Change: judge the mode and the link of an existing `lmdb` in `LmdbEnv::open` and refuse rather than adopt a directory another user can rewrite.
 
 ## Lens: performance
 
@@ -427,29 +438,29 @@ path | lines | responsibility | command → output | quoted line
 
 **Notes, not findings.** The storage write path makes two further full `Event` copies per stored event that #1211's count of two does not include: `LmdbBackend::create` clones the borrowed record into the blocking closure (`lmdb/mod.rs:521`) and `events::create` clones the event again to stamp `first_seen` (`lmdb/events.rs:61-70`), about 260 ns per stored event, worth folding into #1211's fix rather than its own issue. `page()` sorts the union a second time after `branch` already returned it sorted (`lmdb/events.rs:1050` against `:1507`); for a single filter the input is already in page order, and the second sort measured 38-40 µs for 5,000 entries against 114-119 µs for the real one, under 0.5 % of a maxLimit REQ — a micro-optimisation, so a note. The inbound frame is copied once and parsed twice before any handler runs (`transport.rs:167`, `messages.rs:383-401`); at 1.9-2.3 µs/frame against the 40-60 µs a Schnorr verification costs, both are the price of reproducing zod's message ordering, which the module doc records as a decided tolerance. `message_backoff` and `event_backoff` build a `String` key per configured window per message (`limits.rs:506`, `:542`, `:606`, `:641`), about ten allocations per EVENT at the shipped rates — below the finding bar. The planner's eight `shortcut:` markers name exactly the walks that cannot stop early, each bounded in memory by `MAX_PAGE_KEYS` and argued against a measurement in ADR 0003 or 0011; the two shapes that matter most at the spec's scale both stop as soon as the page is full, which the crate's own probe tests assert without a wall clock. The `ValuesStream` drain issues one `spawn_blocking` and one read transaction per 256 values (`lmdb/mod.rs:78`, `events.rs:2152`), so a 5,000-row REQ crosses the blocking pool twenty times; ADR 0011:156-160 records that as the price of never pinning a reader's pages while the writer works.
 
-### F21 the search verdict rebuilds the terms map and one String per body token on every candidate row
+### F22 the search verdict rebuilds the terms map and one String per body token on every candidate row
 - lens: performance
 - where: `crates/nostream-storage/src/lmdb/search.rs:193`
 - severity: medium — every NIP-50 search pays about 110 allocations and 7 µs per candidate row for structures that are constant for the whole read, so a common term on a large store spends hundreds of milliseconds per request in allocation churn before any ranking happens
-- evidence: `grep -n 'let wanted: HashMap' crates/nostream-storage/src/lmdb/search.rs` → 193:    let wanted: HashMap<&str, usize> = terms (backticks omitted)
+- evidence: `grep -n 'let wanted: HashMap' crates/nostream-storage/src/lmdb/search.rs` → `193:    let wanted: HashMap<&str, usize> = terms`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283; #1112 is why so many rows reach the verdict (proposals sharing a term's first bytes), not what each call costs
 - disposition: filed #1307
 `verdict` (search.rs:189-233) is called once per candidate row from `Matcher::matches` (lmdb/events.rs:1946) inside `search::walk` (search.rs:374), and each call re-derives two things that belong to the read: the `wanted` map at :193, a pure function of `terms`, which is fixed for the whole read and already carried on the `Matcher`; and `tokens(content)` (:137-151), which lowercases the whole body into a fresh `String` and then allocates one `String` per token. Measured (Checks 3): 110.0 allocations and 1,785 bytes per row, 6.95-7.37 µs/row; the same body with the map built once and the tokens borrowed costs 3.24 µs/row and 3.0 allocations. The walk has no early stop — rank order is not key order (search.rs:298-299 says so) — so the row count is the whole posting list of the first term: a 100,000-posting walk is 695-737 ms in this function alone. The change: build the map once in the read (`Matcher` already owns `terms`), and make `tokens` yield borrowed slices over one lowercased buffer, so a row costs one lowercase pass and no per-token allocation.
 
-### F22 the read-authorisation guard is rebuilt for every delivered row, and the default configuration never consults it
+### F23 the read-authorisation guard is rebuilt for every delivered row, and the default configuration never consults it
 - lens: performance
 - where: `crates/nostream-relay/src/handlers/mod.rs:146`
 - severity: medium — a REQ's delivery cost grows with the number of AUTHs the same socket has made (0.26 ms per 5,000 rows at one pubkey, 143 ms at a thousand), and with restricted reads off, the shipped default, every row pays two allocations and a session lock for a decision that is a constant true
-- evidence: `grep -n 'authenticated: self.authenticated_pubkeys(),' crates/nostream-relay/src/handlers/mod.rs` → 149:            authenticated: self.authenticated_pubkeys(), (backticks omitted)
+- evidence: `grep -n 'authenticated: self.authenticated_pubkeys(),' crates/nostream-relay/src/handlers/mod.rs` → `149:            authenticated: self.authenticated_pubkeys(),`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1308
 `read_authorization_guard` (:146-151) builds a `ReadGuard` — a fresh `Vec<KindSelector>` from `restricted_read_kinds` and a fresh `HashSet<Pubkey>` from `authenticated_pubkeys` (connection.rs:243-247, which locks the session mutex and walks the `BTreeMap` in `Nip42Session::authenticated_pubkeys`, nip42.rs:205-208) — and the stored read calls it per delivered row at subscribe.rs:422 while the live fan-out calls it per event at relay.rs:706. Nothing in the guard depends on the row: `ReadGuard::allows` (handlers/mod.rs:232-234) is a pure function of the settings' kind list, the socket's authenticated set and the event's kind, and `is_read_authorized` (nip42.rs:290-303) returns `true` before reading the set whenever no restricted kind covers the event's kind — with `nip42.restrictedReads.enabled: false`, the shipped value (resources/default-settings.yaml:94), that is every event. Measured (Checks 1): 50-57 ns per call at one authenticated pubkey, 312-325 ns at ten, 2.9-3.1 µs at a hundred, 28.4-29.7 µs at a thousand — 0.26 to 143 ms per 5,000-row REQ, on top of the same three locks taken per row for the event itself. The set is client-growable: `Nip42Session::authenticate` inserts into `sessions` and `accepted_auth_event_ids` with no cap and, at the shipped `sessionExpirySeconds: 0`, no pruning (nip42.rs:189-196, :230-237), and the message limiter allows 240 AUTHs a minute per address. The change: take the guard's snapshot once per read and refresh it when the session changes (a generation counter bumped by `authenticate`/`clear` is enough, and a per-row atomic load keeps the capture's AUTH-mid-read semantics), and skip building it entirely while no restricted kind is configured.
 
-### F23 the live fan-out serialises the whole event once per matching subscription
+### F24 the live fan-out serialises the whole event once per matching subscription
 - lens: performance
 - where: `crates/nostream-relay/src/sink.rs:316`
 - severity: medium — N matching subscribers cost N full JSON serialisations of one event, so fan-out CPU grows linearly with the subscriber count for work that is identical in every frame
-- evidence: `grep -n 'let text = message.to_text' crates/nostream-relay/src/sink.rs` → 316:        let text = message.to_text(); (backticks omitted)
+- evidence: `grep -n 'let text = message.to_text' crates/nostream-relay/src/sink.rs` → `316:        let text = message.to_text();`
 - dedupe: existing #1211
 - disposition: linked #1211
 `dispatch_live` (relay.rs:720-727) builds one `RelayMessage::Event` per matching subscription and hands it to `FrameSink::send`, which encodes it at :316 through `RelayMessage::to_text` → `event_frame` (nostream-core/src/messages.rs:297-313). The frames differ only in the subscription id: the event is one `Arc<Event>` shared by every frame, so the serde pass over the event's id, pubkey, tags, content and signature is repeated per subscriber — across every socket as well, since each connection task runs the same path on its own copy of the broadcast event. Measured (Checks 2): 532-609 ns to serialise a 777-byte frame against 18-25 ns to copy the same bytes, so a 1,000-subscriber fan-out spends about 0.55 ms serialising one publish where 0.02 ms of copy would do; at the 100 events/s a busy relay sees that is 55 ms/s against 2 ms/s. The change is #1211's: serialise the event body once per publish — the hub's `Arc<Event>` is the natural place for a `OnceLock<String>` body — and assemble each frame's prefix around it, so one serde pass serves every subscriber. What the issue does not say, and this measures, is the size of the per-frame cost and that the shared value is already an `Arc` at the fan-out site, so the fix needs no new ownership.
@@ -502,155 +513,154 @@ path | lines | responsibility | command → output | quoted line
 | `docs/rewrite/decisions/0014-admin-http-surface.md` | 520 | D2–D5 and D8: what the console was built to show and the hot-reload narrowing | `grep -n 'Applying a hot reload' docs/rewrite/decisions/0014-admin-http-surface.md` → `150:Applying a hot reload to a running subsystem from a PATCH is out of scope: the relay has no` | `Applying a hot reload to a running subsystem from a PATCH is out of scope: the relay has no` |
 | `docs/rewrite/decisions/0013-pg-to-lmdb-migration.md` | 297 | The migration's resume, measurement and stopping contract (D5, D8, D9, D10) | `grep -n 'Migrated {total} rows' docs/rewrite/decisions/0013-pg-to-lmdb-migration.md` → `237:Migrated {total} rows in {ms} ms` | `Migrated {total} rows in {ms} ms` |
 | `docs/rewrite/decisions/0021-prometheus-metrics.md` | 168 | The scrape endpoint and the counters it serves at this head | `grep -n 'one HTTP surface' docs/rewrite/decisions/0021-prometheus-metrics.md` → `12:The process has one HTTP surface.` | `The process has one HTTP surface.` |
-### F24 the console's whole metrics view reports a collection failure the process no longer has
+### F25 the console's whole metrics view reports a collection failure the process no longer has
 
 - lens: ux
 - where: `crates/nostream-admin/src/utils/metrics.rs:53-65`
 - severity: high — the operator cannot tell a healthy relay from a broken one; the headline tile and every rate read as dead while traffic flows
-- evidence: `sed -n '56p' crates/nostream-admin/src/utils/metrics.rs` → "status": "unavailable", (the unit test run in the lens's depth line pins it: degraded health in, "unavailable" out) (backticks omitted)
+- evidence: `grep -n 'fn unavailable_snapshot' crates/nostream-admin/src/utils/metrics.rs` → `53:pub fn unavailable_snapshot(now_ms: u64, health: &HealthSnapshot) -> Value {`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1317
 
-The ui lens reports the same defect as its F3 at `utils/metrics.rs:53-66`, so this is one block with its rendered consequence attached: `unavailable_snapshot` writes `"status": "unavailable"`, seven numeric keys at zero and `prometheus {available:false, error:"Prometheus query returned no data"}`, discarding the `health.status` argument and ignoring the counters the same process now has. The SYS and PROM cards read `[NULL]`, every Throughput and Events number reads `0`, and the banner "`[NULL] Metrics unavailable — Prometheus returned no data`" (`dashboard.js:253`, `:1594-1634`) sits over a relay that is serving. D5's own upgrade trigger ("when the relay grows accepted/rejected counters or a Prometheus endpoint") was met by ADR 0021 at this head, and the daemon already holds the handle (`main.rs:317-321`).
+The ui lens reports the same defect as F41, which cites `utils/metrics.rs:56` from the rendered side; each lens keeps its own block so the two measurements stay separate, and this block carries the ux lens's scope-row command rather than its `- evidence:` line, which is the same line print F41 quotes. `unavailable_snapshot` writes `"status": "unavailable"`, seven numeric keys at zero and `prometheus {available:false, error:"Prometheus query returned no data"}`, discarding the `health.status` argument and ignoring the counters the same process now has. The SYS and PROM cards read `[NULL]`, every Throughput and Events number reads `0`, and the banner "`[NULL] Metrics unavailable — Prometheus returned no data`" (`dashboard.js:253`, `:1594-1634`) sits over a relay that is serving. D5's own upgrade trigger ("when the relay grows accepted/rejected counters or a Prometheus endpoint") was met by ADR 0021 at this head, and the daemon already holds the handle (`main.rs:317-321`).
 
-### F25 the RDS Redis health card is a permanent fault naming a dependency the rewrite deleted
+### F26 the RDS Redis health card is a permanent fault naming a dependency the rewrite deleted
 
 - lens: ux
 - where: `crates/nostream-admin/src/utils/health.rs:66-73`
 - severity: medium — a permanent false fault on the first screen; every incident review starts by ruling it out
-- evidence: `sed -n '69p' crates/nostream-admin/src/utils/health.rs` → let redis = DependencyHealth { ok: false }; (backticks omitted)
+- evidence: `grep -n 'redis = DependencyHealth' crates/nostream-admin/src/utils/health.rs` → `69:    let redis = DependencyHealth { ok: false };`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1334
 
-The ui lens reports the same line as its F4, so one block: the cache is gone by design (ADR 0010 D2, "No Redis client is added; the cache is embedded"), so `redis` is `{ok:false}` unconditionally and `collect` can never return `ok` because it ANDs the two dependencies. The console's fourth health card, labelled "RDS Redis" (`dashboard.html:100-104`), is painted `[FAULT]` in the palette's strongest error treatment on every frame, and the system card is always `[WARN]` or `[NULL]`. An operator reads a permanent dependency failure they cannot clear and will hunt a Redis that is not part of the deployment.
+The ui lens reports the same line as F42; each lens keeps its block, and this block carries the ux lens's scope-row command rather than the line print F42 quotes. The cache is gone by design (ADR 0010 D2, "No Redis client is added; the cache is embedded"), so `redis` is `{ok:false}` unconditionally and `collect` can never return `ok` because it ANDs the two dependencies. The console's fourth health card, labelled "RDS Redis" (`dashboard.html:100-104`), is painted `[FAULT]` in the palette's strongest error treatment on every frame, and the system card is always `[WARN]` or `[NULL]`. An operator reads a permanent dependency failure they cannot clear and will hunt a Redis that is not part of the deployment.
 
-### F26 the worker ops panel is generated from the capture's worker model, so it shows rows that are not workers
+### F27 the worker ops panel is generated from the capture's worker model, so it shows rows that are not workers
 
 - lens: ux
 - where: `crates/nostream-admin/src/utils/workers.rs:56-100`
 - severity: medium — an operator reading the panel concludes half the workers are dead when they do not exist
-- evidence: `sed -n '80p' crates/nostream-admin/src/utils/workers.rs` → worker_type: "relay-monitor".to_owned(), (backticks omitted)
+- evidence: `sed -n '80p' crates/nostream-admin/src/utils/workers.rs` → `            worker_type: "relay-monitor".to_owned(),`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1318
 
 One "Client worker N" row is generated per CPU/tokio thread, one "DVM orchestrator N", and "Relay monitor (NIP-66)" whenever `nip66.enabled`. The rewrite forked no client workers (`WORKER_COUNT` selects runtime threads, ADR 0010 D3), only `maintenance` is ever published (`crates/nostreamd/src/admin_http.rs:109-115`), and `crates/nostreamd/src/workers.rs:18` says the relay-monitor worker "is issue #865's and is not registered here" — so the table shows rows that are not workers and, with NIP-66 on, a permanent red "Stale" row nothing can refresh.
 
-### F27 every settings write outside three prefixes reports hot-reload, and nothing reloads
+### F28 every settings write outside three prefixes reports hot-reload, and nothing reloads
 
 - lens: ux
 - where: `crates/nostream-admin/src/controllers/patch_settings.rs:34-42`
 - severity: high — the operator believes a moderation or limit change is in force while the relay still admits the banned pubkey; the settings view also re-reads and shows the new value, so nothing on the page contradicts the promise
-- evidence: `sed -n '41p' crates/nostream-admin/src/controllers/patch_settings.rs` → "hot-reload" (backticks omitted)
+- evidence: `sed -n '41p' crates/nostream-admin/src/controllers/patch_settings.rs` → `        "hot-reload"`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1319
 
 With `post_moderation_actions.rs:58-60` hard-coding the same three labels: the console says "Settings saved atomically with a backup. Changes will hot reload." (`dashboard.js:1516`) and "Limits updated." (`admin-moderation.js:148`), while the daemon builds `RelayConfig::from_settings` and `RateLimits::new(&settings, …)` once at start (`crates/nostreamd/src/main.rs:243`, `crates/nostream-relay/src/relay.rs:190`) and there is no reload seam — ADR 0014 D8 records it as "reported faithfully rather than acted on".
 
-### F28 the moderation activity endpoint answers three empty aggregates as if they were measurements
+### F29 the moderation activity endpoint answers three empty aggregates as if they were measurements
 
 - lens: ux
 - where: `crates/nostream-admin/src/controllers/get_moderation_stats.rs:82-84`
 - severity: medium — a false zero on the moderation page sends the operator looking for a quiet window instead of an unmeasured one
-- evidence: `sed -n '82p' crates/nostream-admin/src/controllers/get_moderation_stats.rs` → "topPublishingPubkeys": [], (backticks omitted)
+- evidence: `sed -n '82p' crates/nostream-admin/src/controllers/get_moderation_stats.rs` → `            "topPublishingPubkeys": [],`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1320
 
 The endpoint answers `200` with three empty aggregates by D4, and the console renders that as measurement: "No events in window." for both top tables and "No rate-limit hits recorded yet." (`admin-moderation.js:127`, `:94`). An operator investigating spam sees an idle relay, not an unmeasured one; the fix is a marker (`aggregatesAvailable:false`) rendered as "activity aggregation is not collected by this build", or the grouped aggregate itself.
 
-### F29 the ban form advertises an npub and refuses it, with a message that repeats the advertised form
+### F30 the ban form advertises an npub and refuses it, with a message that repeats the advertised form
 
 - lens: ux
 - where: `crates/nostream-admin/src/utils/moderation.rs:114-115`
 - severity: high — a moderator pasting the npub they have in hand cannot ban the pubkey, and the error asserts the input was the right shape
-- evidence: `sed -n '115p' crates/nostream-admin/src/utils/moderation.rs` → const PUBKEY_REQUIRED: &str = "pubkey is required and must be a 64-character hex pubkey or npub"; (backticks omitted)
+- evidence: `sed -n '115p' crates/nostream-admin/src/utils/moderation.rs` → `const PUBKEY_REQUIRED: &str = "pubkey is required and must be a 64-character hex pubkey or npub";`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1321
 
 The field is labelled "Pubkey or npub" (`dashboard.html:536`, and the client-side guard says "Enter a pubkey or npub to ban", `admin-moderation.js:168`) and the refusal repeats "or npub", but `is_hex_pubkey` accepts 64 lowercase hex characters only and `require_pubkey` (`:229-240`) returns that same npub-inclusive message for an npub. The capture decodes the npub first (`src/utils/admin-moderation.ts:231`, `parseRelayPubkey`); the rewrite has no bech32 decoder.
 
-### F30 the storage count is silently the last 24 hours, and the console renders it as the store's total
+### F31 the storage count is silently the last 24 hours, and the console renders it as the store's total
 
 - lens: ux
 - where: `crates/nostream-admin/src/utils/storage.rs:64-66`
 - severity: high — an audit answer is off by the store's whole history and nothing on the page says so
-- evidence: `sed -n '65p' crates/nostream-admin/src/utils/storage.rs` → let effective_since = since.unwrap_or(effective_until - DEFAULT_WINDOW_SECONDS); (backticks omitted)
+- evidence: `sed -n '65p' crates/nostream-admin/src/utils/storage.rs` → `    let effective_since = since.unwrap_or(effective_until - DEFAULT_WINDOW_SECONDS);`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1322
+With `since`/`until` absent the count is the last 86,400 s (`DEFAULT_WINDOW_SECONDS`); the reply carries `since`/`until` (`get_ops_storage_counts.rs:88-92`) and the console renders neither — `renderStorage` prints only `kinds` and `count` (`admin-ops.js:160-174`) under a column headed "Count", while the page calls the bounds "optional since/until unix seconds" (`dashboard.html:317`). The ux lens cites this range as `63-66`; line 63 is blank, so this citation starts at its first non-blank line, `64`, and says so here.
 
-With `since`/`until` absent the count is the last 86,400 s (`DEFAULT_WINDOW_SECONDS`); the reply carries `since`/`until` (`get_ops_storage_counts.rs:88-92`) and the console renders neither — `renderStorage` prints only `kinds` and `count` (`admin-ops.js:160-174`) under a column headed "Count", while the page calls the bounds "optional since/until unix seconds" (`dashboard.html:317`).
-
-### F31 the network-probes panel's only action fails silently, and its three refusals reach the operator as one string
+### F32 the network-probes panel's only action fails silently, and its three refusals reach the operator as one string
 
 - lens: ux
 - where: `crates/nostream-admin/src/controllers/post_network_health_run.rs:53-79`
 - severity: medium — the panel's one button fails silently forever and the operator cannot tell misconfiguration from an unimplemented feature
-- evidence: `sed -n '78p' crates/nostream-admin/src/controllers/post_network_health_run.rs` → "Probe run produced no results", (backticks omitted)
+- evidence: `sed -n '78p' crates/nostream-admin/src/controllers/post_network_health_run.rs` → `        "Probe run produced no results",`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1323
 
 A configured, valid run always answers `502 "Probe run produced no results"` because the probe is #865's stub, and the console discards the body and the status, printing only "manual probe failed" (`dashboard.js:757-762`). The three causes the controller already distinguishes — 409 "NIP-66 monitoring is disabled", 400 "No valid probe targets configured" with the invalid list, and the 502 — reach the operator as one string with no next step, and the empty state ("Enable NIP-66 relay monitoring to populate this panel") tells them to enable what may already be on. #1036 covers the missing probe behaviour, not the console's refusal to show the cause.
 
-### F32 every successful MCP tool call returns its payload only in structuredContent
+### F33 every successful MCP tool call returns its payload only in structuredContent
 
 - lens: ux
 - where: `crates/nostream-mcp/src/server.rs:1374-1385`
 - severity: high — for a whole class of MCP clients every answer is blank; the operator's agent cannot act on a success it cannot read
-- evidence: `sed -n '1382p' crates/nostream-mcp/src/server.rs` → result.structured_content = Some(payload); (backticks omitted)
+- evidence: `sed -n '1382p' crates/nostream-mcp/src/server.rs` → `    result.structured_content = Some(payload);`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1324
 
 MCP's own rule for a tool that returns structured content is that it SHOULD also return the serialized JSON in a `TextContent` block, precisely so older clients keep working; a client that reads `content` (every client before structured output existed) sees a successful result with nothing in it. The omission is deliberate and pinned by `a_success_carries_one_copy_of_the_payload` (`crates/nostream-mcp/tests/tool_payloads.rs:653-661`), which asserts `content.is_empty()` — so the fix changes that expectation as well as the envelope.
 
-### F33 reports_action on an unknown id answers a success-shaped no-op where delete_event names not_found
+### F34 reports_action on an unknown id answers a success-shaped no-op where delete_event names not_found
 
 - lens: ux
 - where: `crates/nostream-mcp/src/server.rs:933-935`
 - severity: medium — a triage call that did nothing reads as done, so the report stays actionable and the agent believes it acted
-- evidence: `sed -n '934p' crates/nostream-mcp/src/server.rs` → return Ok(json!({ "reports": [], "changed": 0 })); (backticks omitted)
+- evidence: `sed -n '934p' crates/nostream-mcp/src/server.rs` → `            return Ok(json!({ "reports": [], "changed": 0 }));`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1325
 
 An agent that passes the reported event's id (the mistake the description warns about) or a stale or typo'd id gets `{"reports": [], "changed": 0}` with `isError: false`, where the sibling `delete_event` names `outcome: "not_found"`. The two tools answer the same operator question and disagree about how a miss looks.
 
-### F34 list_events reports truncated without a continuation, so an enumerate request stops at 500 rows
+### F35 list_events reports truncated without a continuation, so an enumerate request stops at 500 rows
 
 - lens: ux
 - where: `crates/nostream-mcp/src/server.rs:680`
 - severity: medium — an "enumerate" request silently stops at 500 rows with no documented next call
-- evidence: `sed -n '1101p' crates/nostream-mcp/src/server.rs` → let truncated = slots >= page; (backticks omitted)
+- evidence: `sed -n '1101p' crates/nostream-mcp/src/server.rs` → `        let truncated = slots >= page;`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1326
 
 The reply says `truncated: true` when the page fills but offers no offset, cursor or `since` continuation and never says how to get the rest; rows are oldest first and capped at 500, so an agent asked to enumerate a larger store must invent a `since = last row's created_at` loop from the schema. #1267 is the invoice walk's ceiling, not this read.
 
-### F35 the migration CLI writes nothing until the last row, so a long copy is indistinguishable from a hang
+### F36 the migration CLI writes nothing until the last row, so a long copy is indistinguishable from a hang
 
 - lens: ux
 - where: `crates/nostream-cli/src/commands/migrate.rs:212-273`
 - severity: medium — the operator cannot tell a slow copy from a stuck one and may kill a run that is working
-- evidence: `sed -n '270p' crates/nostream-cli/src/commands/migrate.rs` → writeln!(out, "Migrated {total} rows in {ms} ms").map_err(write_failed)?; (backticks omitted)
+- evidence: `sed -n '270p' crates/nostream-cli/src/commands/migrate.rs` → `    writeln!(out, "Migrated {total} rows in {ms} ms").map_err(write_failed)?;`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1327
 
 The first stdout after the loop is "Migrated {total} rows in {ms} ms", and per-batch progress exists only inside `migration-manifest.json`; a resumed run prints only the rows this invocation wrote, as though that were the migration's size. ADR 0013 D8 defines the two closing lines and says nothing about progress.
 
-### F36 a failed migration does not say a re-run resumes, the one moment the operator needs it
+### F37 a failed migration does not say a re-run resumes, the one moment the operator needs it
 
 - lens: ux
 - where: `crates/nostream-cli/src/app.rs:840`
 - severity: medium — the recovery step exists and is documented everywhere except the moment it is needed
-- evidence: `sed -n '840p' crates/nostream-cli/src/app.rs` → CliError::Migrate(message) => (vec![format!("Migration failed: {message}")], 1), (backticks omitted)
+- evidence: `sed -n '840p' crates/nostream-cli/src/app.rs` → `        CliError::Migrate(message) => (vec![format!("Migration failed: {message}")], 1),`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1328
 
 The message names the table but never the state the operator is left in. The help and ADR 0013 both say a re-run resumes from the manifest, but the failure itself does not, so the operator who just watched it stop does not know a second run continues rather than restarts (or that a fresh `--target` is the only way to start over).
 
-### F37 the notification target cards' labels are not bound to their inputs
+### F38 the notification target cards' labels are not bound to their inputs
 
 - lens: ux
 - where: `resources/admin/assets/notifications.js:234-283`
 - severity: low — a screen-reader or keyboard operator cannot tell the notification fields apart
-- evidence: `sed -n '236p' resources/admin/assets/notifications.js` → urlLabel.textContent = 'Webhook URL' (backticks omitted)
+- evidence: `sed -n '236p' resources/admin/assets/notifications.js` → `    urlLabel.textContent = 'Webhook URL'`
 - dedupe: none — checked against 154 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
 - disposition: filed #1329
 
@@ -663,12 +673,10 @@ Each target card builds its labels as siblings of the inputs with no `for`/`id` 
 
 ## Lens: ui
 
-The ui lens read the console `nostream-admin` serves: `resources/admin/dashboard.html` (680 lines, 40,854 bytes) as `get_dashboard.rs` renders it, `resources/admin/assets/dashboard.css` (1,842 lines) and the six scripts the page loads (3,346 lines), plus the whole Rust rendering path — the page and asset handlers, the middleware that sets the CSP, the route table, the state's path accessors and the error wrapper. The page and its seven static files are byte-identical to the capture's, served from the rewrite's own router, and everything visible is `dashboard.css`: Bootstrap first, the capture's own rules, then a 944-line theme block appended last so those rules win, which re-points Bootstrap's own custom properties at the console palette. Seven findings: five below, and two that the ux lens recorded first and marked merged with this lens, which are blocks F24 and F25 in the ux section.
+The ui lens read the console `nostream-admin` serves: `resources/admin/dashboard.html` (680 lines, 40,854 bytes) as `get_dashboard.rs` renders it, `resources/admin/assets/dashboard.css` (1,842 lines) and the six scripts the page loads (3,346 lines), plus the whole Rust rendering path — the page and asset handlers, the middleware that sets the CSP, the route table, the state's path accessors and the error wrapper. The page and its seven static files are byte-identical to the capture's, served from the rewrite's own router, and everything visible is `dashboard.css`: Bootstrap first, the capture's own rules, then a 944-line theme block appended last so those rules win, which re-points Bootstrap's own custom properties at the console palette. Seven findings, all seven below: two shapes a default deployment can render no console through (a cwd-relative `resources/` root nothing checks, and a framework that lives only on a CDN), two the console shows wrong on the view it opens on (a fixed metrics failure state and a permanent Redis fault), one contrast failure on the three primary actions, and two cosmetic.
 
-**On this lens's findings.** The ui lens recorded its findings as prose, with no labelled lines, so each block below takes its `- where:` from the lens's own backticked citation, its `- severity:` band from this assembly's reading of the lens's wording, and its `- evidence:` in the reading form the lens's basis supports. That is the one place the record departs from "the block's values appear in the lens file" (the `## Review waves` rule): the values are the lens's own text or a restatement of it, never a new claim, and the lens file is the authority a reader should check them against.
-
-- command: `grep -c 'grafana-frame' resources/admin/dashboard.html` → 4 (the four panels F41 measures)
-- command: `grep -c '\.d-none' resources/admin/assets/dashboard.css` → 0 (the classes the markup depends on come only from the CDN stylesheet, F39)
+- command: `grep -n 'cwd.join("resources")' crates/nostreamd/src/main.rs` → `322:        cwd.join("resources"),`
+- command: `grep -c 'd-none\|table-responsive\|container-fluid\|visually-hidden' resources/admin/assets/dashboard.css` → `0` (the classes the markup depends on come only from the CDN stylesheet, F40)
 
 **Scope.** five rows over the console's markup, its theme block and button rules, the part of its script the snapshot and panel toggles live in, the page handler and the Grafana URL resolver. The rows cite the ranges the findings rest on; the depth line above says what the lens read whole.
 
@@ -680,60 +688,77 @@ path | lines | responsibility | command → output | quoted line
 | `crates/nostream-admin/src/controllers/get_dashboard.rs` | 107 | The page handler: reads the dashboard file per request and substitutes its six placeholders | `grep -n 'dashboard_path' crates/nostream-admin/src/controllers/get_dashboard.rs` → 68:    let path = state.dashboard_path(); | `let path = state.dashboard_path();` |
 | `crates/nostream-admin/src/utils/grafana.rs` | 89 | The Grafana base-URL resolver and the localhost fallback the frame URLs are built from | `grep -n 'DEFAULT_GRAFANA_URL' crates/nostream-admin/src/utils/grafana.rs` → 10:pub const DEFAULT_GRAFANA_URL: &str = "http://127.0.0.1:7777"; | `pub const DEFAULT_GRAFANA_URL: &str = "http://127.0.0.1:7777";` |
 
-### F38 the console's page and assets are read per request from a cwd-relative resources/ that nothing checks
-
+### F39 the console's page and assets are read, per request, from a cwd-relative `resources/` that nothing checks
 - lens: ui
 - where: `crates/nostreamd/src/main.rs:322`
-- severity: high — one missing file turns every console page into a 500 or a 404, and only the image's ADD keeps the eight files beside the defaults
-- evidence: reading — `crates/nostreamd/src/main.rs:311` takes the process cwd and `:322` hands `cwd.join("resources")` to the admin composer; the page handler reads `<resources>/admin/dashboard.html` at request time (`get_dashboard.rs:68-73`) and its error arm renders `500 {"error":"Internal Server Error"}`, while the asset handler answers `404 "Not Found"` (`get_asset.rs:53-57`)
-- dedupe: none — checked against 156 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
+- severity: high — a deployment that carries the settings defaults and not resources/admin/ serves the relay but no console at all: every console URL is a JSON 500 and every asset a plain-text 404.
+- evidence: `grep -n 'cwd.join("resources")' crates/nostreamd/src/main.rs` → `322:        cwd.join("resources"),`
+- dedupe: none — checked against 182 open issues (`gh issue list --state open --limit 400 --json number --jq length` → 182) and recon.md's 31-issue table
 - disposition: filed #1330
 
-There is no flag, no settings key, no env var and no `include_str!`: `--mcp-stdio` composes the same cwd-relative root (`mcp_stdio.rs:97`). A daemon cannot run without `<cwd>/resources/default-settings.yaml`, so the directory always exists by the time the console can be served, but nothing guarantees the console's eight files are in it — no start-up check names them, and the only thing currently keeping them there is the image's `ADD resources /app/resources`. `CONFIGURATION.md:115-116` states the requirement for the defaults file alone. Change: take the root from a flag or settings value, or embed the eight files; at minimum refuse to start with a named error rather than failing per request.
+`crates/nostreamd/src/main.rs:314,322` takes the process's working directory and hands `cwd.join("resources")` to the admin composer; that is the only source — no flag, no settings key, no env var, no `include_str!`, and `--mcp-stdio` composes the same cwd-relative root (`mcp_stdio.rs:97`). The page handler reads `<resources>/admin/dashboard.html` at request time (`get_dashboard.rs:68-73`) and its `Err` arm is a `HandlerError`, which renders `500 {"error":"Internal Server Error"}` (`with_admin_controller_request_handler.rs:34-38`); the asset handler answers `404 "Not Found"` (`get_asset.rs:53-57`). A daemon cannot run without `<cwd>/resources/default-settings.yaml` (`nostream-config/src/paths.rs:35`, a `DaemonError::Setup` at `main.rs:116-121`), so the directory always exists by the time the console can be served; the console's own files are the part nothing guarantees, and the only thing keeping them beside the defaults is the TypeScript image's `ADD resources /app/resources` (`Dockerfile:30`). `CONFIGURATION.md:115-116` writes the requirement down for the defaults file alone. It is invisible in the tree because the tests and the binary both run from it (`tests/common/mod.rs:44-46` builds `repo_root().join("resources")`). Change: take the root from a flag or settings value, or embed the files with `include_str!`; at minimum refuse to start with a named error rather than failing per request.
 
-### F39 the console's layout and its panel show/hide depend entirely on the jsdelivr Bootstrap, with no local fallback
-
+### F40 the page's layout and its two-panel show/hide depend entirely on the jsdelivr Bootstrap, which has no local fallback
 - lens: ui
 - where: `resources/admin/dashboard.html:10`
-- severity: medium — cut the CDN and the console renders both panels at once, loses every grid and scroll container, and prints its hidden captions
-- evidence: reading — `dashboard.css` defines none of the classes the markup depends on (0 occurrences of `.d-none`, `.table-responsive`, `.row`, `.col-`, `.container-fluid`, `.visually-hidden` and `.g-2` in its 1,842 lines), and the two top-level panels are made mutually exclusive by `d-none` alone: `#login-panel` carries `row justify-content-center` with no `d-none` (`dashboard.html:45`) and `#dashboard-panel` starts `d-none` with the script toggling both (`dashboard.js:356-391`)
-- dedupe: none — checked against 156 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
+- severity: high — cut the CDN (an egress firewall, an air-gapped box, an outage) and the console renders both panels at once, ungridded and unscrollable: the page is styled only while a third party answers.
+- evidence: `grep -c 'd-none\|table-responsive\|container-fluid\|visually-hidden' resources/admin/assets/dashboard.css` → `0` (and `dashboard.html:10` loads `bootstrap@5.2.3/dist/css/bootstrap.min.css` from `cdn.jsdelivr.net`)
+- dedupe: none — checked against 182 open issues (`gh issue list --state open --limit 400 --json number --jq length` → 182) and recon.md's 31-issue table
 - disposition: filed #1331
 
-An egress firewall, an air-gapped box or a CDN outage is enough, and no test fetches the page as a browser would, so CI cannot see it. Change: vendor `bootstrap.min.css` into `resources/admin/assets/` — the asset route already serves `.css` from there (`get_asset.rs:20-26`) and the CSP's `style-src 'self'` permits it — and point line 10 at the local file. Fonts can keep degrading to the fallbacks the stylesheet names; the framework cannot.
+`dashboard.css` defines none of what the markup depends on — 0 occurrences of `.d-none`, `.table-responsive`, `.row`, `.col-`, `.container-fluid`, `.visually-hidden` and `.g-2` in its 1,842 lines — and the two top-level panels are made mutually exclusive by `d-none` alone: `#login-panel` carries `row justify-content-center` with no `d-none` (`dashboard.html:45`) and `#dashboard-panel` starts `d-none` with the script toggling both (`dashboard.js:356-391`). Cut the CDN and the console renders both the sign-in card and the whole dashboard at once, the metric cards stack ungridded, every table loses its scroll container, and `visually-hidden` captions print as visible text. No test fetches the page as a browser would, so CI cannot see it. Change: vendor `bootstrap.min.css` into `resources/admin/assets/` — the asset route already serves `.css` from there (`get_asset.rs:20-26`) and the CSP's `style-src 'self'` permits it — and point `:10` at the local file; fonts can keep degrading to the fallbacks the stylesheet names (`dashboard.css:935-936`), the framework cannot.
 
-### F40 the console's primary action buttons fail WCAG AA contrast
-
+### F41 the default view reports a failure the process no longer has: zeroed counters and a permanent "Metrics unavailable" banner
 - lens: ui
-- where: `resources/admin/assets/dashboard.css:1481-1488`
-- severity: medium — the three affirmative actions on the page, Sign in included, are the least legible text on it for a low-vision operator
-- evidence: reading — white on `--pink` (`#ff2e88`) measures 3.50 : 1 and white on `--pink-hi` (`#ff4f9c`, the hover) 3.07 : 1, against the 4.5 : 1 WCAG 2.1 AA asks for normal text, and `#login-button` is 0.82 rem (12.3 px) while its two siblings are 0.72 rem (10.8 px)
-- dedupe: none — checked against 156 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
+- where: `crates/nostream-admin/src/utils/metrics.rs:56`
+- severity: high — the console's opening view is a fixed failure state, so a healthy relay and a broken one look identical and the surface carries no signal; the operator learns to ignore the one banner that should mean something.
+- evidence: `sed -n '56p' crates/nostream-admin/src/utils/metrics.rs` → `        "status": "unavailable",`
+- dedupe: none — checked against 182 open issues (`gh issue list --state open --limit 400 --json number --jq length` → 182) and recon.md's 31-issue table; the ux lens reached the same block independently and #1317 carries both
+- disposition: filed #1317
+
+Same defect as F25, which records the ux lens's side of it; this block is the rendered consequence. The metrics view is the view the console opens on (`dashboard.js:373-391`), and its numbers come from the `/admin/metrics` SSE snapshot, hardcoded as the capture's failure shape: seven keys at `0` (`utils/metrics.rs:40-46`) and `"status":"unavailable"`, `prometheus.available:false` (`:53-66`). The console renders exactly that — the system card `[NULL]` (`dashboard.js:1597-1602`), the Prometheus card `[NULL]`, and a banner pinned to the top of the view, `[NULL] Metrics unavailable — Prometheus returned no data.` (`dashboard.js:252-256`), over a durable strip of `0`s. The premise no longer holds: the relay counts what the strip asks for — `nostream_events_accepted_total`, `nostream_events_rejected_total`, `nostream_connections_active` (`crates/nostream-relay/src/metrics.rs:64-76`, the exposition ADR 0021 introduced) — and the daemon already holds the handle it would need (`main.rs:317-321` passes `Arc::clone(relay.metrics())` into `prometheus_metrics_from_env`). Change: fill `eventsAcceptedTotal`, `eventsRejectedTotal` and `activeConnections` from `RelayMetrics` and keep `unavailable` only for the parts that genuinely have no source (CPU, memory, the Grafana Prometheus queries).
+
+### F42 the "RDS · Redis" card is a permanent `[FAULT]`, in the palette's strongest error treatment, naming a dependency the rewrite deleted
+- lens: ui
+- where: `resources/admin/dashboard.html:101`
+- severity: medium — a permanent false fault on the first screen; every incident review starts by ruling it out, and "Redis" names nothing an operator can go and inspect.
+- evidence: `sed -n '69p' crates/nostream-admin/src/utils/health.rs` → `    let redis = DependencyHealth { ok: false };`
+- dedupe: none — checked against 182 open issues (`gh issue list --state open --limit 400 --json number --jq length` → 182) and recon.md's 31-issue table; the ux lens reached the same block independently and #1334 carries both
+- disposition: filed #1334
+
+Same defect as F26, which records the ux lens's side of it. `resources/admin/dashboard.html:101-102` renders a card labelled `RDS Redis`; the health collector sets `redis: { ok: false }` unconditionally (`utils/health.rs:69`), so `status` can never be `"ok"` (`:73-77`); the console maps `redis.ok === false` to `status-down` (`dashboard.js:1613-1618`), which is pink bold text on the pink-tinted danger card (`dashboard.css:1333-1351`), and the system card is consequently always `[WARN]`/`[NULL]`. Redis is gone by design (ADR 0010; ADR 0014 D2 records the false field as deliberate "because the cache is gone"), but the rendered consequence was not budgeted for: a permanent alarm is indistinguishable from no alarm. Change: drop the card and the `redis` field from the snapshot (the console degrades cleanly — `snapshot.health?.redis?.ok` is an optional chain), or render it in `--muted` as "not used in this build" and let `status` be `"ok"` when the store answers.
+
+### F43 the console's primary action buttons fail AA contrast, on the first screen an operator sees
+- lens: ui
+- where: `resources/admin/assets/dashboard.css:1487`
+- severity: medium — the three affirmative actions on the console are its least legible text (3.50:1, 3.07:1 on hover, against AA's 4.5:1), and one of them is the Sign in button.
+- evidence: `sed -n '1487p' resources/admin/assets/dashboard.css` → `  color: #fff;` (inside the `background: var(--pink)` rule at `:1481-1488`); relative-luminance measurement `white on #ff2e88 3.50:1` / `white on #ff4f9c 3.07:1`
+- dedupe: none — checked against 182 open issues (`gh issue list --state open --limit 400 --json number --jq length` → 182) and recon.md's 31-issue table
 - disposition: filed #1332
 
-The three selectors are the Sign in button, the settings Apply button and the notifications Save button. Change: dark text on the pink fill (`--bg` `#08080a` on `#ff2e88` measures 5.72 : 1 and stays in the palette), or darken the fill until white clears 4.5 : 1, and keep the hover state above the threshold too — `--pink-hi` moves the wrong way.
+`dashboard.css:1481-1488` is `background: var(--pink)` (`#ff2e88`) with `color: #fff`: measured 3.50 : 1. The hover state `:1490-1496` uses `--pink-hi` (`#ff4f9c`, `:917`) with the same white: 3.07 : 1. WCAG 2.1 AA asks 4.5 : 1 for normal text, and this text is small — `#login-button` is 0.82 rem (12.3 px, `:1498-1501`) and its two siblings 0.72 rem (10.8 px, `.btn-console`, `:1441-1448`). The three selectors are the Sign in button, the settings Apply button and the notifications Save button: the only affirmative actions on the page, each the least legible text on it. Change: dark text on the pink fill — `--bg` `#08080a` on `#ff2e88` measures 5.72 : 1 and stays in the palette — or darken the fill until white clears 4.5 : 1, and keep the hover state above the threshold too, since `--pink-hi` moves the wrong way.
 
-### F41 four Grafana iframes point at a fallback http://127.0.0.1:7777, so a console with no Grafana shows four error pages
-
+### F44 four Grafana panels are embedded from a fallback `http://127.0.0.1:7777`, so a console with no Grafana shows four browser error pages
 - lens: ui
-- where: `resources/admin/dashboard.html:182-200`
-- severity: medium — the default view carries four browser error pages above the health cards, and the header's Grafana button points at the same dead URL
-- evidence: reading — `dashboard.js:341-348` sets every frame's `src` from `grafanaPanelUrl`, whose base falls back to `DEFAULT_GRAFANA_URL` (`utils/grafana.rs:10`, `:15-21`), and the CSP deliberately allows that origin; no Grafana is part of the default deployment
-- dedupe: none — checked against 156 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
+- where: `crates/nostream-admin/src/utils/grafana.rs:10`
+- severity: low — confined to one panel grid on the default view, but it is four error boxes above the health cards for every operator who never configured Grafana, which is the default.
+- evidence: `grep -n 'pub const DEFAULT_GRAFANA_URL' crates/nostream-admin/src/utils/grafana.rs` → `10:pub const DEFAULT_GRAFANA_URL: &str = "http://127.0.0.1:7777";`
+- dedupe: none — checked against 182 open issues (`gh issue list --state open --limit 400 --json number --jq length` → 182) and recon.md's 31-issue table
 - disposition: filed #1333
 
-The four panels are 380 px tall (300 px under 768 px) and sit above the health cards on the view the console opens on. Change: render the panel grid only when the settings carry a `grafana.*` base URL; otherwise show the muted empty-state card the console already has for network probes (`#network-health-empty`, `dashboard.html:235`).
+`resources/admin/dashboard.html:182-200` holds four `.grafana-frame` iframes (`Events per sec`, `Connections`, `Memory`, `CPU`); `dashboard.js:341-348` sets every frame's `src` to `grafanaPanelUrl(panelId)` as soon as the dashboard is shown; the base URL falls back to `DEFAULT_GRAFANA_URL` (`utils/grafana.rs:10`, `:15-21`) and the CSP deliberately allows that origin (`frame-src`, `admin_enabled_middleware.rs:36-39`). With no Grafana deployed — the default, and the rewrite's normal state — the console renders four 380 px panels (300 px under 768 px, `dashboard.css:883-888`) containing the browser's "connection refused" page, above the health cards on the default view; the header's Grafana button (`dashboard.html:40`) points at the same dead URL. Change: render the panel grid only when the settings carry a `grafana.*` base URL, otherwise show the muted empty-state card the console already has for network probes (`#network-health-empty`, `dashboard.html:235`).
 
-### F42 one literal colour where the token exists
-
+### F45 one literal colour where the token exists (the only literal that duplicates a token)
 - lens: ui
 - where: `resources/admin/assets/dashboard.css:1217`
-- severity: low — a palette change in the token block will not reach the metric-card hover, so one surface keeps the old colour
-- evidence: reading — `#111115` at `dashboard.css:1217` is exactly `--panel-2` (`dashboard.css:907`); every other surface in the theme block goes through `var()`, bar the deliberate absolute `#000` and `#fff`
-- dedupe: none — checked against 156 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
-- disposition: accepted-risk — a single hover colour that is correct today, with no reader-visible consequence until the palette moves; a maintainer tidies it with the next theme change rather than opening an issue for it
+- severity: low — invisible today; it is the one place the palette can drift from its own token, and a one-line fix now keeps the theme block's rule intact.
+- evidence: `sed -n '1217p;906p' resources/admin/assets/dashboard.css` → `  background: #111115;` / `  --panel-2: #111115;`
+- dedupe: none — checked against 182 open issues (`gh issue list --state open --limit 400 --json number --jq length` → 182) and recon.md's 31-issue table
+- disposition: accepted-risk — a hover fill that spells out `--panel-2`; cosmetic, invisible until the palette changes, and the substitution is one line whenever the theme is next touched
 
-**Not read by this lens.** `spark-field.js`, the stylesheet beyond the token block, every `@media` block and the status, button, form, table and navigation regions, `admin-trust.js` below the diagnostics preview wiring, `notifications.js`, `patch_notifications.rs`'s persistence body, the admin controllers the console does not call on the default view, the MCP test suite, ADR 0020, and every `nostream-cli` command. No browser session, no screenshot and no dev server: the harness provides no browser, so F39 and F41 in particular rest on reading the CSS and the markup.
+`dashboard.css:1217` is `.metric-card:hover { background: #111115; }`, and `#111115` is exactly `--panel-2` (`dashboard.css:906`). Every other surface in the theme block goes through `var()`, bar the deliberate absolute `#000`/`#fff`. Change: `background: var(--panel-2)`, so a palette change in the token block reaches the hover too.
+
+**Not read by this lens.** `spark-field.js`, the stylesheet beyond the token block, every `@media` block and the status, button, form, table and navigation regions, `admin-trust.js` below the diagnostics preview wiring, `notifications.js`, `patch_notifications.rs`'s persistence body, the admin controllers the console does not call on the default view, the MCP test suite, ADR 0020, and every `nostream-cli` command. No browser session, no screenshot and no dev server: the harness provides no browser, so F40 and F44 in particular rest on reading the CSS and the markup.
 
 **Notes, not findings.** One theme, not two: the stylesheet maps `[data-theme='light']` and `[data-theme='dark']` to the same palette, so contrast collapses to the one measurement above. Phone width survives by reading: the viewport is device-width, the widest fixed width is a 224 px nav drawer, all eight tables sit inside `.table-responsive`, and no horizontal-overflow hazard was found — a rendering would be the proof and there is none. Status is not carried by colour alone: each indicator sets a bracket label beside an `aria-hidden` LED. Micro-type is thin on a phone (0.58 rem in places), which is the capture's, so a decision rather than a defect. Only one styled surface exists: the six document handlers stay Phase-1 stubs and no route mounts them. The keyboard can reach the off-canvas drawer, which the ux lens owns. `get_dashboard.rs:86` answers `text/html; charset=utf8`, a valid WHATWG label, so no rendering consequence.
 
@@ -744,10 +769,10 @@ The mode is `nostreamd --mcp-stdio` with exactly one of `--admin-token-file` or 
 The credential is a closed document: `{"scopes": ["write"]}`, `scopes` optional, any other key refused, any scope other than write refused naming the accepted set (`credential.rs:92-128`). Read is not a scope — every accepted document reads — and `SCOPE_WRITE` covers exactly the five mutating tools (`server.rs:143-167`, table at `:204-275`). The file rule is no group or other permission (`0o077`), the usual mode `0o600`, and a `4 * 1024`-byte cap applied twice: on the metadata both forms already hold, and on the read itself one byte past the cap (`credential.rs:44`, `:55`, `:250-293`). The file form re-reads on every call, so a rewrite or a deletion is the revocation, and the eleven cases assert the deleted document refuses all fourteen tools and writes nothing (`crates/nostream-mcp/tests/auth.rs:72`).
 
 - command: `cargo test -p nostream-mcp --test auth` → `test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s`
-- findings: F19, F32, F33, F34
+- findings: F19, F33, F34, F35
 - residual risk: the gate authenticates possession of a file, not a per-client identity, so every client on one stdio pipe shares the document's scopes; revocation is immediate for the file form and needs a restart for the descriptor form.
 
-The eleven cases pin the gate, the scope table and the two delivery forms; what they do not cover is a document owned by another user (F19, which needs a root-run door and a foreign path), and the shape of what a successful call returns — the payload lives only in `structuredContent` (F32), a miss on `reports_action` looks like success (F33), and a truncated `list_events` names no continuation (F34). Those three are the same door's operator-visible half and are the ux lens's findings, not defects of the gate.
+The eleven cases pin the gate, the scope table and the two delivery forms; what they do not cover is a document owned by another user (F19, which needs a root-run door and a foreign path), and the shape of what a successful call returns — the payload lives only in `structuredContent` (F33), a miss on `reports_action` looks like success (F34), and a truncated `list_events` names no continuation (F35). Those three are the same door's operator-visible half and are the ux lens's findings, not defects of the gate.
 
 Citations for this surface: `crates/nostream-mcp/src/credential.rs:44`, `crates/nostream-mcp/src/credential.rs:278`, `crates/nostream-mcp/src/server.rs:1305`, `crates/nostream-mcp/tests/auth.rs:72`. The `--test auth` run above is the security lens's measurement in this round; this host has no Rust toolchain (`command -v cargo` prints nothing), so the assembly did not re-run it.
 
@@ -769,10 +794,10 @@ The seam is two traits and the rows they move: `MigratedTable` (nine tables, two
 
 The target refusals are `refuse_unsafe_target` (`migrate.rs:808-905`): a symlinked target, `lmdb` or `data.mdb`; an owner other than the run's euid; a non-directory; any group or other write bit at `migrate.rs:862`; then `refuse_swappable_ancestry` walks every ancestor and refuses a writable non-sticky one and an ancestor owned by neither the caller nor root (`migrate.rs:928-1000`). `create_target` creates the chain `0o700` (`migrate.rs:1089`), judges it again, and pins the directory inode; the store is opened through `/proc/self/fd/<n>` where procfs answers and the operator's device and inode are re-checked after the open. The manifest is written 0600 through an exclusively created temporary file and synced before and after the rename — it records `invite_codes.after`, a bearer code.
 
-Resumability is per table with the cursor, row count and checksum in the manifest; a crash between the store commit and the manifest replace replays at most one batch, and every write in it is a put of the source's own key and value (D5). It is proven by construction and by a comment, not by an executing test: no test drives `migrate_with` or `verify_with`, and the one test that replays a batch is `#[ignore]`d behind `PARITY_ADMIN_URL` (F17). What the verification pass proves is the target against the manifest, not the source against the target (F18). The running-daemon question has a documented answer rather than a lock: D9 says the relay must be stopped, and the operator is the control.
+Resumability is per table with the cursor, row count and checksum in the manifest; a crash between the store commit and the manifest replace replays at most one batch, and every write in it is a put of the source's own key and value (D5). It is proven by construction and by a comment, not by an executing test: no test drives `migrate_with` or `verify_with`, and the one test that replays a batch is `#[ignore]`d behind `PARITY_ADMIN_URL` (F18). What the verification pass proves is the target against the manifest, not the source against the target (F19). The running-daemon question has a documented answer rather than a lock: D9 says the relay must be stopped, and the operator is the control.
 
 - command: `grep -n 'if mode & 0o022 != 0' crates/nostream-cli/src/commands/migrate.rs` → `862:        if mode & 0o022 != 0 {`
-- findings: F11, F17, F18
+- findings: F11, F18, F19
 - residual risk: a copy over a live source can drop a row inserted behind the cursor and never re-read a table marked complete; D9's operator precondition is the only control for it.
 
 Citations for this surface: `crates/nostream-storage/src/migration.rs:149`, `crates/nostream-cli/src/commands/migrate.rs:862`, `crates/nostream-cli/src/commands/migrate.rs:1089`.
@@ -781,14 +806,14 @@ Citations for this surface: `crates/nostream-storage/src/migration.rs:149`, `cra
 
 `LmdbEnv::open` creates the store directory with `DirBuilder::new().recursive(true).mode(0o700)` (`crates/nostream-storage/src/backend.rs:96-119`, the `0o700` at `:105`) and opens the environment through the crate's one `unsafe` block with `map_size` and `max_readers`, passing only `READ_ONLY` for the verify opener. heed passes 0600 to `mdb_env_open`, so `data.mdb` and `lock.mdb` are 0600 whatever the umask. The measured fresh store, under umask 022, is `700 d` on the root and on `lmdb`, `600 f` on `data.mdb` and `lock.mdb`, and `644 f` on `search-index.lock`.
 
-The `search-index.lock` file is the exception and F20's subject: `lock_rebuild_file` (`crates/nostream-storage/src/lmdb/mod.rs:282-290`) opens it through an `OpenOptions` chain at `lmdb/mod.rs:284-288` with `create(true).truncate(false).write(true)` and no `.mode`, so it takes the umask — measured `644` under umask 022, beside the store's own `700` directories and `600` LMDB files. It holds no data and sits inside the 0700 directory, so nothing is exposed today; the defect is that the crate's rule is a create-time comment with no test on any file mode.
+The `search-index.lock` file is the exception and F17's subject: `lock_rebuild_file` (`crates/nostream-storage/src/lmdb/mod.rs:282-290`) opens it through an `OpenOptions` chain at `lmdb/mod.rs:284-288` with `create(true).truncate(false).write(true)` and no `.mode`, so it takes the umask — measured `644` under umask 022, beside the store's own `700` directories and `600` LMDB files. It holds no data and sits inside the 0700 directory, so nothing is exposed today; the defect is that the crate's rule is a create-time comment with no test on any file mode.
 
-- dismissed: search-index.lock's 644 as a data exposure — the file holds no data and sits inside the 0700 directory, so the wider mode is filed as the invariant gap F20 records, not as a leak.
+- dismissed: search-index.lock's 644 as a data exposure — the file holds no data and sits inside the 0700 directory, so the wider mode is filed as the invariant gap F17 records, not as a leak.
 
-The 0700 rule is also create-time only: a pre-existing `lmdb` directory keeps its mode (measured, a `777 d …/lmdb` opens successfully and stays 0777) and a symlinked `lmdb` is followed rather than refused (measured, `lrwxrwxrwx … /tmp/045-store-sym2/lmdb -> /tmp/045-real2`, with the store's files created under the link's target). The migration tool refuses both shapes (`crates/nostream-cli/src/commands/migrate.rs:824-870`), so the two openers disagree about the same directory; that is F11, measured from the opener side in this surface.
+The 0700 rule is also create-time only: a pre-existing `lmdb` directory keeps its mode (measured, a `777 d …/lmdb` opens successfully and stays 0777) and a symlinked `lmdb` is followed rather than refused (measured, `lrwxrwxrwx … /tmp/045-store-sym2/lmdb -> /tmp/045-real2`, with the store's files created under the link's target). The migration tool refuses both shapes (`crates/nostream-cli/src/commands/migrate.rs:824-870`), so the two openers disagree about the same directory; that is F11 and F21, measured from the opener side in this surface.
 
 - command: `find /tmp/045-store-fresh -printf '%m %y %p  '` → `700 d /tmp/045-store-fresh  700 d /tmp/045-store-fresh/lmdb  644 f /tmp/045-store-fresh/lmdb/search-index.lock  600 f /tmp/045-store-fresh/lmdb/data.mdb  600 f /tmp/045-store-fresh/lmdb/lock.mdb`
-- findings: F11, F20
+- findings: F11, F20, F21
 - residual risk: the store directory is the only barrier for the two 0600 files, and it is not re-checked after the first creation, so the 0700 claim holds only for a store this process created.
 
 Citations for this surface: `crates/nostream-storage/src/backend.rs:105`, `crates/nostream-storage/src/lmdb/mod.rs:284-288`, `crates/nostream-storage/src/lmdb/mod.rs:1470`. The `find` above was re-run in this assembly against the store the security lens built; the two `find` runs on the loose and symlinked stores printed `777 d /tmp/045-store-loose/lmdb` and the symlink target `lrwxrwxrwx … -> /tmp/045-real2`.
@@ -822,7 +847,7 @@ Every number below was opened by this row, deduped against the open list first: 
 | [#1319](https://github.com/cameri/nostream/issues/1319) | high | ux | `crates/nostream-admin/src/controllers/patch_settings.rs:34-42` |
 | [#1320](https://github.com/cameri/nostream/issues/1320) | medium | ux | `crates/nostream-admin/src/controllers/get_moderation_stats.rs:82-84` |
 | [#1321](https://github.com/cameri/nostream/issues/1321) | high | ux | `crates/nostream-admin/src/utils/moderation.rs:114-115` |
-| [#1322](https://github.com/cameri/nostream/issues/1322) | high | ux | `crates/nostream-admin/src/utils/storage.rs:63-66` |
+| [#1322](https://github.com/cameri/nostream/issues/1322) | high | ux | `crates/nostream-admin/src/utils/storage.rs:64-66` |
 | [#1323](https://github.com/cameri/nostream/issues/1323) | medium | ux | `crates/nostream-admin/src/controllers/post_network_health_run.rs:53-79` |
 | [#1324](https://github.com/cameri/nostream/issues/1324) | high | ux | `crates/nostream-mcp/src/server.rs:1374-1385` |
 | [#1325](https://github.com/cameri/nostream/issues/1325) | medium | ux | `crates/nostream-mcp/src/server.rs:933-935` |
@@ -831,9 +856,9 @@ Every number below was opened by this row, deduped against the open list first: 
 | [#1328](https://github.com/cameri/nostream/issues/1328) | medium | ux | `crates/nostream-cli/src/app.rs:840` |
 | [#1329](https://github.com/cameri/nostream/issues/1329) | low | ux | `resources/admin/assets/notifications.js:234-283` |
 | [#1330](https://github.com/cameri/nostream/issues/1330) | high | ui | `crates/nostreamd/src/main.rs:322` |
-| [#1331](https://github.com/cameri/nostream/issues/1331) | medium | ui | `resources/admin/dashboard.html:10` |
-| [#1332](https://github.com/cameri/nostream/issues/1332) | medium | ui | `resources/admin/assets/dashboard.css:1481-1488` |
-| [#1333](https://github.com/cameri/nostream/issues/1333) | medium | ui | `resources/admin/dashboard.html:182-200` |
+| [#1331](https://github.com/cameri/nostream/issues/1331) | high | ui | `resources/admin/dashboard.html:10` |
+| [#1332](https://github.com/cameri/nostream/issues/1332) | medium | ui | `resources/admin/assets/dashboard.css:1487` |
+| [#1333](https://github.com/cameri/nostream/issues/1333) | low | ui | `crates/nostream-admin/src/utils/grafana.rs:10` |
 | [#1334](https://github.com/cameri/nostream/issues/1334) | medium | ux | `crates/nostream-admin/src/utils/health.rs:66-73` |
 ## Not covered
 
@@ -853,7 +878,7 @@ What this review does not vouch for, because the sandbox cannot prove it:
 - `scripts/storage-parity.sh` cannot run: `docker info` exits 1 (no Docker daemon), and there is no `node_modules`, so it has no `CUCUMBER_BIN` either.
 - The nine ignored tests are Postgres and TLS: eight need `PARITY_ADMIN_URL` (`clean_up::postgres_arm`, `migration_pg` twice, `migrations`, `parity` five times) and one `PARITY_TLS_ADMIN_URL`. They are the only executing proof of the Postgres arms.
 - The TLS parity leg runs in no workflow (#1201), so no CI run closes that gap.
-- Any claim that would need a live Postgres is a code reading: F3's LIKE over-match, F12's transaction, and every Postgres arm the architecture lens cites. F3 says so on its evidence line; F17 and F18 say so in the migration surface.
+- Any claim that would need a live Postgres is a code reading: F3's LIKE over-match, F12's transaction, and every Postgres arm the architecture lens cites. F3 says so on its evidence line; F18 and F19 say so in the migration surface.
 - The performance lens measured functions in isolation and did not run the bench rig: no end-to-end throughput claim appears in this record.
 - The ux and ui lenses opened no browser: no flow was walked and no page was rendered, so every console finding rests on the markup, the CSS and the Rust that serves them.
 - The two crate suites are the behaviour oracle, not the workspace suite: the workspace run's eight `query_limits` failures are environmental and are not a finding.
