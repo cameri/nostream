@@ -353,7 +353,7 @@ The MCP payload-ceiling signal (#1267/#1268) is present at this head: `offset_bo
 - severity: low — search-index.lock is the one in-store file created without a mode, so it is 0644 under umask 022; it holds no data and sits inside the 0700 directory, but the crate's 0600-for-store-files invariant is unenforced and no test asserts it
 - evidence: reading — crates/nostream-storage/src/lmdb/mod.rs:284-288 opens search-index.lock through OpenOptions::new().create(true).truncate(false).write(true) with no .mode(), so the file takes the umask; measured 644 under umask 022 beside 700 directories and 600 LMDB files, with the find in the LMDB surface
 - dedupe: none — checked against 149 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
-- disposition: filed #1314
+- disposition: filed #1316
 The chain at lmdb/mod.rs:284-288 is `create(true).truncate(false).write(true).open(&lock_path)` with no `.mode`, so the file takes the umask; measured `644 f …/lmdb/search-index.lock` beside `700 d` directories and `600 f` LMDB files on a fresh store. Nothing is readable today because the file is empty of data and its parent is 0700, and the file is a lock, not a credential; the defect is that the crate's rule ("the store directory holds the whole dataset, so it is the owner's alone", lmdb/mod.rs:1462-1470) is a create-time comment with no test on any file mode (`grep -rn 0o600 crates/nostream-storage/src` finds nothing in the crate's src). One `.mode(0o600)` on the chain plus an assertion in `the_store_directory_is_the_owners_alone` closes it. Open #1187 is the same class on a different file (the admin audit log, created 0644); it does not name this site, so this finding is not linked to it, but a fix may cite it as the pattern.
 
 ### F18 the migration's copy and verify loops have no executing test
@@ -362,7 +362,7 @@ The chain at lmdb/mod.rs:284-288 is `create(true).truncate(false).write(true).op
 - severity: low — the copy and verify loops have no executing test: migrate_with and verify_with are driven by nothing that runs here and the Postgres replay target is ignored, so a cursor or checksum regression reaches a cutover unmeasured
 - evidence: `grep -n 'pub async fn migrate_with' crates/nostream-cli/src/commands/migrate.rs` → 153:pub async fn migrate_with(
 - dedupe: none — checked against 149 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
-- disposition: filed #1315
+- disposition: filed #1314
 The fourteen in-file tests cover the target refusals, the pin and the checksum arithmetic (migrate.rs:1245-1700); none drives `migrate_with` or `verify_with`. The one test that replays a batch and folds the checksum is `crates/nostream-storage/tests/migration_pg.rs`, which is `#[ignore]`d and needs PARITY_ADMIN_URL, so it runs in CI's storage job and nowhere a CLI change is developed. Resumability is therefore proven by construction and by a comment (the batch commits first, the manifest is replaced second, every write is a put of the source's key and value), not by a case that kills a run mid-table and resumes it. The security relevance is the cutover: a cursor that skips a batch or a checksum that folds the same row twice is exactly the class the manifest exists to catch, and no test that runs here would fail. #1176 is a different test (the pin swap), so this is filed rather than linked.
 
 ### F19 the verify pass proves the store matches the manifest, not the source
@@ -380,7 +380,7 @@ The manifest's rows and checksum are folded from the same batches the store rece
 - severity: low — the token document's mode check never compares its owner to the daemon's euid; a root-run door accepts another user's 0600 document and that owner can widen it to write, though only a root-run door with a foreign-owned path is exposed
 - evidence: `grep -n 'if mode & GROUP_OR_OTHER != 0' crates/nostream-mcp/src/credential.rs` → 278:    if mode & GROUP_OR_OTHER != 0 {
 - dedupe: none — checked against 149 open issues (gh issue list --state open --limit 400 --json number) and the 31 at recon.md:253-283
-- disposition: filed #1316
+- disposition: filed #1315
 `checked` judges type, permission bits and size only (credential.rs:273-292); the refusal text claims "no one but its owner can read or rewrite it", but the owner it names is never compared to the process. The file form re-reads the document on every call, so this is a live grant: an owner other than the daemon's euid can rewrite `{"scopes":["write"]}` between a read call and a write call. The exposure needs a root-run `--mcp-stdio` pointed at a file another user owns (a non-root daemon cannot open a foreign 0600 file at all, which is the fail-closed half), so it is low, not high. The code comment calls this a shortcut that "needs a dependency this crate was not given" (credential.rs:218-221); that reason is not true at the workspace level — the CLI's migration target reads the same fact from `/proc/self/status` with no dependency (migrate.rs:817 `effective_uid`) and refuses a target owned by another uid (migrate.rs:844-853). Reuse that helper or move it to a shared crate, and add a case beside `a_group_readable_descriptor_refuses_to_start` in tests/auth.rs.
 
 ### F21 the store's `0700` directory rule is create-time only, and a symlinked `lmdb` directory is followed
