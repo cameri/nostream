@@ -7,6 +7,7 @@
         "src/import-events.ts!",
         "src/cli/index.ts!",
         "src/scripts/benchmark-queries.ts!",
+        "src/scripts/bench-gate.ts!",
         "knexfile.js!"
       ],
       "project": [
