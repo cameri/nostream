@@ -235,6 +235,16 @@ issues no `INSERT`, `UPDATE`, `DELETE` or DDL against the source
 (`crates/nostream-storage/src/postgres/migration.rs:8-11`). The Postgres store after a migration
 is the store that was there before it.
 
+That is lossless only **until the LMDB-backed daemon accepts its first write.** From that moment
+the two stores diverge: Postgres keeps the state the copy read, and an event, soft delete, report
+action or console write the LMDB relay accepted afterwards exists only in LMDB. Restarting on
+Postgres therefore serves the older state, not the one the relay had been serving. Nothing copies
+the other way — the tool's one direction is Postgres to LMDB
+(`crates/nostream-storage/src/postgres/migration.rs:8-11`) and `migrate` has one subcommand
+(`crates/nostream-cli/src/app.rs:684`) — so an operator who rolls back after that must either
+reconcile the newer writes into the Postgres store by hand or decide explicitly that they are
+discarded. The rollback does not do it for them, and neither store is opened by it.
+
 So rollback is a settings change and a restart:
 
 1. stop the daemon;
