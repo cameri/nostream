@@ -377,23 +377,38 @@ daemon setup failed: NOSTREAM_ADMIN_TOKEN is retired: a console session token do
 exit 1
 ```
 
-With a 0600 document, the mode serves. Two JSON-RPC lines on stdin, the handshake and the tool
-list:
+With a 0600 document and a store it can open, the mode serves: two JSON-RPC lines on stdin, the
+handshake and the tool list. A `tools/list` reply carries each tool's description and schema, so
+the transcript prints the names:
 
 ```
-$ printf '%s\n%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize",...}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-    | nostreamd --mcp-stdio --admin-token-file /tmp/046-scratch/token-0600.json
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"nostream","version":"0.1.0"},"instructions":"The nostream admin MCP server. ..."}}
-{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"delete_event",...},{"name":"get_event",...}, ...]}}
+$ printf '%s\n%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+    | NOSTR_CONFIG_DIR=/tmp/046-scratch/cfg nostreamd --mcp-stdio --data-dir /tmp/046-scratch/data \
+        --admin-token-file /tmp/046-scratch/token-0600.json 2>/dev/null \
+    | grep '"id":2' | grep -o '"name":"[a-z_]*"' | cut -d'"' -f4
+delete_event
+get_event
+invoices_get
+invoices_list
+list_events
+maintenance_last_run
+maintenance_run
+relay_status
+reports_action
+reports_list
+settings_get
+settings_set
+user_admin
+user_get
 exit 0
 ```
 
-The list is the fourteen tools ADR 0014 (D19) fixes, in the server's own order:
-`delete_event`, `get_event`, `invoices_get`, `invoices_list`, `list_events`,
-`maintenance_last_run`, `maintenance_run`, `relay_status`, `reports_action`, `reports_list`,
-`settings_get`, `settings_set`, `user_admin`, `user_get`. The document's scopes decide which of
-them answer: a document with no scopes grants the nine read tools, and `["write"]` adds the five
-that write.
+The `initialize` reply before it reports `"protocolVersion":"2025-06-18"` and
+`"serverInfo":{"name":"nostream","version":"0.1.0"}`, and an `instructions` field naming the
+scoped document as the authority. Those fourteen are the tools ADR 0014 (D19) fixes, in the
+server's own order. The document's scopes decide which of them answer: a document with no scopes
+grants the nine read tools, and `["write"]` adds the five that write.
 
 The mode also needs `admin.enabled: true`, opens the same store the relay door does, and logs to
 stderr so no log line can corrupt the protocol on stdout
