@@ -96,10 +96,12 @@ no migrate container to watch for.
 ## Settings
 
 **Which files are read, in order.** The config directory is `--config-dir`, else
-`NOSTR_CONFIG_DIR`, else `<cwd>/.nostr`; the shipped defaults are always
-`<cwd>/resources/default-settings.yaml` and the user file is deep-merged over them
-(`crates/nostream-config/src/paths.rs:23-39`). Four measurements, each one exit code from the
-same binary:
+`NOSTR_CONFIG_DIR`, else `<cwd>/.nostr` — the flag arm is the daemon's
+(`crates/nostreamd/src/main.rs:115-118`), and the variable and the `<cwd>` fallback are the
+resolver's (`crates/nostream-config/src/paths.rs:22-25`). The shipped defaults are always
+`<cwd>/resources/default-settings.yaml` (`crates/nostream-config/src/paths.rs:35`), and the user
+file is deep-merged over them (`crates/nostream-config/src/load.rs:414-417`). Four measurements,
+each one exit code from the same binary:
 
 ```
 $ NOSTR_CONFIG_DIR=/tmp/046-scratch/cfg-bad nostreamd --check --config-dir /tmp/046-scratch/cfg
@@ -382,8 +384,16 @@ list:
 $ printf '%s\n%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize",...}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
     | nostreamd --mcp-stdio --admin-token-file /tmp/046-scratch/token-0600.json
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"nostream","version":"0.1.0"},"instructions":"The nostream admin MCP server. ..."}}
+{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"delete_event",...},{"name":"get_event",...}, ...]}}
 exit 0
 ```
+
+The list is the fourteen tools ADR 0014 (D19) fixes, in the server's own order:
+`delete_event`, `get_event`, `invoices_get`, `invoices_list`, `list_events`,
+`maintenance_last_run`, `maintenance_run`, `relay_status`, `reports_action`, `reports_list`,
+`settings_get`, `settings_set`, `user_admin`, `user_get`. The document's scopes decide which of
+them answer: a document with no scopes grants the nine read tools, and `["write"]` adds the five
+that write.
 
 The mode also needs `admin.enabled: true`, opens the same store the relay door does, and logs to
 stderr so no log line can corrupt the protocol on stdout
