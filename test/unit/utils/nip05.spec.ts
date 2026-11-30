@@ -19,6 +19,8 @@ import {
   verifyNip05Identifier,
 } from '../../../src/utils/nip05'
 import { Event } from '../../../src/@types/event'
+import { PinnedProxyAgent } from '../../../src/utils/pinned-proxy-agent'
+import { SettingsStatic } from '../../../src/utils/settings'
 import { EventKinds } from '../../../src/constants/base'
 
 const { expect } = chai
@@ -97,39 +99,33 @@ describe('NIP-05 utils', () => {
 
   describe('extractNip05FromEvent', () => {
     it('extracts nip05 from kind 0 event', () => {
-      expect(extractNip05FromEvent(
-        makeEvent(EventKinds.SET_METADATA, JSON.stringify({ name: 'alice', nip05: 'alice@example.com' })),
-      )).to.equal('alice@example.com')
+      expect(
+        extractNip05FromEvent(
+          makeEvent(EventKinds.SET_METADATA, JSON.stringify({ name: 'alice', nip05: 'alice@example.com' })),
+        ),
+      ).to.equal('alice@example.com')
     })
 
     it('returns undefined for non-kind-0 event', () => {
-      expect(extractNip05FromEvent(
-        makeEvent(EventKinds.TEXT_NOTE, JSON.stringify({ nip05: 'alice@example.com' })),
-      )).to.be.undefined
+      expect(extractNip05FromEvent(makeEvent(EventKinds.TEXT_NOTE, JSON.stringify({ nip05: 'alice@example.com' })))).to
+        .be.undefined
     })
 
     it('returns undefined when nip05 is not in content', () => {
-      expect(extractNip05FromEvent(
-        makeEvent(EventKinds.SET_METADATA, JSON.stringify({ name: 'alice' })),
-      )).to.be.undefined
+      expect(extractNip05FromEvent(makeEvent(EventKinds.SET_METADATA, JSON.stringify({ name: 'alice' })))).to.be
+        .undefined
     })
 
     it('returns undefined for invalid JSON content', () => {
-      expect(extractNip05FromEvent(
-        makeEvent(EventKinds.SET_METADATA, 'not json'),
-      )).to.be.undefined
+      expect(extractNip05FromEvent(makeEvent(EventKinds.SET_METADATA, 'not json'))).to.be.undefined
     })
 
     it('returns undefined when nip05 is empty string', () => {
-      expect(extractNip05FromEvent(
-        makeEvent(EventKinds.SET_METADATA, JSON.stringify({ nip05: '' })),
-      )).to.be.undefined
+      expect(extractNip05FromEvent(makeEvent(EventKinds.SET_METADATA, JSON.stringify({ nip05: '' })))).to.be.undefined
     })
 
     it('returns undefined when nip05 is not a string', () => {
-      expect(extractNip05FromEvent(
-        makeEvent(EventKinds.SET_METADATA, JSON.stringify({ nip05: 42 })),
-      )).to.be.undefined
+      expect(extractNip05FromEvent(makeEvent(EventKinds.SET_METADATA, JSON.stringify({ nip05: 42 })))).to.be.undefined
     })
   })
 
@@ -206,6 +202,57 @@ describe('NIP-05 utils', () => {
       expect(config.validateStatus(200)).to.be.true
       expect(config.validateStatus(301)).to.be.false
       expect(typeof config.beforeRedirect).to.equal('function')
+    })
+
+    describe('nip05.proxy', () => {
+      const sandbox = Sinon.createSandbox()
+      const savedEnv = { HTTPS_PROXY: process.env.HTTPS_PROXY, https_proxy: process.env.https_proxy }
+
+      const agentFor = async (proxy: string | undefined, proxyUrl: string | undefined) => {
+        sandbox.stub(SettingsStatic, 'createSettings').returns({ nip05: { mode: 'enabled', proxy } } as any)
+        if (proxyUrl) {
+          process.env.HTTPS_PROXY = proxyUrl
+        } else {
+          delete process.env.HTTPS_PROXY
+        }
+        delete process.env.https_proxy
+        axiosGetStub.resolves({ data: { names: { alice: pubkey } } })
+
+        await verifyNip05Identifier('alice@example.com', pubkey)
+
+        return axiosGetStub.lastCall.args[1].httpsAgent
+      }
+
+      afterEach(() => {
+        sandbox.restore()
+        for (const [name, value] of Object.entries(savedEnv)) {
+          if (value === undefined) {
+            delete process.env[name]
+          } else {
+            process.env[name] = value
+          }
+        }
+      })
+
+      it('goes through the proxy only with nip05.proxy set to pin and a proxy in HTTPS_PROXY', async () => {
+        expect(await agentFor('pin', 'http://127.0.0.1:3128')).to.be.instanceOf(PinnedProxyAgent)
+      })
+
+      it('connects directly, with the proxy in the environment ignored, when nip05.proxy is disabled or unset', async () => {
+        expect(await agentFor('disabled', 'http://127.0.0.1:3128')).not.to.be.instanceOf(PinnedProxyAgent)
+        sandbox.restore()
+        expect(await agentFor(undefined, 'http://127.0.0.1:3128')).not.to.be.instanceOf(PinnedProxyAgent)
+      })
+
+      it('connects directly with nip05.proxy set to pin and no proxy in the environment', async () => {
+        expect(await agentFor('pin', undefined)).not.to.be.instanceOf(PinnedProxyAgent)
+      })
+
+      it('keeps the proxy lookup out of axios, which would resolve the host itself', async () => {
+        await agentFor('pin', 'http://127.0.0.1:3128')
+
+        expect(axiosGetStub.lastCall.args[1].proxy).to.equal(false)
+      })
     })
 
     it('returns verified when response pubkey matches', async () => {

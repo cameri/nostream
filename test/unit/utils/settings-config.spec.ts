@@ -670,6 +670,27 @@ describe('settings-config', () => {
     }
   })
 
+  describe('nip05.proxy', () => {
+    const withNip05 = (nip05: Record<string, unknown>) =>
+      validateSettings({
+        info: { relay_url: 'wss://relay.example.com', name: 'Test Relay' },
+        network: { maxPayloadSize: 1024 },
+        nip05,
+      } as any).filter((issue) => issue.path.startsWith('nip05'))
+
+    it('accepts disabled, pin and no value', () => {
+      expect(withNip05({ mode: 'disabled', proxy: 'disabled' })).to.deep.equal([])
+      expect(withNip05({ mode: 'disabled', proxy: 'pin' })).to.deep.equal([])
+      expect(withNip05({ mode: 'disabled' })).to.deep.equal([])
+    })
+
+    it('rejects any other value', () => {
+      const issues = withNip05({ mode: 'disabled', proxy: 'env' })
+
+      expect(issues).to.deep.equal([{ path: 'nip05.proxy', message: 'proxy must be disabled or pin' }])
+    })
+  })
+
   describe('pubkey lists', () => {
     const hex = 'ab'.repeat(32)
     const withLimits = (event: Record<string, unknown>) =>

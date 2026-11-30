@@ -78,6 +78,10 @@ nip05:
   domainWhitelist: []
   # Block authors with NIP-05 at these domains
   domainBlacklist: []
+  # How verification requests reach the internet. 'disabled' connects directly and ignores HTTPS_PROXY.
+  # 'pin' goes through the proxy in HTTPS_PROXY, but the relay resolves the host itself and asks the proxy
+  # to connect to the address it checked, so a proxy cannot send the request to a private address.
+  proxy: disabled
 nip42:
   # When true, clients must AUTH (NIP-42) as the event author before publishing.
   # Advertised in NIP-11 as limitation.restricted_writes (not auth_required).

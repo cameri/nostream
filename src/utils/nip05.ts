@@ -7,7 +7,9 @@ import { createLogger } from '../factories/logger-factory'
 import { Event } from '../@types/event'
 import { EventKinds } from '../constants/base'
 import { pubkeySchema } from '../schemas/base-schema'
+import { PinnedProxyAgent } from './pinned-proxy-agent'
 import { createSafeLookup, isBlockedAddress } from './safe-lookup'
+import { SettingsStatic } from './settings'
 
 const logger = createLogger('nip05')
 
@@ -25,6 +27,32 @@ const nip05Lookup = createSafeLookup('NIP-05')
 // defaults to on), so sequential verifications against one origin would
 // redo DNS, TCP and TLS; the guarded lookup still runs for every new socket.
 const nip05HttpsAgent = new Agent({ keepAlive: true, keepAliveMsecs: 30_000 })
+
+// `nip05.proxy: pin` sends the verification requests through the proxy in HTTPS_PROXY, but resolves the host here and
+// asks the proxy for the address that was checked, so the proxy never decides where the request goes. One agent per
+// proxy URL, so connections to the same origin are still reused.
+const pinnedProxyAgents = new Map<string, Agent>()
+
+const getPinnedProxyAgent = (proxyUrl: string): Agent => {
+  let agent = pinnedProxyAgents.get(proxyUrl)
+  if (!agent) {
+    agent = new PinnedProxyAgent(proxyUrl, 'NIP-05', { keepAlive: true, keepAliveMsecs: 30_000 })
+    pinnedProxyAgents.set(proxyUrl, agent)
+  }
+  return agent
+}
+
+const getVerificationAgent = (): Agent => {
+  let proxyMode: string | undefined
+  try {
+    proxyMode = SettingsStatic.createSettings().nip05?.proxy
+  } catch (error) {
+    logger('could not read nip05.proxy, using a direct connection: %o', error)
+  }
+
+  const proxyUrl = process.env.HTTPS_PROXY || process.env.https_proxy
+  return proxyMode === 'pin' && proxyUrl ? getPinnedProxyAgent(proxyUrl) : nip05HttpsAgent
+}
 
 // Public defaults used by callers when settings omit these fields. Exported so the
 // runtime defaults stay in one place and are easy to unit test.
@@ -169,9 +197,9 @@ export async function verifyNip05Identifier(nip05: string, pubkey: string): Prom
       maxRedirects: MAX_REDIRECTS,
       maxContentLength: MAX_RESPONSE_BYTES,
       maxBodyLength: MAX_RESPONSE_BYTES,
-      // No proxy, so nip05Lookup checks every host, redirects included.
+      // axios must not pick up a proxy itself: nip05Lookup (or the pinned agent) checks every host, redirects included.
       proxy: false,
-      httpsAgent: nip05HttpsAgent,
+      httpsAgent: getVerificationAgent(),
       lookup: nip05Lookup,
       // `beforeRedirect` is forwarded to follow-redirects by axios. Any throw
       // here aborts the request with that error, which we catch below.
