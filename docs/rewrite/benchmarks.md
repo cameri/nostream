@@ -254,6 +254,12 @@ decides #868's rule:
   `p95_us` band within 1.5× of the Postgres band's;
 - the ingest shape, `create`, must have its `per_second` band at or above 1× the Postgres band's.
 
+The rule's definition is the named constants at the top of `src/scripts/bench-gate.ts` —
+`REQ_MARGIN_NUM`/`REQ_MARGIN_DEN`, `COVERED_CORPORA`, `MIN_LMDB_REPEATS` and
+`MIN_POSTGRES_REPEATS` — and this section is their reading, as D9 is the reading of the rig's
+workload constants: a number changes in the script first, and in this section with it, so no value
+here has a second source. The script's own header says the same from the other side.
+
 There is no single statistic: each item is decided by two comparisons against the same bound — the median ratio, and the failing band edge (REQ p90 / ingest p10) against the same bound. For REQ
 that is `2 × lmdb.median ≤ 3 × pg.median` and `2 × lmdb.p90 ≤ 3 × pg.p90`; for ingest it is
 `lmdb.median ≥ pg.median` and `lmdb.p10 ≥ pg.p10`. All arithmetic is integer cross-multiplication,
@@ -261,21 +267,30 @@ so a zero Postgres rate is well defined. An item whose median is inside the marg
 failing edge is outside it is a straddle, and a straddle fails: the slowest repeat is not evidence
 that the shape sits inside the margin.
 
-The edges are the band's order statistics, not named repeats. At three repeats `p10` is the fastest
-repeat and `p90` the slowest; p90 is interior from ten repeats and p10 is interior from eleven, so
+The edges are the band's order statistics, not named repeats. `p10` is the band's smallest value and
+`p90` its largest, and what that means depends on the metric: for a latency band the smallest value
+is the fastest repeat and the largest the slowest, while for a rate band it is the other way round —
+`p10` is the slowest rate and `p90` the fastest. The gate therefore tests only the edge that can
+fail its bound: `p90` for the four REQ latency bands, where a slower repeat is worse against a
+ceiling, and `p10` for the ingest rate band, where a slower repeat is worse against a floor. p90 is interior from ten repeats and p10 is interior from eleven, so
 from ten repeats on the band is a statement over interior order statistics and the extreme repeat
 is not recoverable from the artifact. The Postgres side may carry one repeat — the rig defaults to
 one repeat, and CI's Postgres arm runs one — so with a one-repeat Postgres artifact only the LMDB edge is tested, because its three band fields are one value.
 
-A gated LMDB artifact must carry `workload.repeats >= 3`; a one- or two-repeat LMDB band is one or
-two points and cannot decide a 1.5× margin. A pair whose `workload` echoes differ — apart from
-`workload.repeats`, which says how often each was measured — is refused, as is a differing `seed`,
-`events` or `volatile.machine.profile`. `cpu_model`, `os` and `arch` are printed on the gate's
-first line and not compared: both artifacts must be produced on the same host, and the gate does
-not refuse a cross-host pair because the gate does not verify it. The gate exits 0 on a pass, 1 on
-a failed item and 2 with one `bench-gate: refused: <detail>` line when it cannot decide; stdout
-stays empty. The board's 50 000 events/s figure is a target tracked in #864, not a measurement, and
-the gate does not compare with it.
+A gated LMDB artifact must carry `workload.repeats >= 3`, and the Postgres artifact at least 1; a
+one- or two-repeat LMDB band is one or two points and cannot decide a 1.5× margin. A pair whose
+`workload` echoes differ — apart from `workload.repeats`, which says how often each was measured —
+is refused, as is a differing `seed`, `events` or `volatile.machine.profile`. An artifact that
+records less work than its own corpus declares is refused before any band is compared: its
+`event_count_read_back` must equal its `events`, and each of the four REQ shapes and `create` must
+have read non-zero rows — the rig writes the artifact before `verify()` runs, so a run whose reads
+failed still leaves a file on disk. `cpu_model`, `os` and `arch` are printed on the gate's first
+line and not compared — a null `cpu_model`, which is what a host with no `/proc` writes, prints as
+`unknown` — because both artifacts must be produced on the same host, and the gate does not refuse
+a cross-host pair because the gate does not verify it. The gate exits 0 on a pass, 1 on a failed
+item and 2 with one `bench-gate: refused: <detail>` line when it cannot decide; stdout stays empty.
+The board's 50 000 events/s figure is a target tracked in #864, not a measurement, and the gate
+does not compare with it.
 
 Until a Postgres artifact exists the gate refuses rather than passing: it never fabricates a
 baseline and never falls back to the LMDB band. No Postgres artifact is committed — every artifact

@@ -343,6 +343,77 @@ describe('bench-gate (src/scripts/bench-gate.ts)', function () {
     expectRefusal(runGate(pair.lmdb, pair.postgres), `${pair.postgres}: shape count is missing`)
   })
 
+  it('refuses an LMDB artifact whose read-back count is short of its corpus', () => {
+    const pair = writePair(
+      directory,
+      'incomplete-readback-lmdb',
+      (lmdb) => set(lmdb, 'event_count_read_back', 999_000),
+    )
+
+    expectRefusal(
+      runGate(pair.lmdb, pair.postgres),
+      `${pair.lmdb}: event_count_read_back 999000 does not match events 1000000`,
+    )
+  })
+
+  it('refuses a Postgres artifact whose read-back count is short of its corpus', () => {
+    const pair = writePair(
+      directory,
+      'incomplete-readback-postgres',
+      () => {},
+      (postgres) => set(postgres, 'event_count_read_back', 999_000),
+    )
+
+    expectRefusal(
+      runGate(pair.lmdb, pair.postgres),
+      `${pair.postgres}: event_count_read_back 999000 does not match events 1000000`,
+    )
+  })
+
+  it('refuses an artifact whose REQ shape returned zero rows', () => {
+    const pair = writePair(
+      directory,
+      'empty-reads-shape',
+      (lmdb) => {
+        const row = (lmdb.shapes as Artifact[]).find((shape) => shape.shape === 'tag') as Artifact
+        row.rows = 0
+      },
+    )
+
+    expectRefusal(runGate(pair.lmdb, pair.postgres), `${pair.lmdb}: shape tag returned 0 rows`)
+  })
+
+  it('refuses an artifact whose ingest shape returned zero rows', () => {
+    const pair = writePair(
+      directory,
+      'empty-reads-ingest',
+      () => {},
+      (postgres) => {
+        const row = (postgres.shapes as Artifact[]).find((shape) => shape.shape === 'create') as Artifact
+        row.rows = 0
+      },
+    )
+
+    expectRefusal(runGate(pair.lmdb, pair.postgres), `${pair.postgres}: shape create returned 0 rows`)
+  })
+
+  it('passes when cpu_model is null on both hosts', () => {
+    const pair = writePair(
+      directory,
+      'cpu-model-null',
+      (lmdb) => set(lmdb, 'volatile.machine.cpu_model', null),
+      (postgres) => set(postgres, 'volatile.machine.cpu_model', null),
+    )
+
+    const expected = replaceLine(
+      PASS_LINES,
+      'hosts:',
+      'hosts: lmdb unknown (linux x86_64, profile release); postgres unknown (linux x86_64, profile release)',
+    )
+
+    expectVerdict(runGate(pair.lmdb, pair.postgres), 0, expected)
+  })
+
   it('passes a comparable pair, reading the roles from backend', () => {
     const pair = writePair(directory, 'pass')
 

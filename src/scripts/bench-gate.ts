@@ -9,6 +9,13 @@ import fs from 'node:fs'
  * above 1x the Postgres band's, tested at its median and at its failing edge (`p10`). An item
  * whose median is inside the bound but whose failing edge is outside it is a straddle, and a
  * straddle fails: the worst repeat is not evidence that the shape sits inside the margin.
+ *
+ * An artifact that records less work than its own corpus declares — a read-back count short of its
+ * `events`, or a gated shape with zero rows — is refused before any band is compared: the rig
+ * writes the artifact before `verify()` runs, so a failed run still leaves a file on disk.
+ *
+ * This file's named constants are the rule's definition; `docs/rewrite/benchmarks.md` D8 is its
+ * reading, and points back here for the numbers.
  */
 
 /** The artifact layout version this gate reads (`ARTIFACT_SCHEMA`, bench.rs:87). */
@@ -27,11 +34,11 @@ const INGEST_SHAPE = 'create'
 const REQ_MARGIN_DEN = 2
 const REQ_MARGIN_NUM = 3
 
-/** Ingest floor: `lmdb >= 1 x postgres`, as integer cross-multiplication. */
-const INGEST_FLOOR = 1
-
 /** A gated LMDB band needs three repeats: one or two is a point or a pair, never a straddle. */
 const MIN_LMDB_REPEATS = 3
+
+/** A Postgres artifact may carry one repeat (CI's run does); zero is not a measurement. */
+const MIN_POSTGRES_REPEATS = 1
 
 /** The rig's seven shapes, in its fixed order (`SHAPES`, bench.rs:108-116). */
 const SHAPES = ['create_many', 'create', 'by_id', 'author_kind', 'kind_since', 'tag', 'count']
@@ -39,14 +46,17 @@ const SHAPES = ['create_many', 'create', 'by_id', 'author_kind', 'kind_since', '
 /** The three fields of a band, in the order the artifact writes them. */
 const BAND_FIELDS = ['median', 'p10', 'p90']
 
-/** The `machine` fields the gate requires; only `profile` is compared. */
+/** The `machine` fields the gate requires; `cpu_model` may be null, and only `profile` is compared. */
 const MACHINE_FIELDS = ['cpu_model', 'os', 'arch', 'profile']
 
-type Band = { median: number; p10: number; p90: number }
+/** The `machine` fields that must be strings: a null `cpu_model` means `/proc` is absent. */
+const MACHINE_STRING_FIELDS = ['os', 'arch', 'profile']
 
-type Artifact = { path: string; document: Record<string, any> }
+export type Band = { median: number; p10: number; p90: number }
 
-type Difference = { path: string; left: unknown; right: unknown }
+export type Artifact = { path: string; document: Record<string, any> }
+
+export type Difference = { path: string; left: unknown; right: unknown }
 
 const isRecord = (value: unknown): value is Record<string, any> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -57,6 +67,9 @@ const refuse = (detail: string): never => {
 }
 
 const renderJson = (value: unknown): string => (value === undefined ? 'absent' : JSON.stringify(value))
+
+/** A value as a refusal names it: a string raw, `absent` when the key is missing. */
+const renderValue = (value: unknown): string => (value === undefined ? 'absent' : String(value))
 
 /**
  * Exactly two positional arguments, each taken as a path whatever it starts with. Neither order
@@ -95,6 +108,21 @@ const assertSchema = (artifact: Artifact): void => {
   if (artifact.document.schema !== ARTIFACT_SCHEMA) {
     refuse(`${artifact.path}: schema ${renderJson(artifact.document.schema)} is not supported (this gate reads schema 2)`)
   }
+}
+
+/**
+ * Exactly one `lmdb` and one `postgres` artifact. Argument order assigns no role, so the pair is
+ * returned by backend; any other pair — two of a kind, or a third value — is refused by name.
+ */
+export const resolveRoles = (first: Artifact, second: Artifact): { lmdb: Artifact; postgres: Artifact } => {
+  const backends = [first.document.backend, second.document.backend]
+  const lmdbArtifacts = [first, second].filter((artifact) => artifact.document.backend === 'lmdb')
+  const postgresArtifacts = [first, second].filter((artifact) => artifact.document.backend === 'postgres')
+  if (lmdbArtifacts.length !== 1 || postgresArtifacts.length !== 1) {
+    refuse(`expected one lmdb and one postgres artifact, got ${renderValue(backends[0])} and ${renderValue(backends[1])}`)
+  }
+
+  return { lmdb: lmdbArtifacts[0], postgres: postgresArtifacts[0] }
 }
 
 const deepEqual = (left: unknown, right: unknown): boolean => {
@@ -146,12 +174,41 @@ const findDifference = (left: unknown, right: unknown, path: string, topLevel = 
   return deepEqual(left, right) ? undefined : { path, left, right }
 }
 
+/** The first `workload` difference, with `workload.repeats` excluded: it is a measurement count. */
+export const findWorkloadDifference = (left: unknown, right: unknown): Difference | undefined =>
+  findDifference(left, right, 'workload', true)
+
 const workloadOf = (artifact: Artifact): Record<string, any> => {
   if (!isRecord(artifact.document.workload)) {
     return refuse(`${artifact.path}: workload is not a JSON object`)
   }
 
   return artifact.document.workload
+}
+
+/**
+ * The repeat counts the rule can read: at least `MIN_LMDB_REPEATS` on the LMDB side, whose band is
+ * what decides the margin, and at least `MIN_POSTGRES_REPEATS` on the Postgres side, whose band may
+ * be the single repeat CI's run takes.
+ */
+export const assertRepeatCounts = (lmdbArtifact: Artifact, postgresArtifact: Artifact): void => {
+  const lmdbRepeats = workloadOf(lmdbArtifact).repeats
+  if (!Number.isSafeInteger(lmdbRepeats)) {
+    refuse(`${lmdbArtifact.path}: workload.repeats is not a non-negative integer`)
+  }
+
+  if (lmdbRepeats < MIN_LMDB_REPEATS) {
+    refuse(`${lmdbArtifact.path}: workload.repeats ${lmdbRepeats} is below the minimum of 3`)
+  }
+
+  const postgresRepeats = workloadOf(postgresArtifact).repeats
+  if (!Number.isSafeInteger(postgresRepeats)) {
+    refuse(`${postgresArtifact.path}: workload.repeats is not a non-negative integer`)
+  }
+
+  if (postgresRepeats < MIN_POSTGRES_REPEATS) {
+    refuse(`${postgresArtifact.path}: workload.repeats ${postgresRepeats} is below the minimum of 1`)
+  }
 }
 
 const machineOf = (artifact: Artifact): Record<string, any> => {
@@ -163,23 +220,49 @@ const machineOf = (artifact: Artifact): Record<string, any> => {
   return volatile.machine
 }
 
-const shapeNamesOf = (artifact: Artifact): string[] => {
+const shapeRowsOf = (artifact: Artifact): Record<string, any>[] => {
   const rows = artifact.document.shapes
   if (!Array.isArray(rows)) {
     return refuse(`${artifact.path}: shapes is not a JSON array`)
   }
 
-  return rows.map((row) => {
+  return rows
+}
+
+const shapeNamesOf = (artifact: Artifact): string[] =>
+  shapeRowsOf(artifact).map((row) => {
     if (!isRecord(row) || typeof row.shape !== 'string') {
       return refuse(`${artifact.path}: shapes carries a row without a shape name`)
     }
 
     return row.shape
   })
+
+/**
+ * Refuse an artifact that records less work than its own corpus declares. The rig writes the
+ * artifact before `verify()` runs, so a failed run still leaves a file on disk: the read-back count
+ * and the gated shapes' row counts are what tell a finished run from a failed one.
+ */
+export const assertRunCompleted = (artifact: Artifact): void => {
+  const { event_count_read_back: readBack, events } = artifact.document
+  if (readBack !== events) {
+    refuse(`${artifact.path}: event_count_read_back ${renderJson(readBack)} does not match events ${renderJson(events)}`)
+  }
+
+  for (const name of [...REQ_SHAPES, INGEST_SHAPE]) {
+    const rows = shapeRowsOf(artifact).find((row) => row.shape === name)?.rows
+    if (!Number.isSafeInteger(rows)) {
+      refuse(`${artifact.path}: shape ${name} rows is not a non-negative integer`)
+    }
+
+    if (rows === 0) {
+      refuse(`${artifact.path}: shape ${name} returned 0 rows`)
+    }
+  }
 }
 
 /** One band, refused unless it is three non-negative safe integers ordered `p10 <= median <= p90`. */
-const bandOf = (artifact: Artifact, shape: string, metric: string): Band => {
+export const bandOf = (artifact: Artifact, shape: string, metric: string): Band => {
   const repeats = artifact.document.volatile?.repeats
   const metrics = isRecord(repeats) ? repeats[shape] : undefined
   const band = isRecord(metrics) ? metrics[metric] : undefined
@@ -200,7 +283,7 @@ const bandOf = (artifact: Artifact, shape: string, metric: string): Band => {
   return { median: band.median, p10: band.p10, p90: band.p90 }
 }
 
-const reqVerdict = (lmdb: Band, postgres: Band): string => {
+export const reqVerdict = (lmdb: Band, postgres: Band): string => {
   const medianWithin = lmdb.median * REQ_MARGIN_DEN <= postgres.median * REQ_MARGIN_NUM
   const edgeWithin = lmdb.p90 * REQ_MARGIN_DEN <= postgres.p90 * REQ_MARGIN_NUM
 
@@ -211,9 +294,10 @@ const reqVerdict = (lmdb: Band, postgres: Band): string => {
   return medianWithin ? 'straddle 1.5x' : 'outside 1.5x'
 }
 
-const ingestVerdict = (lmdb: Band, postgres: Band): string => {
-  const medianAtOrAbove = lmdb.median * INGEST_FLOOR >= postgres.median * INGEST_FLOOR
-  const edgeAtOrAbove = lmdb.p10 * INGEST_FLOOR >= postgres.p10 * INGEST_FLOOR
+export const ingestVerdict = (lmdb: Band, postgres: Band): string => {
+  // #868's floor is 1x, so each comparison is against the Postgres value itself.
+  const medianAtOrAbove = lmdb.median >= postgres.median
+  const edgeAtOrAbove = lmdb.p10 >= postgres.p10
 
   if (medianAtOrAbove && edgeAtOrAbove) {
     return 'at or above 1.0x'
@@ -224,7 +308,8 @@ const ingestVerdict = (lmdb: Band, postgres: Band): string => {
 
 const describeMachine = (artifact: Artifact): string => {
   const machine = machineOf(artifact)
-  return `${machine.cpu_model} (${machine.os} ${machine.arch}, profile ${machine.profile})`
+  const cpu = machine.cpu_model ?? 'unknown'
+  return `${cpu} (${machine.os} ${machine.arch}, profile ${machine.profile})`
 }
 
 export const runBenchGate = async (argv: string[] = process.argv.slice(2)): Promise<number> => {
@@ -259,27 +344,10 @@ export const runBenchGate = async (argv: string[] = process.argv.slice(2)): Prom
       refuse(`artifacts name different seeds: ${first.document.seed} and ${second.document.seed}`)
     }
 
-    const backends = artifacts.map((artifact) => artifact.document.backend)
-    const lmdbArtifacts = artifacts.filter((artifact) => artifact.document.backend === 'lmdb')
-    const postgresArtifacts = artifacts.filter((artifact) => artifact.document.backend === 'postgres')
-    if (lmdbArtifacts.length !== 1 || postgresArtifacts.length !== 1) {
-      refuse(`expected one lmdb and one postgres artifact, got ${backends[0]} and ${backends[1]}`)
-    }
+    const { lmdb: lmdbArtifact, postgres: postgresArtifact } = resolveRoles(first, second)
+    assertRepeatCounts(lmdbArtifact, postgresArtifact)
 
-    const [lmdbArtifact] = lmdbArtifacts
-    const [postgresArtifact] = postgresArtifacts
-
-    const lmdbWorkload = workloadOf(lmdbArtifact)
-    const repeats = lmdbWorkload.repeats
-    if (!Number.isSafeInteger(repeats)) {
-      refuse(`${lmdbArtifact.path}: workload.repeats is not a non-negative integer`)
-    }
-
-    if (repeats < MIN_LMDB_REPEATS) {
-      refuse(`${lmdbArtifact.path}: workload.repeats ${repeats} is below the minimum of 3`)
-    }
-
-    const difference = findDifference(workloadOf(first), workloadOf(second), 'workload', true)
+    const difference = findWorkloadDifference(workloadOf(first), workloadOf(second))
     if (difference !== undefined) {
       refuse(`${difference.path} differs: ${renderJson(difference.left)} and ${renderJson(difference.right)}`)
     }
@@ -290,7 +358,14 @@ export const runBenchGate = async (argv: string[] = process.argv.slice(2)): Prom
         if (!(field in machine)) {
           refuse(`${artifact.path}: volatile.machine.${field} is missing`)
         }
+      }
 
+      // The rig writes `cpu_model` as `Option<String>`, null where `/proc` is absent.
+      if (machine.cpu_model !== null && typeof machine.cpu_model !== 'string') {
+        refuse(`${artifact.path}: volatile.machine.cpu_model is not a string or null`)
+      }
+
+      for (const field of MACHINE_STRING_FIELDS) {
         if (typeof machine[field] !== 'string') {
           refuse(`${artifact.path}: volatile.machine.${field} is not a string`)
         }
@@ -314,6 +389,10 @@ export const runBenchGate = async (argv: string[] = process.argv.slice(2)): Prom
           refuse(`${artifact.path}: shape ${name} is not a schema-2 shape`)
         }
       }
+    }
+
+    for (const artifact of artifacts) {
+      assertRunCompleted(artifact)
     }
 
     const reqBands = REQ_SHAPES.map((shape) => ({
