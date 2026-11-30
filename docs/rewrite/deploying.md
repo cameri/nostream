@@ -88,10 +88,22 @@ size are `docs/rewrite/benchmarks.md`'s.
 
 **Postgres** is still the default and still works: `eventStore.backend: postgres` reads
 `DB_URI`, or the `DB_*` parts, with `DB_URI` winning when both are set
-(`crates/nostream-storage/src/postgres/mod.rs:355-373`). Its migrations are 37 `.sql` files
-embedded with `sqlx::migrate!` and applied in process
-(`crates/nostream-storage/src/postgres/mod.rs:315-316`) — there is no separate migrate step and
-no migrate container to watch for.
+(`crates/nostream-storage/src/postgres/mod.rs:355-373`). Its schema is 37 `.sql` files under
+`crates/nostream-storage/migrations/`, embedded at compile time by `sqlx::migrate!("./migrations")`
+(`crates/nostream-storage/src/postgres/mod.rs:316`) — **and the daemon does not apply them.** The
+backend is built by `PostgresBackend::from_lookup` (`crates/nostreamd/src/stores.rs:57`), which
+goes through `with_pools` (`crates/nostream-storage/src/postgres/mod.rs:276-291`) and connects the
+pools without touching the migrator; `migrate_pool` is reached only through
+`PostgresBackend::migrate` (`crates/nostream-storage/src/postgres/mod.rs:140-141`), whose callers
+outside the tests are the bench example (`crates/nostream-storage/examples/bench.rs:720`) and
+nothing in the daemon. So a Postgres deployment's schema is set up out of band: this tree ships no
+command that applies it (`nostream migrate` has one subcommand, `pg-to-lmdb`,
+`crates/nostream-cli/src/app.rs:684`), and the migration tool reads that store read-only (ADR 0013,
+D12; `docs/rewrite/migrating.md`). Against an empty database nothing in the start path checks the
+schema, so the first query meets the driver's own missing-relation error.
+
+[unverified] because this sandbox has no Postgres: the call graph above is read from the sources,
+not run, and no missing-relation error was captured here.
 
 ## Settings
 
@@ -482,8 +494,15 @@ exit 0
   and run the binary, which is `cargo build --release -p nostreamd -p nostream-cli` and then
   `./target/release/nostreamd`.
 - **TLS termination.** The daemon speaks plain HTTP and WS on the one socket; a reverse proxy or
-  a load balancer does TLS. The admin cookie's `Secure` flag follows the prefix and the proxy,
-  and nothing in this tree configures either.
+  a load balancer does TLS. The admin session cookie gets `Secure` only when **two** things hold:
+  the connecting peer is in the settings' `trustedProxies`
+  (`crates/nostream-config/src/settings.rs:75`) **and** it sends `x-forwarded-proto: https` for
+  the first hop — that is what `is_secure_request` decides
+  (`crates/nostream-admin/src/utils/http.rs:78-94`), and the login controller puts its answer on
+  the cookie (`crates/nostream-admin/src/controllers/request_context.rs:122`,
+  `crates/nostream-admin/src/controllers/post_login.rs:64`). An untrusted proxy in front of an
+  HTTPS deployment — or one that does not forward the header — yields session cookies without
+  `Secure`. The URL prefix changes the cookie's path, not that flag.
 - **The admin console's own JavaScript.** It is served as assets from `<cwd>/resources/`; what
   it does when a panel's data is missing is the console's, and the open findings about it are
   #1317-#1333.
