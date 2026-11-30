@@ -58,9 +58,45 @@ describe('settings-redaction', () => {
   it('redacts single values by path', () => {
     expect(redactSettingsValue('mirroring.static[0].secret', 'top-secret')).to.equal('***')
     expect(redactSettingsValue('payments.enabled', true)).to.equal(true)
-    expect(redactSettingsValue('admin.notifications.targets[0].url', 'https://discord.com/api/webhooks/secret')).to.equal(
+    expect(
+      redactSettingsValue('admin.notifications.targets[0].url', 'https://discord.com/api/webhooks/secret'),
+    ).to.equal('***')
+  })
+
+  it('redacts a webhook url inside a value written at a parent path', () => {
+    const targets = [
+      { id: 'slack-ops', type: 'slack', enabled: true, url: 'https://hooks.slack.com/services/T00/B00/xxxxx' },
+    ]
+
+    const redacted = redactSettingsValue('admin.notifications', { targets, recipients: ['ops@example.com'] }) as any
+
+    expect(redacted.targets[0].url).to.equal('***')
+    expect(redacted.targets[0].id).to.equal('slack-ops')
+    expect(redacted.recipients).to.deep.equal(['ops@example.com'])
+    expect(redactSettingsValue('admin.notifications.targets', targets)).to.deep.equal([{ ...targets[0], url: '***' }])
+    expect(redactSettingsValue('admin', { notifications: { targets } }) as any).to.have.nested.property(
+      'notifications.targets[0].url',
       '***',
     )
+  })
+
+  it('redacts a webhook url when the path has whitespace the settings reader ignores', () => {
+    const targets = [
+      { id: 'slack-ops', type: 'slack', enabled: true, url: 'https://hooks.slack.com/services/T00/B00/xxxxx' },
+    ]
+
+    expect(redactSettingsValue(' admin.notifications ', { targets }) as any).to.have.nested.property(
+      'targets[0].url',
+      '***',
+    )
+    expect(redactSettingsValue('admin. notifications.targets', targets) as any).to.have.nested.property(
+      '[0].url',
+      '***',
+    )
+    expect(redactSettingsValue('admin.notifications.targets[0]. url', 'https://hooks.slack.com/services/T00')).to.equal(
+      '***',
+    )
+    expect(isSensitiveSettingsPath(' admin.notifications.targets[0].url')).to.equal(true)
   })
 
   it('redacts notification webhook urls in nested settings', () => {
