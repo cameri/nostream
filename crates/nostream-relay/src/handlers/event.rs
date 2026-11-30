@@ -735,4 +735,27 @@ mod tests {
             20
         );
     }
+
+    #[test]
+    fn required_difficulty_scales_with_rate_above_target() {
+        let limits = EventLimits {
+            pow: Some(AdaptivePowSettings {
+                enabled: true,
+                floor_bits: 16,
+                ceiling_bits: 32,
+                target_events_per_second: 50.0,
+                period_ms: 60_000,
+                wot_thresholds: None,
+            }),
+            ..Default::default()
+        };
+
+        // At rate <= target (50.0), required difficulty is the floor (16).
+        assert_eq!(required_difficulty(Some(&limits), 0.0, None), 16);
+        assert_eq!(required_difficulty(Some(&limits), 50.0, None), 16);
+
+        // At rate > target, difficulty scales up to ceiling (32).
+        assert_eq!(required_difficulty(Some(&limits), 100.0, None), 32);
+        assert_eq!(required_difficulty(Some(&limits), 187.8, None), 32);
+    }
 }
