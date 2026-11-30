@@ -166,6 +166,12 @@ describe('assertRunCompleted', () => {
     )
   })
 
+  it('refuses a gated shape whose row count is below zero', () => {
+    expect(() => assertRunCompleted(complete({ shapes: shapeRows({ tag: -1 }) }))).to.throw(
+      'artifact.json: shape tag rows is not a non-negative integer',
+    )
+  })
+
   it('does not gate a shape outside the five, such as count', () => {
     expect(() => assertRunCompleted(complete({ shapes: shapeRows({ count: 0 }) }))).to.not.throw()
   })

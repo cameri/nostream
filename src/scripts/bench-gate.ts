@@ -251,7 +251,7 @@ export const assertRunCompleted = (artifact: Artifact): void => {
 
   for (const name of [...REQ_SHAPES, INGEST_SHAPE]) {
     const rows = shapeRowsOf(artifact).find((row) => row.shape === name)?.rows
-    if (!Number.isSafeInteger(rows)) {
+    if (!Number.isSafeInteger(rows) || rows < 0) {
       refuse(`${artifact.path}: shape ${name} rows is not a non-negative integer`)
     }
 
