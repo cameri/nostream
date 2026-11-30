@@ -1,0 +1,5 @@
+# The fuzz crate carries its own pin: cargo-fuzz always emits `-Zsanitizer=address`, and the
+# repository pin is a stable rustc that rejects `-Z`. rustup resolves this file from the
+# working directory, so it applies to commands started under `fuzz/` and nowhere else.
+[toolchain]
+channel = "nightly-2026-08-21"
