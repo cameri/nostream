@@ -19,7 +19,11 @@ export interface IWotGraphService {
    */
   getDistance(pubkey: Pubkey): Promise<number | undefined>
   isTrusted(pubkey: Pubkey): Promise<boolean>
-  /** Applies a pubkey's current NIP-02 follow list to the graph. */
+  /**
+   * Stores a pubkey's current NIP-02 follow list. When it can change the
+   * graph, a rebuild follows, at least `wot.minRebuildIntervalSeconds` after
+   * the previous one ended.
+   */
   updateFollowList(pubkey: Pubkey, follows: Pubkey[]): Promise<void>
   /**
    * Fire-and-forget: kicks off the initial graph build without waiting on it,

@@ -477,8 +477,23 @@ export interface WoTSettings {
    */
   maxDepth: number
   /**
+   * Most distinct pubkeys one rebuild counts followers for. A rebuild that
+   * reaches a limit stops, logs which one, and keeps the graph built so far.
+   * Defaults to 500000.
+   */
+  maxPubkeys: number
+  /** Most follow lists one rebuild reads. Defaults to 10000. */
+  maxFollowListReads: number
+  /** Most follows one rebuild counts, each listed account once per list. Defaults to 2000000. */
+  maxEdges: number
+  /**
+   * Seconds a rebuild asked for by a contact-list update waits after the
+   * previous rebuild ended. 0 rebuilds at once. Defaults to 60.
+   */
+  minRebuildIntervalSeconds: number
+  /**
    * Reserved for a future periodic full consistency rebuild, on top of the
-   * real-time updates already applied as kind-3 events are ingested. Not
+   * rebuilds already triggered as kind-3 events are ingested. Not
    * yet consumed by any code — no background worker reads this field.
    * Defaults to 24.
    */

@@ -5,6 +5,12 @@ import { tmpdir } from 'os'
 import Sinon from 'sinon'
 import { mergeDeepRight } from 'ramda'
 import { Settings } from '../../../src/@types/settings'
+import {
+  DEFAULT_WOT_MAX_EDGES,
+  DEFAULT_WOT_MAX_FOLLOW_LIST_READS,
+  DEFAULT_WOT_MAX_PUBKEYS,
+  DEFAULT_WOT_MIN_REBUILD_INTERVAL_SECONDS,
+} from '../../../src/services/wot-graph-service'
 
 import { SettingsFileTypes, SettingsStatic } from '../../../src/utils/settings'
 import * as settingsConfig from '../../../src/utils/settings-config'
@@ -386,6 +392,13 @@ describe('SettingsStatic', () => {
       expect(defaults).to.have.nested.property('wot.seedPubkey', '')
       expect(defaults).to.have.nested.property('wot.minimumFollowers', 1)
       expect(defaults).to.have.nested.property('wot.refreshIntervalHours', 24)
+      expect(defaults).to.have.nested.property('wot.maxPubkeys', DEFAULT_WOT_MAX_PUBKEYS)
+      expect(defaults).to.have.nested.property('wot.maxFollowListReads', DEFAULT_WOT_MAX_FOLLOW_LIST_READS)
+      expect(defaults).to.have.nested.property('wot.maxEdges', DEFAULT_WOT_MAX_EDGES)
+      expect(defaults).to.have.nested.property(
+        'wot.minRebuildIntervalSeconds',
+        DEFAULT_WOT_MIN_REBUILD_INTERVAL_SECONDS,
+      )
     })
 
     it('user config wot block overrides defaults', () => {

@@ -1454,6 +1454,24 @@ export const validateSettings = (settings: Settings): ValidationIssue[] => {
     }
   }
 
+  const wot = settings.wot
+  for (const key of ['maxPubkeys', 'maxFollowListReads', 'maxEdges'] as const) {
+    const value = wot?.[key]
+    if (typeof value === 'number' && !(Number.isSafeInteger(value) && value > 0)) {
+      issues.push({ path: `wot.${key}`, message: `${key} must be a positive integer` })
+    }
+  }
+  const minRebuildIntervalSeconds = wot?.minRebuildIntervalSeconds
+  if (
+    typeof minRebuildIntervalSeconds === 'number' &&
+    !(Number.isSafeInteger(minRebuildIntervalSeconds) && minRebuildIntervalSeconds >= 0)
+  ) {
+    issues.push({
+      path: 'wot.minRebuildIntervalSeconds',
+      message: 'minRebuildIntervalSeconds must be 0 or a positive integer',
+    })
+  }
+
   validateSubscriptionPlans(settings.payments?.subscriptionPlans, issues)
   validatePeering(settings, issues)
 
