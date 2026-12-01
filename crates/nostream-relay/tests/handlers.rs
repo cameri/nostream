@@ -425,6 +425,39 @@ async fn the_advertised_minimum_difficulty_is_the_one_enforced() {
 }
 
 #[tokio::test]
+async fn the_handler_scales_difficulty_above_floor_as_accepted_events_arrive() {
+    let configured = settings_with(event_limits(EventLimits {
+        pow: Some(AdaptivePowSettings {
+            enabled: true,
+            floor_bits: 0,
+            ceiling_bits: 16,
+            target_events_per_second: 0.01,
+            period_ms: 60_000,
+            wot_thresholds: None,
+        }),
+        ..Default::default()
+    }));
+    let server = start(Fixture::new(configured)).await;
+
+    let first = signed_event(&CLIENT_SECRET, 1, vec![], "first", NOW_SECS);
+    assert_eq!(
+        send_event(&server, &first).await,
+        format!(r#"["OK","{}",true,""]"#, first.id),
+        "first event with 0 difficulty is accepted at the zero floor"
+    );
+
+    // The accepted event advanced context.pow. At target_events_per_second = 0.01,
+    // one event in 60s yields ~0.01155 ev/s (> 0.01 target), scaling required difficulty to 3.
+    let second = signed_event(&CLIENT_SECRET, 1, vec![], "second", NOW_SECS);
+    let frame = send_event(&server, &second).await;
+    let observed = nostream_core::pow::leading_zero_bits(second.id.as_bytes());
+    assert!(
+        frame.ends_with(&format!(r#"false,"pow: difficulty {observed}<3"]"#)),
+        "second event is rejected because recorded load raised required difficulty above floor: {frame}"
+    );
+}
+
+#[tokio::test]
 async fn pubkey_whitelist_and_blacklist_block() {
     use nostream_core::SettingsPubkey;
 
