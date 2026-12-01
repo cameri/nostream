@@ -487,7 +487,9 @@ describe('WotGraphService', () => {
       expect(await wot.getDistance('seed/0/2')).to.be.undefined
       expect(await wot.getDistance('seed/1/0')).to.be.undefined
       expect(warnings()).to.have.lengthOf(1)
-      expect(warnings()[0]).to.match(/stopped at wot\.maxEdges after 4 follow list reads and 5 follows/)
+      // Three reads, not four: the batch is capped by the edge budget, so the
+      // last layer of this walk asks for one list instead of a full window.
+      expect(warnings()[0]).to.match(/stopped at wot\.maxEdges after 3 follow list reads and 5 follows/)
     })
 
     it('stops at wot.maxPubkeys', async () => {
@@ -557,6 +559,27 @@ describe('WotGraphService', () => {
       expect(findByFiltersStub.args.map(([filters]) => filters)).to.deep.equal([
         [{ kinds: [3], authors: follows.slice(0, WOT_FOLLOW_LIST_BATCH_SIZE), limit: WOT_FOLLOW_LIST_BATCH_SIZE }],
         [{ kinds: [3], authors: follows.slice(WOT_FOLLOW_LIST_BATCH_SIZE), limit: 50 }],
+      ])
+    })
+
+    it('caps a batch at the edge budget still available, rather than reading a full window', async () => {
+      // A list is materialised whole, so a batch is read only as far as the
+      // edge budget can still count: with two edges left of a twenty-edge
+      // budget, layer two reads two lists, not the hundred a full window would
+      // load before the walk stopped.
+      const layer = Array.from({ length: 20 }, (_, index) => hexKey(index))
+      followsOf[seedPubkey] = layer
+      for (const [index, pubkey] of layer.entries()) {
+        followsOf[pubkey] = Array.from({ length: 5 }, (_, offset) => hexKey(1000 + index * 5 + offset))
+      }
+      settings.wot!.maxEdges = 22
+
+      await service().getDistance('someone')
+
+      expect(getSetMembersStub.args.map(([key]) => key)).to.deep.equal([
+        `wot:follows:${seedPubkey}`,
+        `wot:follows:${hexKey(0)}`,
+        `wot:follows:${hexKey(1)}`,
       ])
     })
 

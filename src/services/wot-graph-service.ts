@@ -276,9 +276,18 @@ export class WotGraphService implements IWotGraphService {
           stoppedAt = 'wot.maxFollowListReads'
           break
         }
+        // A follow list is materialised whole, so the batch is capped by what
+        // the edge budget can still consume: with the budget nearly spent the
+        // rebuild reads one list at a time instead of a full window whose
+        // edges would only be discarded after the limit stopped the walk.
         const batch = frontier.slice(
           start,
-          start + Math.min(WOT_FOLLOW_LIST_BATCH_SIZE, limits.maxFollowListReads - reads),
+          start +
+            Math.min(
+              WOT_FOLLOW_LIST_BATCH_SIZE,
+              limits.maxFollowListReads - reads,
+              Math.max(1, limits.maxEdges - edges),
+            ),
         )
         start += batch.length
         reads += batch.length
