@@ -5,17 +5,79 @@ use serde_yaml::Value;
 /// Keys whose values are secrets wherever they appear.
 const SENSITIVE_SETTING_KEYS: [&str; 3] = ["passwordHash", "secret", "botToken"];
 
+const TARGETS_PREFIX: &str = "admin.notifications.targets";
+
 /// The placeholder a redacted value becomes.
 const REDACTED: &str = "***";
 
 fn last_key(path: &str) -> &str {
     let last = path.rsplit('.').next().unwrap_or(path);
-    if last.ends_with(']')
-        && let Some(bracket) = last.rfind('[')
+    if let Some(inner) = last.strip_suffix(']')
+        && let Some(bracket) = inner.rfind('[')
+        && let Some(digits) = inner.get(bracket + 1..)
+        && !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
     {
         return &last[..bracket];
     }
     last
+}
+
+/// As [`crate::path::parse_path`] reads a path: trimmed, and each segment trimmed.
+fn normalize_settings_path(path: &str) -> String {
+    path.trim()
+        .split('.')
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// The bytes of [`TARGETS_PREFIX`] a path has matched, `None` once it leaves it: all the `url`
+/// rule reads of a path, so the walk carries this instead of building each descendant's path.
+#[derive(Clone, Copy, PartialEq)]
+struct TargetsPrefix(Option<usize>);
+
+impl TargetsPrefix {
+    fn of(path: &str) -> Self {
+        Self(Some(0)).then(path)
+    }
+
+    fn then(self, text: &str) -> Self {
+        let Some(mut matched) = self.0 else {
+            return self;
+        };
+        for byte in text.bytes() {
+            match TARGETS_PREFIX.as_bytes().get(matched) {
+                None => break,
+                Some(&expected) if expected == byte => matched += 1,
+                Some(_) => return Self(None),
+            }
+        }
+        Self(Some(matched))
+    }
+
+    fn key(self, key: &str) -> Self {
+        if self.0 == Some(0) {
+            self.then(key)
+        } else {
+            self.then(".").then(key)
+        }
+    }
+
+    /// The prefix holds no `[`, so the bracket alone settles it.
+    fn index(self) -> Self {
+        self.then("[")
+    }
+
+    fn matched(self) -> bool {
+        self.0 == Some(TARGETS_PREFIX.len())
+    }
+}
+
+/// `tail` is a path or a mapping key: only its last segment is read.
+fn is_secret(tail: &str, prefix: TargetsPrefix) -> bool {
+    let key = last_key(tail);
+    SENSITIVE_SETTING_KEYS.contains(&key) || (key == "url" && prefix.matched())
 }
 
 /// Whether a settings path holds a secret.
@@ -23,11 +85,8 @@ fn last_key(path: &str) -> &str {
 /// Webhook URLs embed secrets (Discord/Slack tokens, signed HTTP endpoints), so `url` under
 /// `admin.notifications.targets` is sensitive too.
 pub fn is_sensitive_settings_path(path: &str) -> bool {
-    let key = last_key(path);
-    if SENSITIVE_SETTING_KEYS.contains(&key) {
-        return true;
-    }
-    key == "url" && path.starts_with("admin.notifications.targets")
+    let path = normalize_settings_path(path);
+    is_secret(&path, TargetsPrefix::of(&path))
 }
 
 /// Whether a path may not be written through the settings editor.
@@ -37,52 +96,47 @@ pub fn is_write_protected_settings_path(path: &str) -> bool {
 
 /// Redacts one value by path.
 pub fn redact_settings_value(path: &str, value: &Value) -> Value {
+    let path = normalize_settings_path(path);
+    let prefix = TargetsPrefix::of(&path);
     match value {
-        Value::String(text) if is_sensitive_settings_path(path) && !text.is_empty() => {
+        Value::String(text) if is_secret(&path, prefix) && !text.is_empty() => {
             Value::String(REDACTED.to_owned())
         }
-        other => other.clone(),
+        other => walk(other, prefix),
     }
 }
 
 /// Redacts every secret in a settings document, walking arrays and objects.
 pub fn redact_settings_secrets(value: &Value) -> Value {
-    fn walk(value: &Value, path: &str) -> Value {
-        match value {
-            Value::Sequence(entries) => Value::Sequence(
-                entries
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| walk(entry, &format!("{path}[{index}]")))
-                    .collect(),
-            ),
-            Value::Mapping(mapping) => {
-                let mut result = serde_yaml::Mapping::new();
-                for (key, entry) in mapping {
-                    let Some(key_name) = key.as_str() else {
-                        result.insert(key.clone(), entry.clone());
-                        continue;
-                    };
-                    let child_path = if path.is_empty() {
-                        key_name.to_owned()
-                    } else {
-                        format!("{path}.{key_name}")
-                    };
-                    let redacted = match entry {
-                        Value::String(text)
-                            if is_sensitive_settings_path(&child_path) && !text.is_empty() =>
-                        {
-                            Value::String(REDACTED.to_owned())
-                        }
-                        other => walk(other, &child_path),
-                    };
-                    result.insert(key.clone(), redacted);
-                }
-                Value::Mapping(result)
-            }
-            other => other.clone(),
-        }
-    }
+    walk(value, TargetsPrefix::of(""))
+}
 
-    walk(value, "")
+fn walk(value: &Value, prefix: TargetsPrefix) -> Value {
+    match value {
+        Value::Sequence(entries) => Value::Sequence(
+            entries
+                .iter()
+                .map(|entry| walk(entry, prefix.index()))
+                .collect(),
+        ),
+        Value::Mapping(mapping) => {
+            let mut result = serde_yaml::Mapping::new();
+            for (key, entry) in mapping {
+                let Some(key_name) = key.as_str() else {
+                    result.insert(key.clone(), entry.clone());
+                    continue;
+                };
+                let child = prefix.key(key_name);
+                let redacted = match entry {
+                    Value::String(text) if is_secret(key_name, child) && !text.is_empty() => {
+                        Value::String(REDACTED.to_owned())
+                    }
+                    other => walk(other, child),
+                };
+                result.insert(key.clone(), redacted);
+            }
+            Value::Mapping(result)
+        }
+        other => other.clone(),
+    }
 }

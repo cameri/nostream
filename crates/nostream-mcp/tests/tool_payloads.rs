@@ -11,6 +11,7 @@
 //! | `a_secret_is_redacted` | `settings_get` masks the secret and leaves a non-secret path verbatim |
 //! | `an_unknown_key_is_dropped` | `settings_get` drops a key the defaults lack |
 //! | `a_set_writes_the_file_its_records_and_a_backup` | a write has the controller's four side effects and its body |
+//! | `a_container_write_echoes_no_secret` | a write above a secret answers and queues `***`, and the file keeps the value (#1193) |
 //! | `a_workers_change_is_restart_required` | the reload class is the path's own |
 //! | `a_sealed_path_is_refused` | a write-protected path answers the controller's body and writes nothing |
 //! | `a_null_value_is_a_validation_failure` | an explicit `null` reaches the validator |
@@ -230,6 +231,41 @@ async fn a_set_writes_the_file_its_records_and_a_backup() {
     assert_eq!(events, vec!["settings.changed"], "one row, no others");
 
     assert_eq!(fixture.backups().len(), 1, "one save, one backup");
+}
+
+#[tokio::test]
+async fn a_container_write_echoes_no_secret() {
+    let fixture = TestMcp::start().await;
+    let client = fixture.client().await;
+
+    let result = client
+        .call(
+            TOOL_SETTINGS_SET,
+            json!({
+                "path": "admin.notifications.targets",
+                "value": [{ "id": "tg-ops", "type": "telegram", "enabled": true,
+                            "botToken": "tg-bot-token-value", "chatId": "-100200" }]
+            }),
+        )
+        .await;
+    assert_eq!(result.is_error, Some(false), "{}", text(&result));
+    let payload = payload(&result);
+    assert_eq!(payload["value"][0]["botToken"], "***", "{payload}");
+    assert_eq!(payload["value"][0]["chatId"], "-100200", "{payload}");
+    assert!(!payload.to_string().contains("tg-bot-token-value"));
+
+    let rows = fixture.outbox().await;
+    assert_eq!(rows.len(), 1, "one settings-change message");
+    assert_eq!(
+        rows[0].payload["changes"][0]["value"], payload["value"],
+        "the row carries the answer's redacted value"
+    );
+    assert!(!rows[0].payload.to_string().contains("tg-bot-token-value"));
+    assert_eq!(
+        fixture.settings_file()["admin"]["notifications"]["targets"][0]["botToken"],
+        serde_yaml::Value::String("tg-bot-token-value".to_owned()),
+        "the file keeps the value"
+    );
 }
 
 #[tokio::test]
