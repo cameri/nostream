@@ -15,7 +15,7 @@
 //! | `hiding_a_report_withholds_its_target_again` | `hide` puts it back |
 //! | `a_second_allow_changes_nothing` | a value that already holds is not written and not counted |
 //! | `every_row_of_one_report_event_moves` | one report event writes one row per target, and one call moves them all |
-//! | `an_unknown_report_is_an_empty_answer` | an id with no rows answers an empty list and zero |
+//! | `an_unknown_report_answers_not_found` | an id with no rows answers `outcome: "not_found"`, distinct from a flip that changed nothing |
 //! | `a_report_id_that_is_not_an_exact_id_is_refused` | a short id is refused by the handler, after its dispatch line |
 //! | `an_unknown_action_never_reaches_the_handler` | the closed set is the arguments type, so nothing is written |
 //! | `an_allow_leaves_a_target_another_report_still_hides` | the action is one row's flag: another actionable report keeps the target hidden |
@@ -521,20 +521,49 @@ async fn every_row_of_one_report_event_moves() {
 }
 
 #[tokio::test]
-async fn an_unknown_report_is_an_empty_answer() {
+async fn an_unknown_report_answers_not_found() {
     let fixture = TestMcp::start().await;
+    let record = event(34, 1, 1_699_999_973);
+    fixture.seed(std::slice::from_ref(&record)).await;
+    let known_report_id = EventId::from_byte_array([65; 32]).to_string();
+    seed_report(&fixture, [65; 32], &record).await;
     let client = fixture.client().await;
 
-    let acted = client
+    let unchanged = client
+        .call(
+            TOOL_REPORTS_ACTION,
+            json!({ "id": known_report_id, "action": "hide" }),
+        )
+        .await;
+    assert_eq!(unchanged.is_error, Some(false), "{}", text(&unchanged));
+    let unchanged_answer = payload(&unchanged);
+    assert_eq!(unchanged_answer["changed"], 0, "{unchanged_answer}");
+    assert_eq!(
+        unchanged_answer["reports"].as_array().unwrap().len(),
+        1,
+        "{unchanged_answer}"
+    );
+
+    let unknown = client
         .call(
             TOOL_REPORTS_ACTION,
             json!({ "id": "ab".repeat(32), "action": "hide" }),
         )
         .await;
-    assert_eq!(acted.is_error, Some(false), "{}", text(&acted));
-    let answer = payload(&acted);
+    assert_eq!(unknown.is_error, Some(false), "{}", text(&unknown));
+    let answer = payload(&unknown);
+    assert_eq!(answer["outcome"], OUTCOME_NOT_FOUND, "{answer}");
     assert_eq!(answer["reports"], json!([]), "{answer}");
     assert_eq!(answer["changed"], 0, "{answer}");
+    assert_ne!(
+        answer, unchanged_answer,
+        "an unknown id must differ from a flip that changed nothing"
+    );
+    assert_ne!(
+        answer.get("outcome"),
+        unchanged_answer.get("outcome"),
+        "the unknown id carries outcome: not_found while a no-op flip does not"
+    );
 }
 
 #[tokio::test]
