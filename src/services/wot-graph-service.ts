@@ -20,7 +20,11 @@ export const WOT_FOLLOW_LIST_BATCH_SIZE = 100
 // The longest delay a Node.js timer accepts; a longer wait is re-armed.
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
 
-const followSetKey = (pubkey: Pubkey): string => `wot:follows:${pubkey}`
+// An event author is always lowercase hex, but the value of a `p` tag is any string. One form for every key keeps an
+// uppercase spelling from sitting in the graph and the cache next to the lowercase form of the same pubkey.
+const normalizePubkey = (pubkey: string): Pubkey => pubkey.toLowerCase()
+
+const followSetKey = (pubkey: Pubkey): string => `wot:follows:${normalizePubkey(pubkey)}`
 
 type WotSettings = NonNullable<Settings['wot']>
 
@@ -47,7 +51,7 @@ const graphKey = (wot: WotSettings | undefined): string => {
   const { maxPubkeys, maxFollowListReads, maxEdges } = rebuildLimits(wot)
   return JSON.stringify([
     Boolean(wot?.enabled),
-    wot?.seedPubkey ?? null,
+    wot?.seedPubkey ? normalizePubkey(wot.seedPubkey) : null,
     wot?.maxDepth ?? 2,
     wot?.minimumFollowers ?? 1,
     maxPubkeys,
@@ -59,7 +63,7 @@ const graphKey = (wot: WotSettings | undefined): string => {
 const extractFollowedPubkeys = (tags: Tag[]): Pubkey[] =>
   tags
     .filter((tag) => tag[0] === EventTags.Pubkey && typeof tag[1] === 'string' && tag[1].length > 0)
-    .map((tag) => tag[1])
+    .map((tag) => normalizePubkey(tag[1]))
 
 export class WotGraphService implements IWotGraphService {
   private distances: Map<Pubkey, number> = new Map()
@@ -107,7 +111,7 @@ export class WotGraphService implements IWotGraphService {
       return undefined
     }
 
-    if (pubkey === wot.seedPubkey) {
+    if (pubkey === normalizePubkey(wot.seedPubkey)) {
       return 0
     }
 
@@ -132,16 +136,21 @@ export class WotGraphService implements IWotGraphService {
       return
     }
 
+    // A `p` tag without a value passes the tag schema, so the list can hold something that is not a pubkey.
+    const followed = follows.filter((entry) => typeof entry === 'string' && entry.length > 0).map(normalizePubkey)
     await this.cache.deleteKey(followSetKey(pubkey))
-    if (follows.length) {
-      await this.cache.addToSet(followSetKey(pubkey), follows)
+    if (followed.length) {
+      await this.cache.addToSet(followSetKey(pubkey), followed)
     }
 
     // A pubkey outside the current trust graph publishing a new follow list
     // can't change anyone's distance from the seed, so only rebuild when the
     // change could actually matter. The event path never waits for the
     // rebuild, and requestRebuild() spaces these rebuilds out.
-    if (pubkey === wot.seedPubkey || this.distances.has(pubkey)) {
+    if (
+      normalizePubkey(pubkey) === normalizePubkey(wot.seedPubkey ?? '') ||
+      this.distances.has(normalizePubkey(pubkey))
+    ) {
       this.requestRebuild()
     }
   }
@@ -259,7 +268,9 @@ export class WotGraphService implements IWotGraphService {
     // not just the immediately preceding frontier -- matches minimumFollowers'
     // documented meaning at any maxDepth, not only maxDepth=2.
     const followerCounts = new Map<Pubkey, number>()
-    let frontier = [wot.seedPubkey]
+    // The seed is spelled as the operator wrote it, which the pattern allows in either case.
+    const seed = normalizePubkey(wot.seedPubkey)
+    let frontier = [seed]
     let reads = 0
     let edges = 0
     // Set when a limit stops the rebuild. Every layer before the current one
@@ -295,12 +306,12 @@ export class WotGraphService implements IWotGraphService {
         for (const follows of await this.getFollowLists(batch)) {
           // One account is one vote: a contact list that repeats a `p` tag must
           // not count more than once towards minimumFollowers.
-          for (const followed of new Set(follows)) {
+          for (const followed of new Set(follows.map(normalizePubkey))) {
             if (edges === limits.maxEdges) {
               stoppedAt = 'wot.maxEdges'
               break
             }
-            if (followed !== wot.seedPubkey && !distances.has(followed)) {
+            if (followed !== seed && !distances.has(followed)) {
               const followers = followerCounts.get(followed)
               if (followers === undefined && followerCounts.size === limits.maxPubkeys) {
                 stoppedAt = 'wot.maxPubkeys'

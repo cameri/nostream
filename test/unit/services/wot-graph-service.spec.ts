@@ -321,6 +321,72 @@ describe('WotGraphService', () => {
       expect(await wot.getDistance('a')).to.be.undefined
     })
 
+    it('reads an uppercase p tag from the database as the lowercase pubkey', async () => {
+      settings.wot!.maxDepth = 1
+      const followed = 'ab'.repeat(32)
+      findByFiltersStub.resolves([dbEventWithFollows([['p', followed.toUpperCase()]])])
+
+      const wot = service()
+
+      expect(await wot.getDistance(followed)).to.equal(1)
+      expect(addToSetStub).to.have.been.calledOnceWithExactly(`wot:follows:${seedPubkey}`, [followed])
+    })
+
+    it('reads an uppercase pubkey left in the cache by an earlier version as the lowercase pubkey', async () => {
+      const followed = 'cd'.repeat(32)
+      followsOf[seedPubkey] = [followed.toUpperCase()]
+
+      expect(await service().getDistance(followed)).to.equal(1)
+    })
+
+    it('follows an account whose pubkey was written in uppercase in the contact list that named it', async () => {
+      const first = 'ab'.repeat(32)
+      const second = 'cd'.repeat(32)
+      followsOf[seedPubkey] = [first.toUpperCase()]
+      followsOf[first] = [second]
+
+      expect(await service().getDistance(second)).to.equal(2)
+    })
+
+    describe('a seedPubkey the operator wrote in uppercase', () => {
+      const lowercaseSeed = 'a'.repeat(64)
+      const uppercaseSeed = lowercaseSeed.toUpperCase()
+
+      beforeEach(() => {
+        settings.wot!.seedPubkey = uppercaseSeed
+      })
+
+      it('is the seed under its lowercase form, at distance 0', async () => {
+        followsOf[lowercaseSeed] = ['b'.repeat(64)]
+
+        const wot = service()
+
+        expect(await wot.getDistance(lowercaseSeed)).to.equal(0)
+        expect(await wot.getDistance('b'.repeat(64))).to.equal(1)
+      })
+
+      it('does not enter the graph at distance 1 by following itself in uppercase', async () => {
+        followsOf[lowercaseSeed] = [uppercaseSeed, 'b'.repeat(64)]
+
+        const wot = service()
+        await wot.getDistance('b'.repeat(64))
+
+        expect((wot as any).distances.has(lowercaseSeed)).to.equal(false)
+        expect((wot as any).distances.get('b'.repeat(64))).to.equal(1)
+      })
+
+      it('rebuilds when the seed publishes a new contact list', async () => {
+        const wot = service()
+        await wot.getDistance('b'.repeat(64))
+        getSetMembersStub.resetHistory()
+
+        await wot.updateFollowList(lowercaseSeed, ['c'.repeat(64)])
+        await (wot as any).building
+
+        expect(await wot.getDistance('c'.repeat(64))).to.equal(1)
+      })
+    })
+
     it('treats an invalid seedPubkey as an empty graph instead of throwing', async () => {
       settings.wot!.seedPubkey = 'not-a-valid-hex-pubkey'
 
@@ -352,6 +418,37 @@ describe('WotGraphService', () => {
       await service().updateFollowList(seedPubkey, ['a', 'b'])
       expect(deleteKeyStub).to.have.been.calledOnceWithExactly(`wot:follows:${seedPubkey}`)
       expect(addToSetStub).to.have.been.calledOnceWithExactly(`wot:follows:${seedPubkey}`, ['a', 'b'])
+    })
+
+    it('stores the follows in lowercase and skips a p tag without a value', async () => {
+      const followed = 'ab'.repeat(32)
+
+      await service().updateFollowList(seedPubkey, [followed.toUpperCase(), undefined as any, ''])
+
+      expect(addToSetStub).to.have.been.calledOnceWithExactly(`wot:follows:${seedPubkey}`, [followed])
+    })
+
+    it('keys the follow set of an uppercase pubkey by its lowercase form', async () => {
+      const owner = 'ef'.repeat(32)
+
+      await service().updateFollowList(owner.toUpperCase(), ['ab'.repeat(32)])
+
+      expect(deleteKeyStub).to.have.been.calledOnceWithExactly(`wot:follows:${owner}`)
+      expect(addToSetStub.firstCall.args[0]).to.equal(`wot:follows:${owner}`)
+    })
+
+    it('rebuilds when a contact list changes for an account the graph reached through an uppercase tag', async () => {
+      const owner = 'ab'.repeat(32)
+      followsOf[seedPubkey] = [owner.toUpperCase()]
+      const wot = service()
+      expect(await wot.getDistance(owner)).to.equal(1)
+      getSetMembersStub.resetHistory()
+
+      await wot.updateFollowList(owner, ['cd'.repeat(32)])
+      await (wot as any).building
+
+      expect(getSetMembersStub).to.have.been.called // the graph was rebuilt
+      expect(await wot.getDistance('cd'.repeat(32))).to.equal(2)
     })
 
     it('does not call addToSet for an empty follow list', async () => {
