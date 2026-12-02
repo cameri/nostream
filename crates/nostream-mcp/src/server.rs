@@ -733,9 +733,9 @@ it stands after the call"
 so REQ and COUNT withhold them while `nip56.hideActionableReports` is on) and `allow` clears them \
 (`actionable: false`). The argument is the report's own kind-1984 event id — exactly 64 hex \
 characters, not the reported event's id — and every report row that event wrote is flipped. \
-Answers `reports` (the rows as they stand, by `id`) and `changed` (how many this call flipped). \
-Every new REQ reflects the change at once; already-connected subscriptions see it at the relay's \
-next refresh, up to 30 s"
+Answers `reports` (the rows as they stand, by `id`) and `changed` (how many this call flipped), \
+or `outcome: \"not_found\"` when no report carries that id. Every new REQ reflects the change at \
+once; already-connected subscriptions see it at the relay's next refresh, up to 30 s"
     )]
     async fn reports_action(
         &self,
@@ -918,8 +918,9 @@ maintenance worker runs in another process and its passes are not visible here"
     /// The report payload: the rows one report event wrote, sorted by `id` because neither
     /// backend orders that read, and how many this call flipped (R13).
     ///
-    /// An id with no rows is a result rather than an error — the answer `get_event` gives an
-    /// unknown id — so a caller that mistyped one sees an empty list and not `Not Found`.
+    /// An id with no rows answers `outcome: "not_found"` (like `delete_event`) so an agent that
+    /// passed the reported event's id or a mistyped id does not mistake a miss for a completed
+    /// triage call.
     async fn act_on_report(&self, arguments: &ReportsActionArgs) -> Result<Value, McpError> {
         let id = hex_prefix("id", &arguments.id)?;
         if id.len() != 64 {
@@ -931,7 +932,7 @@ maintenance worker runs in another process and its passes are not visible here"
             .map_err(|error| McpError::Criterion(error.to_string()))?;
         let reports = &self.state.stores().reports;
         if reports.find_by_event_id(&event_id).await?.is_empty() {
-            return Ok(json!({ "reports": [], "changed": 0 }));
+            return Ok(json!({ "outcome": OUTCOME_NOT_FOUND, "reports": [], "changed": 0 }));
         }
         let changed = reports
             .set_actionable(&event_id, !matches!(arguments.action, ReportAction::Allow))

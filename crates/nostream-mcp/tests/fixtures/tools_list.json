@@ -179,7 +179,7 @@
       "name": "relay_status"
     },
     {
-      "description": "Act on one report event: `hide` marks its targets hidden (`actionable: true`, so REQ and COUNT withhold them while `nip56.hideActionableReports` is on) and `allow` clears them (`actionable: false`). The argument is the report's own kind-1984 event id — exactly 64 hex characters, not the reported event's id — and every report row that event wrote is flipped. Answers `reports` (the rows as they stand, by `id`) and `changed` (how many this call flipped). Every new REQ reflects the change at once; already-connected subscriptions see it at the relay's next refresh, up to 30 s",
+      "description": "Act on one report event: `hide` marks its targets hidden (`actionable: true`, so REQ and COUNT withhold them while `nip56.hideActionableReports` is on) and `allow` clears them (`actionable: false`). The argument is the report's own kind-1984 event id — exactly 64 hex characters, not the reported event's id — and every report row that event wrote is flipped. Answers `reports` (the rows as they stand, by `id`) and `changed` (how many this call flipped), or `outcome: \"not_found\"` when no report carries that id. Every new REQ reflects the change at once; already-connected subscriptions see it at the relay's next refresh, up to 30 s",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,

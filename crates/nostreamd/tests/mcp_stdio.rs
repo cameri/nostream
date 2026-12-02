@@ -540,8 +540,8 @@ async fn the_store_backed_tools_read_the_opened_store() {
     assert!(outcome.status.success(), "{}", outcome.stderr);
 }
 
-/// The two write tools reach the opened store: a delete of an id it does not hold is answered
-/// `not_found` by the store, rather than by an unwired bundle's error.
+/// The two write tools reach the opened store: a miss on `delete_event` or `reports_action` is
+/// answered `not_found` by the store, rather than by an unwired bundle's error.
 #[tokio::test]
 async fn the_write_tools_reach_the_opened_store() {
     let prepared = Prepared::new();
@@ -567,8 +567,8 @@ async fn the_write_tools_reach_the_opened_store() {
     assert_eq!(acted["result"]["isError"], false, "{acted}");
     assert_eq!(
         acted["result"]["structuredContent"],
-        json!({ "reports": [], "changed": 0 }),
-        "an id no report names flips nothing and answers the empty rows: {acted}"
+        json!({ "outcome": "not_found", "reports": [], "changed": 0 }),
+        "an id no report names flips nothing and answers not_found: {acted}"
     );
     assert!(outcome.status.success(), "{}", outcome.stderr);
 }
