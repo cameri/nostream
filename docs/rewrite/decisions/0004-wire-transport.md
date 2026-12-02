@@ -42,9 +42,10 @@ it refuses, and an EWMA key expires at `ceil(period / 1000)` seconds while a sli
 entry drops inclusively at `now - period`. Both are implemented in process over a
 `Mutex`, behind a `Limiter` trait, because the behaviour under test is the window's
 arithmetic and the wiring, not the transport to a shared store. A store error is
-fail-closed: the event is answered `rate-limited: slow down` with no backoff, which is
-what the capture's catch does. A later job that wants a shared store implements
-`Limiter`; nothing in the handlers changes.
+fail-closed: the event is answered `error: rate limiter unavailable` with no backoff,
+matching the capture (`src/handlers/event-message-handler.ts:136-144`) so clients do not
+back off as if rate-limited for an outage on the relay's side. A later job that wants a
+shared store implements `Limiter`; nothing in the handlers changes.
 
 `RateLimits` keeps the four levels (`connection`, `message`, `event`, `invite`) and
 their whitelists, and `Limiter` is injectable so the failure path is exercised rather
