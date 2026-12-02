@@ -841,7 +841,8 @@ export const setByPath = (
     current = current[token.index]
     // Same rule one level down: an entry the settings hold is the operator's, and its missing fields are not
     // filled from the default entry at that index.
-    currentDefaults = existing === undefined && Array.isArray(currentDefaults) ? currentDefaults[token.index] : undefined
+    currentDefaults =
+      existing === undefined && Array.isArray(currentDefaults) ? currentDefaults[token.index] : undefined
   }
 
   const last = tokens[tokens.length - 1]
@@ -1424,6 +1425,11 @@ export const validateSettings = (settings: Settings): ValidationIssue[] => {
       path: 'eventStore.backend',
       message: `backend must be one of: ${EVENT_STORE_BACKENDS.join(', ')}`,
     })
+  }
+
+  const nip05Proxy = settings.nip05?.proxy
+  if (!isNil(nip05Proxy) && nip05Proxy !== 'disabled' && nip05Proxy !== 'pin') {
+    issues.push({ path: 'nip05.proxy', message: 'proxy must be disabled or pin' })
   }
 
   const nip66 = settings.nip66

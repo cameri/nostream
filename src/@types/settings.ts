@@ -352,6 +352,8 @@ export interface Dvm {
 
 export type Nip05Mode = 'enabled' | 'passive' | 'disabled'
 
+export type Nip05Proxy = 'disabled' | 'pin'
+
 export interface Nip45Settings {
   enabled?: boolean
 }
@@ -439,6 +441,12 @@ export interface Nip05Settings {
   maxConsecutiveFailures?: number
   domainWhitelist?: string[]
   domainBlacklist?: string[]
+  /**
+   * How verification requests reach the internet. `disabled` (the default) connects directly and ignores HTTPS_PROXY.
+   * `pin` goes through the proxy in HTTPS_PROXY, but resolves the host here and asks the proxy for the address that
+   * was checked.
+   */
+  proxy?: Nip05Proxy
 }
 
 export interface AdminNip98Settings {
