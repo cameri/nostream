@@ -177,3 +177,188 @@ fn the_typed_signing_secret_redacts_in_the_document_walk() {
         "admin.notifications.targets[0].secret"
     ));
 }
+
+fn targets() -> Value {
+    document(
+        "- id: slack-ops\n  type: slack\n  enabled: true\n  url: https://hooks.slack.com/services/T00/B00/slack-hook-value\n- id: tg-ops\n  type: telegram\n  enabled: true\n  botToken: tg-bot-token-value\n  chatId: '-100200'\n- id: http-ops\n  type: http\n  enabled: true\n  url: https://ops.example/hook\n  secret: hmac-key-value\n",
+    )
+}
+
+fn redacted() -> Value {
+    Value::String("***".to_owned())
+}
+
+#[test]
+fn a_value_written_at_a_parent_path_redacts_the_secrets_inside_it() {
+    let mut notifications = serde_yaml::Mapping::new();
+    notifications.insert("targets".into(), targets());
+    notifications.insert("recipients".into(), document("- ops@example.com\n"));
+    let notifications = Value::Mapping(notifications);
+
+    let value = redact_settings_value("admin.notifications", &notifications);
+    assert_eq!(value["targets"][0]["url"], redacted());
+    assert_eq!(
+        value["targets"][0]["id"],
+        Value::String("slack-ops".to_owned())
+    );
+    assert_eq!(value["targets"][1]["botToken"], redacted());
+    assert_eq!(
+        value["targets"][1]["chatId"],
+        Value::String("-100200".to_owned())
+    );
+    assert_eq!(value["targets"][2]["url"], redacted());
+    assert_eq!(value["targets"][2]["secret"], redacted());
+    assert_eq!(value["recipients"], document("- ops@example.com\n"));
+
+    let value = redact_settings_value("admin.notifications.targets", &targets());
+    assert_eq!(value[0]["url"], redacted());
+    assert_eq!(value[1]["botToken"], redacted());
+
+    let value = redact_settings_value("admin.notifications.targets[1]", &targets()[1]);
+    assert_eq!(value["botToken"], redacted());
+    assert_eq!(value["chatId"], Value::String("-100200".to_owned()));
+
+    let mut admin = serde_yaml::Mapping::new();
+    admin.insert("notifications".into(), notifications);
+    let value = redact_settings_value("admin", &Value::Mapping(admin));
+    assert_eq!(value["notifications"]["targets"][0]["url"], redacted());
+    assert_eq!(value["notifications"]["targets"][1]["botToken"], redacted());
+}
+
+#[test]
+fn a_path_with_whitespace_the_settings_reader_ignores_still_redacts() {
+    let mut notifications = serde_yaml::Mapping::new();
+    notifications.insert("targets".into(), targets());
+    let notifications = Value::Mapping(notifications);
+
+    let value = redact_settings_value(" admin.notifications ", &notifications);
+    assert_eq!(value["targets"][0]["url"], redacted());
+    assert_eq!(value["targets"][1]["botToken"], redacted());
+
+    let value = redact_settings_value("admin. notifications.targets", &targets());
+    assert_eq!(value[0]["url"], redacted());
+
+    assert_eq!(
+        redact_settings_value(
+            "admin.notifications.targets[0]. url",
+            &Value::String("https://hooks.slack.com/services/T00".to_owned())
+        ),
+        redacted()
+    );
+    assert_eq!(
+        redact_settings_value(
+            "admin.notifications.targets[1].botToken ",
+            &Value::String("tg-bot-token-value".to_owned())
+        ),
+        redacted()
+    );
+    assert!(is_sensitive_settings_path(
+        " admin.notifications.targets[0].url"
+    ));
+}
+
+#[test]
+fn a_bracketed_suffix_that_is_not_an_index_is_part_of_the_key() {
+    assert!(is_sensitive_settings_path("mirroring.static[0].secret[2]"));
+    assert!(!is_sensitive_settings_path(
+        "admin.notifications.targets[0].secret[label]"
+    ));
+
+    let target = document(
+        "id: http-ops\ntype: http\nurl: https://ops.example/hook\nsecret: hmac-key-value\n'secret[label]': signing key\n",
+    );
+    let value = redact_settings_value("admin.notifications.targets[0]", &target);
+    assert_eq!(value["secret"], redacted());
+    assert_eq!(
+        value["secret[label]"],
+        Value::String("signing key".to_owned())
+    );
+}
+
+#[test]
+fn the_walk_classifies_each_value_as_its_full_path_does() {
+    let input = document(
+        "admin:\n  notifications:\n    targets:\n      - url: https://a.example/hook\n    targetsX:\n      - url: https://b.example/hook\n    targ:\n      url: https://c.example/hook\n      ets:\n        - url: https://h.example/hook\n  notifications.targets:\n    - url: https://d.example/hook\nadmin.notifications.targets:\n  - url: https://e.example/hook\nother:\n  url: https://f.example/\n  a.botToken: dotted-token\n  'secret[2]': indexed-secret\n",
+    );
+    let cases = [
+        (
+            "admin.notifications.targets[0].url",
+            &["admin", "notifications", "targets"][..],
+            Some(0),
+            "url",
+            true,
+        ),
+        (
+            "admin.notifications.targetsX[0].url",
+            &["admin", "notifications", "targetsX"][..],
+            Some(0),
+            "url",
+            true,
+        ),
+        (
+            "admin.notifications.targ.url",
+            &["admin", "notifications", "targ"][..],
+            None,
+            "url",
+            false,
+        ),
+        (
+            "admin.notifications.targ.ets[0].url",
+            &["admin", "notifications", "targ", "ets"][..],
+            Some(0),
+            "url",
+            false,
+        ),
+        (
+            "admin.notifications.targets[0].url",
+            &["admin", "notifications.targets"][..],
+            Some(0),
+            "url",
+            true,
+        ),
+        (
+            "admin.notifications.targets[0].url",
+            &["admin.notifications.targets"][..],
+            Some(0),
+            "url",
+            true,
+        ),
+        ("other.url", &["other"][..], None, "url", false),
+        ("other.a.botToken", &["other"][..], None, "a.botToken", true),
+        ("other.secret[2]", &["other"][..], None, "secret[2]", true),
+    ];
+
+    let walked = redact_settings_secrets(&input);
+    for (path, parents, index, key, secret) in cases {
+        assert_eq!(is_sensitive_settings_path(path), secret, "{path}");
+        let leaf = |document: &Value| {
+            let mut node = document;
+            for parent in parents {
+                node = &node[*parent];
+            }
+            if let Some(index) = index {
+                node = &node[index];
+            }
+            node[key].clone()
+        };
+        let expected = if secret { redacted() } else { leaf(&input) };
+        assert_eq!(leaf(&walked), expected, "{path} via {parents:?}");
+    }
+
+    let value = redact_settings_value("admin.notifications", &input["admin"]["notifications"]);
+    assert_eq!(value["targets"][0]["url"], redacted());
+    assert_eq!(value["targetsX"][0]["url"], redacted());
+    assert_eq!(
+        value["targ"]["url"],
+        Value::String("https://c.example/hook".to_owned())
+    );
+
+    let listed = document("notifications:\n  - targets:\n      - url: https://g.example/hook\n");
+    assert!(!is_sensitive_settings_path(
+        "admin.notifications[0].targets[0].url"
+    ));
+    assert_eq!(
+        redact_settings_value("admin", &listed)["notifications"][0]["targets"][0]["url"],
+        Value::String("https://g.example/hook".to_owned())
+    );
+}

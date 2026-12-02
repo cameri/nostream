@@ -7,6 +7,7 @@
 //! | `every_concurrent_settings_save_lands` | six overlapping `PATCH /settings` requests each keep their change |
 //! | `a_moderation_action_enqueues_the_settings_changed_row` | the action queues `settings.changed`, not an event the operator cannot toggle |
 //! | `a_limits_patch_enqueues_the_settings_changed_row` | the limits route goes through the same save flow and queues one too |
+//! | `a_container_write_redacts_its_secrets_in_the_echo_and_the_row` | a write above a target's secrets, padded path included, echoes and queues `***` but saves the values (#1193) |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -209,4 +210,87 @@ async fn a_limits_patch_enqueues_the_settings_changed_row() {
         rows[0].payload["changes"][0]["path"], "limits.event.pubkey",
         "the message names a settings path the patch changed"
     );
+}
+
+const TARGET_SECRETS: [&str; 4] = [
+    "tg-bot-token-value",
+    "slack-hook-value",
+    "https://ops.example/hook",
+    "hmac-key-value",
+];
+
+fn notifications_with_secrets() -> serde_json::Value {
+    json!({
+        "enabled": true,
+        "targets": [
+            { "id": "tg-ops", "type": "telegram", "enabled": true,
+              "botToken": "tg-bot-token-value", "chatId": "-100200" },
+            { "id": "slack-ops", "type": "slack", "enabled": true,
+              "url": "https://hooks.slack.com/services/T00/B00/slack-hook-value" },
+            { "id": "http-ops", "type": "http", "enabled": true,
+              "url": "https://ops.example/hook", "secret": "hmac-key-value" }
+        ]
+    })
+}
+
+fn notifications_redacted() -> serde_json::Value {
+    json!({
+        "enabled": true,
+        "targets": [
+            { "id": "tg-ops", "type": "telegram", "enabled": true,
+              "botToken": "***", "chatId": "-100200" },
+            { "id": "slack-ops", "type": "slack", "enabled": true, "url": "***" },
+            { "id": "http-ops", "type": "http", "enabled": true, "url": "***", "secret": "***" }
+        ]
+    })
+}
+
+#[tokio::test]
+async fn a_container_write_redacts_its_secrets_in_the_echo_and_the_row() {
+    for path in ["admin.notifications", " admin.notifications "] {
+        let server = TestServer::start().await;
+        let cookie = server.login().await;
+
+        let response = server
+            .send_json(
+                "PATCH",
+                "/admin/settings",
+                &cookie,
+                json!({ "path": path, "value": notifications_with_secrets() }),
+            )
+            .await;
+        assert_eq!(response.status, 200, "{path:?}: {}", response.text());
+        let echo = response.text();
+        let rows = outbox_rows(&server).await;
+        assert_eq!(rows.len(), 1, "{path:?}: one settings-change message");
+        let row = rows[0].payload.to_string();
+        for secret in TARGET_SECRETS {
+            assert!(
+                !echo.contains(secret),
+                "{path:?}: the echo carries {secret}: {echo}"
+            );
+            assert!(
+                !row.contains(secret),
+                "{path:?}: the row carries {secret}: {row}"
+            );
+        }
+
+        assert_eq!(
+            response.json()["value"],
+            notifications_redacted(),
+            "{path:?}"
+        );
+        assert_eq!(
+            rows[0].payload["changes"][0]["value"],
+            notifications_redacted(),
+            "{path:?}"
+        );
+
+        let saved = user_settings(&server);
+        assert_eq!(
+            saved["admin"]["notifications"]["targets"][0]["botToken"],
+            serde_yaml::Value::String("tg-bot-token-value".to_owned()),
+            "{path:?}: only the echo is redacted, not what is saved"
+        );
+    }
 }
