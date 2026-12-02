@@ -294,3 +294,38 @@ async fn a_container_write_redacts_its_secrets_in_the_echo_and_the_row() {
         );
     }
 }
+
+/// A change to a path above `admin.passwordHash` writes that value too, so the guard compares
+/// the stored document with what would be saved, not only the paths the request names
+/// (`patch-settings-controller.ts:92-100`).
+#[tokio::test]
+async fn a_write_above_the_password_hash_is_refused() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+    let before = user_settings(&server)["admin"]["passwordHash"].clone();
+    assert!(!before.is_null(), "the fixture stores a hash");
+
+    let response = server
+        .send_json(
+            "PATCH",
+            "/admin/settings",
+            &cookie,
+            json!({ "path": "admin", "value": { "passwordHash": "scrypt$attacker" } }),
+        )
+        .await;
+    assert_eq!(response.status, 400, "{}", response.text());
+    assert!(
+        response.text().contains("Path is write-protected"),
+        "{}",
+        response.text()
+    );
+    assert_eq!(
+        user_settings(&server)["admin"]["passwordHash"],
+        before,
+        "the stored hash is unchanged"
+    );
+    assert!(
+        outbox_rows(&server).await.is_empty(),
+        "a refused write announces nothing"
+    );
+}

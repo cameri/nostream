@@ -1,5 +1,7 @@
 //! Secret classification and redaction. Mirrors `src/utils/settings-redaction.ts`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_yaml::Value;
 
 /// Keys whose values are secrets wherever they appear.
@@ -92,6 +94,58 @@ pub fn is_sensitive_settings_path(path: &str) -> bool {
 /// Whether a path may not be written through the settings editor.
 pub fn is_write_protected_settings_path(path: &str) -> bool {
     path == "admin.passwordHash" || path.ends_with(".passwordHash")
+}
+
+/// Every write-protected value in a settings document, by its path.
+///
+/// A request names the path it writes, but a path above a protected value (replacing `admin`,
+/// which holds `admin.passwordHash`) writes it too, so what is protected is read from the
+/// document as it would be saved, not from the paths of the request.
+pub fn collect_write_protected_settings(settings: &Value) -> BTreeMap<String, Value> {
+    let mut found = BTreeMap::new();
+    collect_write_protected(settings, "", &mut found);
+    found
+}
+
+fn collect_write_protected(value: &Value, path: &str, found: &mut BTreeMap<String, Value>) {
+    match value {
+        Value::Sequence(entries) => {
+            for (index, entry) in entries.iter().enumerate() {
+                collect_write_protected(entry, &format!("{path}[{index}]"), found);
+            }
+        }
+        Value::Mapping(mapping) => {
+            for (key, entry) in mapping {
+                let Some(name) = key.as_str() else {
+                    continue;
+                };
+                let child = if path.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{path}.{name}")
+                };
+                if is_write_protected_settings_path(&child) {
+                    found.insert(child, entry.clone());
+                } else {
+                    collect_write_protected(entry, &child, found);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The write-protected paths whose value differs between two documents, added or removed ones
+/// included.
+pub fn changed_write_protected_settings_paths(before: &Value, after: &Value) -> Vec<String> {
+    let before = collect_write_protected_settings(before);
+    let after = collect_write_protected_settings(after);
+    let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    paths
+        .into_iter()
+        .filter(|path| before.get(*path) != after.get(*path))
+        .cloned()
+        .collect()
 }
 
 /// Redacts one value by path.
