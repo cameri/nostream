@@ -499,7 +499,7 @@ When a new nostream version is released:
 >     image: postgres:17-bookworm   # the number PG_VERSION printed
 > ```
 >
-> For 16 or 17 keep the C library the cluster was created with, because a changed one can invalidate collation-dependent indexes: `PG_VERSION` records the major and nothing else, so check the old image itself before choosing the variant — `sudo docker run --rm --entrypoint cat <old-image-id> /etc/os-release` names the Debian release, and `postgres:16-bookworm`/`17-bookworm` (Debian 12) and `postgres:16-trixie`/`17-trixie` (Debian 13) both exist. An untagged pull made after `latest` moved to Trixie gives a Trixie-based cluster, so the older `-bookworm` is not automatically the match; when the image is gone and the base cannot be established, keep the major and dump/restore into a fresh `postgres:15` cluster instead of opening the old directory under a different libc. For 18 use `postgres:18` and also set `PGDATA`, because the 18 image looks for its data in `/var/lib/postgresql/18/docker` and refuses to start with a mount at `/var/lib/postgresql/data`:
+> For 16 or 17 keep the C library the cluster was created with, because a changed one can invalidate collation-dependent indexes: `PG_VERSION` records the major and nothing else, so check the old image itself before choosing the variant — `sudo docker run --rm --entrypoint cat <old-image-id> /etc/os-release` names the Debian release, and `postgres:16-bookworm`/`17-bookworm` (Debian 12) and `postgres:16-trixie`/`17-trixie` (Debian 13) both exist. An untagged pull made after `latest` moved to Trixie gives a Trixie-based cluster, so the older `-bookworm` is not automatically the match; when the image is gone and the base cannot be established, dump and restore into a fresh cluster of the same major, not into 15 — a 17 dump carries settings 15 rejects and PostgreSQL does not promise a newer dump restores into an older server. For 18 use `postgres:18` and also set `PGDATA`, because the 18 image looks for its data in `/var/lib/postgresql/18/docker` and refuses to start with a mount at `/var/lib/postgresql/data`:
 >
 > ```yaml
 > services:
@@ -509,7 +509,15 @@ When a new nostream version is released:
 >       PGDATA: /var/lib/postgresql/data
 > ```
 >
-> Writing the override changes nothing on its own: start the database under it before the migrations in step 4 run, and wait until it accepts connections.
+> Writing the override changes nothing on its own, and reading `PG_VERSION` under `~/nostream` does not put that cluster where the new project looks either: `/opt/nostream` mounts its own `.nostr/data`, which bootstrap creates empty, so the database would initialise a fresh one. Stop the old stack and move the cluster across first:
+>
+> ```bash
+> cd ~/nostream && sudo docker compose down
+> sudo mkdir -p /opt/nostream/.nostr
+> sudo mv ~/nostream/.nostr/data /opt/nostream/.nostr/data
+> ```
+>
+> Then, once step 2 has refreshed `/opt/nostream`, start the database under the override before step 4's migrations run, and wait until it accepts connections:
 >
 > ```bash
 > cd /opt/nostream && sudo docker compose up -d nostream-db
