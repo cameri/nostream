@@ -7,6 +7,7 @@
 
 use nostream_config::path::get_by_path;
 use nostream_config::redaction::{
+    changed_write_protected_settings_paths, collect_write_protected_settings,
     is_sensitive_settings_path, is_write_protected_settings_path, redact_settings_secrets,
     redact_settings_value,
 };
@@ -360,5 +361,63 @@ fn the_walk_classifies_each_value_as_its_full_path_does() {
     assert_eq!(
         redact_settings_value("admin", &listed)["notifications"][0]["targets"][0]["url"],
         Value::String("https://g.example/hook".to_owned())
+    );
+}
+
+/// The document comparison behind the write-protected refusal: a path above a protected value
+/// writes that value too, so what is protected is read from the document, not from the paths
+/// of the request (`settings-redaction.ts:56-86`).
+#[test]
+fn a_write_above_a_protected_value_moves_it() {
+    let before = document(
+        "admin:\n  passwordHash: scrypt:old\n  notifications:\n    targets: []\nother: 1\n",
+    );
+    assert_eq!(
+        collect_write_protected_settings(&before)
+            .keys()
+            .collect::<Vec<_>>(),
+        vec!["admin.passwordHash"]
+    );
+
+    let replaced = document("admin:\n  passwordHash: scrypt:new\n");
+    assert_eq!(
+        changed_write_protected_settings_paths(&before, &replaced),
+        vec!["admin.passwordHash".to_owned()],
+        "replacing `admin` writes its hash"
+    );
+
+    let removed = document("admin:\n  notifications:\n    targets: []\n");
+    assert_eq!(
+        changed_write_protected_settings_paths(&before, &removed),
+        vec!["admin.passwordHash".to_owned()],
+        "removing the value counts too"
+    );
+
+    assert!(
+        changed_write_protected_settings_paths(&before, &before).is_empty(),
+        "an unchanged document moves nothing"
+    );
+    assert!(
+        changed_write_protected_settings_paths(
+            &before,
+            &document("admin:\n  passwordHash: scrypt:old\n"),
+        )
+        .is_empty(),
+        "a write elsewhere under `admin` leaves the hash alone"
+    );
+}
+
+#[test]
+fn protected_values_are_collected_inside_lists() {
+    let listed = document("accounts:\n  - passwordHash: one\n  - passwordHash: two\n");
+    assert_eq!(
+        collect_write_protected_settings(&listed)
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![
+            "accounts[0].passwordHash".to_owned(),
+            "accounts[1].passwordHash".to_owned(),
+        ]
     );
 }

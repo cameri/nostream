@@ -135,6 +135,22 @@ pub async fn apply(
         });
     };
 
+    // The paths of the request were checked above, but a change to a path that holds a
+    // protected value, such as replacing `admin`, writes that value too. Compare what would
+    // be saved with what is stored.
+    let changed_protected =
+        nostream_config::redaction::changed_write_protected_settings_paths(&user, &next_user);
+    if !changed_protected.is_empty() {
+        let issues: Vec<nostream_config::Issue> = changed_protected
+            .into_iter()
+            .map(|path| nostream_config::Issue::new(path, "Path is write-protected"))
+            .collect();
+        return Ok(SettingsWrite::Refused {
+            status: StatusCode::BAD_REQUEST,
+            body: validation_failed_body(&issues),
+        });
+    }
+
     let validation = nostream_config::validate_document(&next_merged, &defaults);
     if !validation.is_empty() {
         return Ok(SettingsWrite::Refused {
