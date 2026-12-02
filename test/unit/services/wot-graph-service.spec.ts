@@ -16,7 +16,11 @@ import { DBEvent } from '../../../src/@types/event'
 import { IEventRepository } from '../../../src/@types/repositories'
 import { Settings } from '../../../src/@types/settings'
 import { logger as baseLogger } from '../../../src/logger'
-import { WOT_FOLLOW_LIST_BATCH_SIZE, WotGraphService } from '../../../src/services/wot-graph-service'
+import {
+  WOT_FOLLOW_LIST_BATCH_SIZE,
+  WOT_INVALIDATION_KEY,
+  WotGraphService,
+} from '../../../src/services/wot-graph-service'
 
 describe('WotGraphService', () => {
   const seedPubkey = 'a'.repeat(64)
@@ -48,6 +52,7 @@ describe('WotGraphService', () => {
     }) as any
 
   const followsOf: Record<string, string[]> = {}
+  const plainKeys: Record<string, string> = {}
 
   const service = () => new WotGraphService(cache, eventRepository, () => settings)
 
@@ -74,7 +79,15 @@ describe('WotGraphService', () => {
       delete followsOf[pubkey]
       return 1
     })
+    for (const key of Object.keys(plainKeys)) {
+      delete plainKeys[key]
+    }
     cache = {
+      getKey: sandbox.stub().callsFake(async (key: string) => plainKeys[key] ?? ''),
+      setKey: sandbox.stub().callsFake(async (key: string, value: string) => {
+        plainKeys[key] = value
+        return true
+      }),
       getSetMembers: getSetMembersStub,
       addToSet: addToSetStub,
       deleteKey: deleteKeyStub,
@@ -609,6 +622,93 @@ describe('WotGraphService', () => {
       expect(findByFiltersStub).to.have.been.calledOnceWithExactly([
         { kinds: [3], authors: [upper.toLowerCase()], limit: 1 },
       ])
+    })
+  })
+
+  describe('invalidation across workers', () => {
+    let clock: Sinon.SinonFakeTimers
+
+    beforeEach(() => {
+      clock = sandbox.useFakeTimers()
+      followsOf[seedPubkey] = ['a']
+      followsOf.a = ['x']
+    })
+
+    it('stops a worker that did not handle the contact list from granting a removed relationship', async () => {
+      const handler = service()
+      const peer = service() // another worker: its own graph, the same cache and database
+      expect(await handler.getDistance('x')).to.equal(2)
+      expect(await peer.getDistance('x')).to.equal(2)
+
+      await handler.updateFollowList('a', ['y']) // a no longer follows x
+      await clock.tickAsync(2000)
+      await peer.getDistance('x') // sees the new token and starts its rebuild
+      await clock.tickAsync(0)
+
+      expect(await peer.getDistance('x')).to.be.undefined
+      expect(await peer.getDistance('y')).to.equal(2)
+    })
+
+    it('publishes a token only when the change could matter to the graph', async () => {
+      const wot = service()
+      await wot.getDistance('x')
+
+      await wot.updateFollowList('stranger', ['x'])
+      expect(plainKeys[WOT_INVALIDATION_KEY]).to.equal(undefined)
+
+      await wot.updateFollowList('a', ['y'])
+      expect(plainKeys[WOT_INVALIDATION_KEY]).to.be.a('string').and.not.equal('')
+    })
+
+    it('does not rebuild a worker again for a token it already acted on', async () => {
+      const handler = service()
+      const peer = service()
+      await handler.getDistance('x')
+      await peer.getDistance('x')
+      await handler.updateFollowList('a', ['y'])
+      await clock.tickAsync(2000)
+      await peer.getDistance('x')
+      await clock.tickAsync(0)
+      getSetMembersStub.resetHistory()
+
+      for (let second = 0; second < 10; second++) {
+        await clock.tickAsync(1000)
+        await peer.getDistance('y')
+      }
+
+      expect(getSetMembersStub).not.to.have.been.called
+    })
+
+    it('reads the token at most once per interval however many lookups arrive', async () => {
+      const wot = service()
+      await wot.getDistance('x')
+      ;(cache.getKey as Sinon.SinonStub).resetHistory()
+
+      for (let lookup = 0; lookup < 50; lookup++) {
+        await wot.getDistance('x')
+      }
+      expect(cache.getKey).not.to.have.been.called
+
+      await clock.tickAsync(1000)
+      await wot.getDistance('x')
+      expect(cache.getKey).to.have.been.calledOnce
+    })
+
+    it('keeps granting from its graph when the token cannot be read', async () => {
+      const wot = service()
+      expect(await wot.getDistance('x')).to.equal(2)
+      ;(cache.getKey as Sinon.SinonStub).rejects(new Error('cache unavailable'))
+      await clock.tickAsync(2000)
+
+      expect(await wot.getDistance('x')).to.equal(2)
+    })
+
+    it('still answers when the token cannot be published', async () => {
+      const wot = service()
+      await wot.getDistance('x')
+      ;(cache.setKey as Sinon.SinonStub).rejects(new Error('cache unavailable'))
+
+      await expect(wot.updateFollowList('a', ['y'])).to.eventually.be.fulfilled
     })
   })
 

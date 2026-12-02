@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto'
+
 import { ICacheAdapter } from '../@types/adapters'
 import { Pubkey, Tag } from '../@types/base'
 import { IEventRepository } from '../@types/repositories'
@@ -16,6 +18,12 @@ export const DEFAULT_WOT_MAX_FOLLOW_LIST_READS = 10_000
 export const DEFAULT_WOT_MAX_EDGES = 2_000_000
 export const DEFAULT_WOT_MIN_REBUILD_INTERVAL_SECONDS = 60
 export const WOT_FOLLOW_LIST_BATCH_SIZE = 100
+
+// Every worker holds its own graph. A worker that applies a contact list publishes a new token here, and the others
+// compare it with the one their graph was built under, so they rebuild too instead of keeping the old relationships.
+export const WOT_INVALIDATION_KEY = 'wot:graph:invalidation'
+// How long a worker trusts the token it read, so a lookup costs a cache read at most once per interval.
+export const WOT_INVALIDATION_CHECK_INTERVAL_MS = 1000
 
 // The longest delay a Node.js timer accepts; a longer wait is re-armed.
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1
@@ -78,6 +86,13 @@ export class WotGraphService implements IWotGraphService {
 
   private lastRebuildEndedAt: number | undefined
 
+  // The invalidation token the current graph was built under, and the last one a rebuild was requested for.
+  private builtInvalidation: string | undefined
+
+  private requestedInvalidation: string | undefined
+
+  private invalidationCheckedAt: number | undefined
+
   public constructor(
     private readonly cache: ICacheAdapter,
     private readonly eventRepository: IEventRepository,
@@ -111,6 +126,7 @@ export class WotGraphService implements IWotGraphService {
       return 0
     }
 
+    await this.checkInvalidation()
     await this.ensureBuilt()
 
     // Fail closed: if the settings changed and the rebuild for them did not
@@ -142,6 +158,47 @@ export class WotGraphService implements IWotGraphService {
     // change could actually matter. The event path never waits for the
     // rebuild, and requestRebuild() spaces these rebuilds out.
     if (pubkey === wot.seedPubkey || this.distances.has(pubkey)) {
+      await this.publishInvalidation()
+      this.requestRebuild()
+    }
+  }
+
+  // Tells the other workers that a contact list changed. The follow lists are written before this, so a worker that
+  // sees the token and rebuilds reads the change.
+  private async publishInvalidation(): Promise<void> {
+    const token = `${Date.now()}-${randomBytes(8).toString('hex')}`
+    try {
+      await this.cache.setKey(WOT_INVALIDATION_KEY, token)
+      this.requestedInvalidation = token
+    } catch (error) {
+      logger('could not publish the wot graph invalidation: %o', error)
+    }
+  }
+
+  private async readInvalidation(): Promise<string> {
+    try {
+      return (await this.cache.getKey(WOT_INVALIDATION_KEY)) || ''
+    } catch (error) {
+      logger('could not read the wot graph invalidation: %o', error)
+      return this.builtInvalidation ?? ''
+    }
+  }
+
+  // A token other than the one this graph was built under means another worker applied a contact list since. The
+  // rebuild is requested like one for a contact list this worker handled, so it is spaced out the same way.
+  private async checkInvalidation(): Promise<void> {
+    const now = performance.now()
+    if (
+      this.invalidationCheckedAt !== undefined &&
+      now - this.invalidationCheckedAt < WOT_INVALIDATION_CHECK_INTERVAL_MS
+    ) {
+      return
+    }
+    this.invalidationCheckedAt = now
+
+    const token = await this.readInvalidation()
+    if (this.ready && token !== this.builtInvalidation && token !== this.requestedInvalidation) {
+      this.requestedInvalidation = token
       this.requestRebuild()
     }
   }
@@ -248,6 +305,9 @@ export class WotGraphService implements IWotGraphService {
       this.ready = true
       return
     }
+
+    // Read before any follow list, so a change published after this is seen as newer than the graph.
+    this.builtInvalidation = await this.readInvalidation()
 
     const maxDepth = wot.maxDepth ?? 2
     const minimumFollowers = wot.minimumFollowers ?? 1
