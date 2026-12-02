@@ -509,21 +509,23 @@ When a new nostream version is released:
 >       PGDATA: /var/lib/postgresql/data
 > ```
 >
-> Writing the override changes nothing on its own, and reading `PG_VERSION` under `~/nostream` does not put that cluster where the new project looks either: `/opt/nostream` mounts its own `.nostr/data`, and bootstrap creates it empty, so the database would initialise a fresh one. Stop the old stack and move the cluster across first — but only onto an empty destination, because `mv` onto a directory that already holds files puts the cluster one level too deep and the database will not find `PG_VERSION`:
+> Writing the override changes nothing on its own, and reading `PG_VERSION` under `~/nostream` does not put that cluster where the new project looks either: `/opt/nostream` mounts its own `.nostr/data`, and bootstrap creates it empty, so the database would initialise a fresh one. If the `PG_VERSION` you read was already under `/opt/nostream/.nostr/data`, the cluster is where it belongs and this move is unnecessary. Otherwise stop the old stack and move the cluster across — onto a destination that is empty, because `mv` onto a directory that already holds files puts the cluster one level too deep and the database will not find `PG_VERSION`:
 >
 > ```bash
 > cd ~/nostream && sudo docker compose down
 > sudo mkdir -p /opt/nostream/.nostr
 > sudo ls -A /opt/nostream/.nostr/data 2>/dev/null   # must print nothing; stop and inspect if it does
-> sudo rmdir /opt/nostream/.nostr/data 2>/dev/null
+> sudo test -d /opt/nostream/.nostr/data && sudo rmdir /opt/nostream/.nostr/data
 > sudo mv ~/nostream/.nostr/data /opt/nostream/.nostr/data
 > sudo cat /opt/nostream/.nostr/data/PG_VERSION      # the move is done only when this prints
-> sudo cp -a ~/nostream/.nostr/settings.yaml /opt/nostream/.nostr/settings.yaml 2>/dev/null
-> sudo chown 1000:1000 /opt/nostream/.nostr/settings.yaml 2>/dev/null
-> sudo chmod 600 /opt/nostream/.nostr/settings.yaml 2>/dev/null
+> sudo cp -a ~/nostream/.nostr/settings.yaml /opt/nostream/.nostr/settings.yaml
+> sudo chown 1000:1000 /opt/nostream/.nostr/settings.yaml
+> sudo chmod 600 /opt/nostream/.nostr/settings.yaml
 > ```
 >
-> The moved cluster keeps the database password it was created with, and setting `POSTGRES_PASSWORD` does not change it: whatever `DB_PASSWORD` you give `/opt/nostream/.env` has to be that password (2.x used `nostr_ts_relay`), or set the stored one with `ALTER ROLE` before the migrations run. `settings.yaml` is not optional either — bootstrap leaves it out when it is absent, and the relay then runs on image defaults, so a paid relay comes up with payments disabled.
+> The copy has to succeed: `settings.yaml` is not optional, bootstrap leaves it out when it is absent, and the relay then runs on image defaults — a paid relay comes up with payments disabled. If `cp` reports an error, fix it before going on rather than continuing without the file.
+>
+> The relay's own environment carries over too. A fresh `/opt/nostream/.env` comes from `deploy/env.example`, whose values are placeholders, so copy every variable your 2.x `.env` actually set — `ZEBEDEE_API_KEY` and the other payment credentials among them — rather than trusting the defaults. The database is the one variable that works the other way round: the moved cluster keeps the password it was created with, and setting `POSTGRES_PASSWORD` does not change it, so `DB_PASSWORD` has to be that password (2.x used `nostr_ts_relay`), or set the stored one with `ALTER ROLE` before the migrations run.
 >
 > Then, once step 2 has refreshed `/opt/nostream`, bring up the database under the override **and the cache**, because `down` stopped both and step 4 recreates only the relay and the migrate job:
 >
