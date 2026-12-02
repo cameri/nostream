@@ -509,22 +509,30 @@ When a new nostream version is released:
 >       PGDATA: /var/lib/postgresql/data
 > ```
 >
-> Writing the override changes nothing on its own, and reading `PG_VERSION` under `~/nostream` does not put that cluster where the new project looks either: `/opt/nostream` mounts its own `.nostr/data`, which bootstrap creates empty, so the database would initialise a fresh one. Stop the old stack and move the cluster across first:
+> Writing the override changes nothing on its own, and reading `PG_VERSION` under `~/nostream` does not put that cluster where the new project looks either: `/opt/nostream` mounts its own `.nostr/data`, and bootstrap creates it empty, so the database would initialise a fresh one. Stop the old stack and move the cluster across first — but only onto an empty destination, because `mv` onto a directory that already holds files puts the cluster one level too deep and the database will not find `PG_VERSION`:
 >
 > ```bash
 > cd ~/nostream && sudo docker compose down
 > sudo mkdir -p /opt/nostream/.nostr
+> sudo ls -A /opt/nostream/.nostr/data 2>/dev/null   # must print nothing; stop and inspect if it does
+> sudo rmdir /opt/nostream/.nostr/data 2>/dev/null
 > sudo mv ~/nostream/.nostr/data /opt/nostream/.nostr/data
+> sudo cat /opt/nostream/.nostr/data/PG_VERSION      # the move is done only when this prints
+> sudo cp -a ~/nostream/.nostr/settings.yaml /opt/nostream/.nostr/settings.yaml 2>/dev/null
+> sudo chown 1000:1000 /opt/nostream/.nostr/settings.yaml 2>/dev/null
+> sudo chmod 600 /opt/nostream/.nostr/settings.yaml 2>/dev/null
 > ```
 >
-> Then, once step 2 has refreshed `/opt/nostream`, start the database under the override before step 4's migrations run, and wait until it accepts connections:
+> The moved cluster keeps the database password it was created with, and setting `POSTGRES_PASSWORD` does not change it: whatever `DB_PASSWORD` you give `/opt/nostream/.env` has to be that password (2.x used `nostr_ts_relay`), or set the stored one with `ALTER ROLE` before the migrations run. `settings.yaml` is not optional either — bootstrap leaves it out when it is absent, and the relay then runs on image defaults, so a paid relay comes up with payments disabled.
+>
+> Then, once step 2 has refreshed `/opt/nostream`, bring up the database under the override **and the cache**, because `down` stopped both and step 4 recreates only the relay and the migrate job:
 >
 > ```bash
-> cd /opt/nostream && sudo docker compose up -d nostream-db
+> cd /opt/nostream && sudo docker compose up -d nostream-db nostream-cache
 > sudo docker compose exec nostream-db pg_isready
 > ```
 >
-> The update steps below recreate `nostream` and `nostream-migrate` only — `recreate-relay.sh` passes `--no-deps` — and a `restart` never applies a new image, so a database left stopped on the incompatible image stays stopped and the migrate job has nothing to connect to.
+> `recreate-relay.sh` passes `--no-deps` and a `restart` never applies a new image, so a service left stopped on the incompatible image stays stopped and the migrate job has nothing to connect to.
 
 1. Update your repository clone:
    ```bash
