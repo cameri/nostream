@@ -1045,7 +1045,7 @@ no relay-side test reaches them.
 | 77 | `core/negentropy.rs` | `vectors-only: negentropy_parity::answers_that_message_exactly_like_the_reference` *(nostream-core; the `NEG-*` handlers are #865's)* |
 | 89 | the generic path | `session nip-generic-events` |
 | 90 | `core/event.rs`; `relay/strategies/dvm_job_request.rs`; `services/workers/dvm_orchestrator.rs` | `vectors-only: strategies::dvm_job_request_creates_the_event` |
-| 98 | `core/nip98.rs` (stub) | `no-wire-surface: header verification needs the admin HTTP surface (D1, #865)` |
+| 98 | `core/nip98.rs` | `no-wire-surface: header verification needs the admin HTTP surface (D1, #865)` |
 
 Two limits of the map, stated so a later reader does not take it for more than it is.
 **NIP-50's ranking** is split twice over. The SQL backend's `ts_rank` needs Postgres, so its

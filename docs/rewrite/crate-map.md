@@ -52,9 +52,9 @@ eight `crates/*/src/lib.rs` files whose crates have a TypeScript ancestor; brace
 directory tokens were expanded to their files. 305 of the 357 head files are named by a `lib.rs`
 block; the others are named here from a call site, an ADR, or a recorded reason.
 
-**Totals over the 357 rows**, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 38, `nostream-relay` 37, `nostream-cli` 22, `nostream-storage` 22, `nostream-config` 9; 86 rows
-name no crate because nothing replaced them. By class: `moved` 213, `split` 28,
-`type-only` 30, and 86 rows that are `not moved`, naming `#865` 19, `#867` 42, `#868` 1, `#1036` 15, `#1336` 9.
+**Totals over the 357 rows**, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 39, `nostream-relay` 37, `nostream-cli` 22, `nostream-storage` 22, `nostream-config` 9; 85 rows
+name no crate because nothing replaced them. By class: `moved` 214, `split` 28,
+`type-only` 30, and 85 rows that are `not moved`, naming `#865` 19, `#867` 41, `#868` 1, `#1036` 15, `#1336` 9.
 
 ## How to read a row
 
@@ -349,8 +349,8 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/nip66-events.ts` | `crates/nostream-core/src/nip66.rs` | `crates/nostream-core/src/lib.rs:19` | moved |
 | `src/utils/nip66-nip11-tags.ts` | `crates/nostream-core/src/nip66.rs` | `crates/nostream-core/src/lib.rs:19` | moved |
 | `src/utils/nip66-schedule.ts` | `crates/nostream-core/src/nip66.rs` | `crates/nostream-core/src/lib.rs:20` | moved |
-| `src/utils/nip98-replay.ts` | — | `crates/nostream-core/src/nip98.rs:18` | not moved (#867) — dropped: the replay claim is stubbed with the verifier |
-| `src/utils/nip98.ts` | — | `crates/nostream-core/src/nip98.rs:18` | not moved (#867) — dropped: the verifier is a Phase 1 stub; the claims type is modelled |
+| `src/utils/nip98-replay.ts` | — | `crates/nostream-core/src/nip98.rs:3-4` | not moved (#867) — dropped: the replay claim needs the cache and belongs to the admin job (ADR 0010) |
+| `src/utils/nip98.ts` | `crates/nostream-core/src/nip98.rs` | `crates/nostream-core/src/lib.rs:20` | moved |
 | `src/utils/operator-notification-enqueue.ts` | `crates/nostream-services/src/services/operator_notification_service.rs` | `crates/nostream-services/src/services/operator_notification_service.rs:162` | moved |
 | `src/utils/prometheus-client.ts` | — | `crates/nostream-admin/src/utils/mod.rs:1-4` | not moved (#867) — dropped: the console's Prometheus query client has no counterpart |
 | `src/utils/proof-of-work.ts` | `crates/nostream-core/src/pow.rs` | `crates/nostream-core/src/lib.rs:21` | moved |

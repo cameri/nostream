@@ -36,6 +36,11 @@ pub enum CoreError {
     #[error("{0}")]
     InvalidNip44(String),
 
+    /// A NIP-98 `Authorization` header failed verification against its request. The
+    /// message is the capture's reason, verbatim (`src/utils/nip98.ts:146-273`).
+    #[error("{0}")]
+    InvalidNip98(String),
+
     /// NIP-77 storage could not be built from the items offered (negative or
     /// out-of-range `created_at`, or a set the storage refused).
     #[error("invalid negentropy storage: {0}")]

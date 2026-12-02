@@ -31,7 +31,8 @@
 //! event schema ([`validation::validate_event`] with the kind 7/17/10002 and geohash
 //! refinements), the wire codec ([`messages::decode`] and the one encoder
 //! `RelayMessage::to_text`), NIP-42 ([`nip42::authenticate`], [`nip42::generate_challenge`]
-//! and [`nip42::Nip42Session`]), the NIP-43 invite code and its event, the NIP-05 identifier
+//! and [`nip42::Nip42Session`]), NIP-98 ([`nip98::verify`]; the replay claim on the event
+//! id is the admin job's, ADR 0010), the NIP-43 invite code and its event, the NIP-05 identifier
 //! helpers and [`nip05::verify`] over its [`nip05::Nip05Fetch`] seam, the
 //! adaptive-difficulty signal and its WoT policy, [`clock::Clock`] and
 //! [`random::RandomSource`], and the NIP-77 reconciliation engine (over the `negentropy`
