@@ -98,7 +98,7 @@ pub async fn handle(event: Event, context: &HandlerContext) {
         Err(error) => {
             // Fail closed: an unavailable limiter must not leave the gate open.
             tracing::warn!(error = %error, "rate limiter unavailable; refusing the event");
-            context.send_ok(event.id, false, "rate-limited: slow down", None);
+            context.send_ok(event.id, false, "error: rate limiter unavailable", None);
             return;
         }
     }

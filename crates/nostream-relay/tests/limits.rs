@@ -991,9 +991,14 @@ async fn a_failing_event_limiter_limits_the_event_without_a_backoff() {
 
     assert_eq!(
         frame,
-        format!(r#"["OK","{}",false,"rate-limited: slow down"]"#, event.id),
-        "fail closed, with no backoff to promise"
+        format!(
+            r#"["OK","{}",false,"error: rate limiter unavailable"]"#,
+            event.id
+        ),
+        "fail closed with an error reason and no backoff"
     );
+    assert_eq!(fixture.metrics.events_rejected("error"), 1);
+    assert_eq!(fixture.metrics.events_rejected("rate-limited"), 0);
 }
 
 #[test]
