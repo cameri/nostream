@@ -153,12 +153,15 @@ export class WotGraphService implements IWotGraphService {
       await this.cache.addToSet(followSetKey(pubkey), follows)
     }
 
-    // A pubkey outside the current trust graph publishing a new follow list
-    // can't change anyone's distance from the seed, so only rebuild when the
-    // change could actually matter. The event path never waits for the
+    // The other workers are told of every contact list: this worker's graph cannot say whether theirs holds the
+    // pubkey, because it may not be built yet, or may not have caught up with a change the others already applied.
+    // Each worker rebuilds at most once per wot.minRebuildIntervalSeconds however many tokens arrive.
+    await this.publishInvalidation()
+
+    // A pubkey outside this worker's trust graph publishing a new follow list can't change anyone's distance from
+    // the seed here, so only rebuild when the change could actually matter. The event path never waits for the
     // rebuild, and requestRebuild() spaces these rebuilds out.
     if (pubkey === wot.seedPubkey || this.distances.has(pubkey)) {
-      await this.publishInvalidation()
       this.requestRebuild()
     }
   }
@@ -238,6 +241,9 @@ export class WotGraphService implements IWotGraphService {
     this.building = this.rebuild()
       .catch((error) => {
         logger.error('wot graph rebuild failed: %o', error)
+        // The graph was not replaced, so it is still older than the change that asked for this rebuild. Forgetting the
+        // request lets the next token check ask again, spaced out like any other.
+        this.requestedInvalidation = undefined
       })
       .finally(() => {
         this.building = undefined
@@ -306,8 +312,9 @@ export class WotGraphService implements IWotGraphService {
       return
     }
 
-    // Read before any follow list, so a change published after this is seen as newer than the graph.
-    this.builtInvalidation = await this.readInvalidation()
+    // Read before any follow list, so a change published after this is seen as newer than the graph. It becomes the
+    // graph's token only when the graph replaces the old one.
+    const startedUnder = await this.readInvalidation()
 
     const maxDepth = wot.maxDepth ?? 2
     const minimumFollowers = wot.minimumFollowers ?? 1
@@ -393,6 +400,7 @@ export class WotGraphService implements IWotGraphService {
 
     this.distances = distances
     this.builtKey = key
+    this.builtInvalidation = startedUnder
     this.ready = true
     if (stoppedAt) {
       logger.warn(

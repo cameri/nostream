@@ -649,15 +649,53 @@ describe('WotGraphService', () => {
       expect(await peer.getDistance('y')).to.equal(2)
     })
 
-    it('publishes a token only when the change could matter to the graph', async () => {
+    it('publishes a token for every accepted contact list, whether or not this worker holds the pubkey', async () => {
       const wot = service()
       await wot.getDistance('x')
-
-      await wot.updateFollowList('stranger', ['x'])
       expect(plainKeys[WOT_INVALIDATION_KEY]).to.equal(undefined)
 
+      await wot.updateFollowList('stranger', ['x'])
+      const first = plainKeys[WOT_INVALIDATION_KEY]
+      expect(first).to.be.a('string').and.not.equal('')
+
       await wot.updateFollowList('a', ['y'])
-      expect(plainKeys[WOT_INVALIDATION_KEY]).to.be.a('string').and.not.equal('')
+      expect(plainKeys[WOT_INVALIDATION_KEY]).to.be.a('string').and.not.equal(first)
+    })
+
+    it('tells a built peer of a change received by a worker that has not built its graph', async () => {
+      const peer = service()
+      expect(await peer.getDistance('x')).to.equal(2)
+      const handler = service() // has not built anything, so it does not hold `a`
+
+      await handler.updateFollowList('a', ['y']) // a no longer follows x
+      await clock.tickAsync(2000)
+      await peer.getDistance('x') // sees the token and starts its rebuild
+      await clock.tickAsync(0)
+
+      expect(await peer.getDistance('x')).to.be.undefined
+      expect(await peer.getDistance('y')).to.equal(2)
+    })
+
+    it('asks again after a rebuild fails, without another contact list', async () => {
+      const handler = service()
+      const peer = service()
+      await handler.getDistance('x')
+      await peer.getDistance('x')
+      await handler.updateFollowList('a', ['y'])
+      await clock.tickAsync(2000)
+
+      getSetMembersStub.rejects(new Error('cache unavailable'))
+      await peer.getDistance('x') // sees the token; the rebuild it starts fails
+      await clock.tickAsync(0)
+      expect(await peer.getDistance('x')).to.equal(2) // still the old graph
+
+      getSetMembersStub.callsFake(async (key: string) => followsOf[key.replace('wot:follows:', '')] ?? [])
+      await clock.tickAsync(2000)
+      await peer.getDistance('x') // the token is still newer than the graph, so it asks again
+      await clock.tickAsync(0)
+
+      expect(await peer.getDistance('x')).to.be.undefined
+      expect(await peer.getDistance('y')).to.equal(2)
     })
 
     it('does not rebuild a worker again for a token it already acted on', async () => {
