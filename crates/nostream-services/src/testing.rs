@@ -34,6 +34,7 @@ use nostream_storage::repositories::{
 use crate::error::ServicesError;
 use crate::http::{HttpClient, HttpFuture, HttpResponse};
 use crate::scheduler::WorkerSpec;
+use crate::services::event_import_service::PersistedBatch;
 
 /// The relay's test settings document, which the services read the same way.
 pub fn settings() -> Settings {
@@ -1630,18 +1631,21 @@ impl crate::services::event_import_service::EventBatchPersister for RecordingPer
     fn persist<'a>(
         &'a self,
         events: &'a [Event],
-    ) -> Pin<Box<dyn Future<Output = Result<f64, ServicesError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PersistedBatch, ServicesError>> + Send + 'a>> {
         Box::pin(async move {
             self.batches
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push(events.to_vec());
 
-            Ok(self
-                .count
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .unwrap_or(events.len() as f64))
+            Ok(PersistedBatch {
+                inserted: self
+                    .count
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or(events.len() as f64),
+                refused_deletions: 0,
+            })
         })
     }
 }
