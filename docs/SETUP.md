@@ -483,6 +483,30 @@ sudo docker compose logs -f --tail=100 nostream
 ### Updating the Relay
 When a new nostream version is released:
 
+> **Coming from 2.x? Check the database version first.** Before 3.0 the compose file used the untagged `postgres` image, so `.nostr/data` was created by whatever major was `latest` at the time: 16, 17 or 18. 3.x pins `nostream-db` to `postgres:15`, and PostgreSQL can't open a data directory made by a newer major: `nostream-db` exits with `FATAL: database files are incompatible with server` and `nostream-migrate` and `nostream` wait on it. Look before you recreate anything:
+>
+> ```bash
+> sudo cat /opt/nostream/.nostr/data/PG_VERSION
+> ```
+>
+> `15` needs nothing. For any other number, keep running that major with a `docker-compose.override.yml` next to `docker-compose.yml`. `docker compose` in `/opt/nostream` reads it on its own (as long as no `-f` is passed), and `bootstrap.sh` leaves it alone:
+>
+> ```yaml
+> services:
+>   nostream-db:
+>     image: postgres:17-bookworm   # the number PG_VERSION printed
+> ```
+>
+> For 16 or 17 use the `-bookworm` variant: the old untagged image was built on Debian 12, and keeping the same C library keeps text indexes sorted the same way. For 18 use `postgres:18` and also set `PGDATA`, because the 18 image looks for its data in `/var/lib/postgresql/18/docker` and refuses to start with a mount at `/var/lib/postgresql/data`:
+>
+> ```yaml
+> services:
+>   nostream-db:
+>     image: postgres:18
+>     environment:
+>       PGDATA: /var/lib/postgresql/data
+> ```
+
 1. Update your repository clone:
    ```bash
    cd ~/nostream
