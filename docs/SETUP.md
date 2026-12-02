@@ -486,10 +486,12 @@ When a new nostream version is released:
 > **Coming from 2.x? Check the database version first.** Before 3.0 the compose file used the untagged `postgres` image, so `.nostr/data` was created by whatever major was `latest` at the time: 16, 17 or 18. 3.x pins `nostream-db` to `postgres:15`, and PostgreSQL can't open a data directory made by a newer major: `nostream-db` exits with `FATAL: database files are incompatible with server` and `nostream-migrate` and `nostream` wait on it. Look before you recreate anything:
 >
 > ```bash
-> sudo cat /opt/nostream/.nostr/data/PG_VERSION
+> # the directory your compose file mounts at /var/lib/postgresql/data
+> sudo cat /opt/nostream/.nostr/data/PG_VERSION    # 3.x layout
+> sudo cat ~/nostream/.nostr/data/PG_VERSION       # a 2.x install that ran from the clone
 > ```
 >
-> `15` needs nothing. For any other number, keep running that major with a `docker-compose.override.yml` next to `docker-compose.yml`. `docker compose` in `/opt/nostream` reads it on its own (as long as no `-f` is passed), and `bootstrap.sh` leaves it alone:
+> Read whichever of those exists; if neither does, find where the old stack kept its data before you recreate anything, and stop if `PG_VERSION` is missing rather than updating blind. `15` needs nothing. For any other number, keep running that major with a `docker-compose.override.yml` next to `docker-compose.yml`. `docker compose` in `/opt/nostream` reads it on its own, `deploy/recreate-relay.sh` changes into the directory and runs a bare `docker compose` so it reads it too, and `bootstrap.sh` leaves it alone — but a command that names the file with `-f docker-compose.yml`, like the `compose` helper in step 5, does not:
 >
 > ```yaml
 > services:
