@@ -171,8 +171,9 @@ export class WotGraphService implements IWotGraphService {
   private async publishInvalidation(): Promise<void> {
     const token = `${Date.now()}-${randomBytes(8).toString('hex')}`
     try {
+      // requestedInvalidation is left alone: the token may cover a change another worker published that this one
+      // has not checked yet, and only checkInvalidation() or a rebuild that reads it can claim it.
       await this.cache.setKey(WOT_INVALIDATION_KEY, token)
-      this.requestedInvalidation = token
     } catch (error) {
       logger('could not publish the wot graph invalidation: %o', error)
     }

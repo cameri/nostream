@@ -676,6 +676,22 @@ describe('WotGraphService', () => {
       expect(await peer.getDistance('y')).to.equal(2)
     })
 
+    it("is not kept from a peer's change by an unrelated contact list it handles first", async () => {
+      const worker = service()
+      const peer = service()
+      expect(await worker.getDistance('x')).to.equal(2)
+      await peer.getDistance('x')
+
+      await peer.updateFollowList('a', ['y']) // a no longer follows x
+      await worker.updateFollowList('stranger', ['x']) // outside worker's graph, before it has checked the token
+      await clock.tickAsync(2000)
+      await worker.getDistance('x') // the token is still newer than its graph
+      await clock.tickAsync(0)
+
+      expect(await worker.getDistance('x')).to.be.undefined
+      expect(await worker.getDistance('y')).to.equal(2)
+    })
+
     it('asks again after a rebuild fails, without another contact list', async () => {
       const handler = service()
       const peer = service()
