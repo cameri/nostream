@@ -540,6 +540,18 @@ fn integer_value(number: &Number) -> Result<f64, WireError> {
 /// this pass reports the schema's own message for whatever is left, which is what the
 /// NOTICE carries.
 pub fn validate_event_value(value: &Value) -> Result<Event, WireError> {
+    let event = decode_event_fields(value)?;
+
+    crate::validation::validate_event(&event)
+        .map_err(|error| invalid(&strip_invalid_event(&error.to_string())))?;
+
+    Ok(event)
+}
+
+/// The field schemas and the `.strict()` rule of [`validate_event_value`], without the
+/// kind-7/17/10002/geohash refinements. NIP-98 parses its event with exactly these
+/// (`nip98EventSchema`, `src/utils/nip98.ts:24-35`).
+pub(crate) fn decode_event_fields(value: &Value) -> Result<Event, WireError> {
     let Value::Object(object) = value else {
         return Err(invalid(&format!(
             "Expected object, received {}",
@@ -634,9 +646,6 @@ pub fn validate_event_value(value: &Value) -> Result<Event, WireError> {
             .parse()
             .map_err(|error: crate::error::CoreError| invalid(&error.to_string()))?,
     };
-
-    crate::validation::validate_event(&event)
-        .map_err(|error| invalid(&strip_invalid_event(&error.to_string())))?;
 
     Ok(event)
 }
