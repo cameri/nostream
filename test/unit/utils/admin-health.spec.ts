@@ -1,6 +1,15 @@
 import { expect } from 'chai'
+import type * as PgModule from 'pg'
+import sinon from 'sinon'
 
-import { getAdminDependencyPingTimeoutMs, ReadinessDbClient, pingDatabaseWith } from '../../../src/utils/admin-health'
+import * as cacheClient from '../../../src/cache/client'
+import * as databaseClient from '../../../src/database/client'
+import {
+  collectAdminHealthSnapshot,
+  getAdminDependencyPingTimeoutMs,
+  pingDatabaseWith,
+  ReadinessDbClient,
+} from '../../../src/utils/admin-health'
 
 describe('admin-health', () => {
   const originalTimeout = process.env.ADMIN_DEPENDENCY_PING_TIMEOUT_MS
@@ -101,6 +110,79 @@ describe('admin-health', () => {
       })
 
       expect(await pingDatabaseWith(probe, 100)).to.deep.equal({ ok: true })
+    })
+  })
+
+  describe('collectAdminHealthSnapshot database probe', () => {
+    const envNames = ['DB_URI', 'DB_HOST', 'DB_PORT', 'DB_USER', 'DB_PASSWORD', 'DB_NAME'] as const
+    const saved = new Map<string, string | undefined>()
+
+    beforeEach(() => {
+      for (const name of envNames) {
+        saved.set(name, process.env[name])
+        delete process.env[name]
+      }
+      process.env.DB_HOST = 'db.example'
+      process.env.DB_PORT = '5432'
+      process.env.DB_USER = 'relay'
+      process.env.DB_PASSWORD = 'secret'
+      process.env.DB_NAME = 'nostream'
+
+      sinon
+        .stub(cacheClient, 'getCacheClient')
+        .returns({ isOpen: true, ping: async () => 'PONG' } as ReturnType<typeof cacheClient.getCacheClient>)
+    })
+
+    afterEach(() => {
+      sinon.restore()
+      for (const name of envNames) {
+        const value = saved.get(name)
+        if (value === undefined) {
+          delete process.env[name]
+        } else {
+          process.env[name] = value
+        }
+      }
+      saved.clear()
+    })
+
+    it('opens its own bounded client instead of taking a pool slot', async () => {
+      const constructed: unknown[] = []
+      const probe = {
+        connect: sinon.stub().resolves(),
+        query: sinon.stub().resolves(),
+        end: sinon.stub().resolves(),
+        connection: {},
+      }
+      // The namespace import is a frozen copy of the module, so the stub goes on the module
+      // object the source under test resolves `Client` from.
+      const pgModule = require('pg') as typeof PgModule
+      sinon.stub(pgModule, 'Client').callsFake((config: unknown) => {
+        constructed.push(config)
+        return probe as unknown as InstanceType<typeof pgModule.Client>
+      })
+      const pooledClient = sinon.stub(databaseClient, 'getMasterDbClient')
+
+      const snapshot = await collectAdminHealthSnapshot()
+
+      expect(snapshot.database).to.deep.equal({ ok: true })
+      expect(constructed).to.have.length(1)
+      // Every wait the probe can have is bounded by the ping timeout: a connect that
+      // hangs, a query that hangs, or a statement the server never finishes.
+      expect(constructed[0]).to.include({
+        host: 'db.example',
+        port: 5432,
+        user: 'relay',
+        database: 'nostream',
+        connectionTimeoutMillis: 3000,
+        query_timeout: 3000,
+        statement_timeout: 3000,
+        application_name: 'nostream-readyz',
+      })
+      expect(probe.query.calledWith('SELECT 1')).to.equal(true)
+      expect(probe.end.calledOnce).to.equal(true)
+      // The application pool is what made readiness lie; the probe must not take a slot from it.
+      expect(pooledClient.called).to.equal(false)
     })
   })
 })
