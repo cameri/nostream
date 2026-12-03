@@ -117,10 +117,16 @@ Postgres and Redis checks as `/admin/health` without requiring admin auth.
 When fan-out is enabled, the JSON body includes `relayBroadcast.ok` so a backend
 that lost Redis stream fan-out is drained by HAProxy instead of serving half of
 live subscribers.
-Each dependency ping uses the default 3s timeout (`ADMIN_DEPENDENCY_PING_TIMEOUT_MS`).
+Each dependency ping uses the default 3s timeout (`ADMIN_DEPENDENCY_PING_TIMEOUT_MS`),
+which bounds the Postgres connect and query as well as the wait for the answer: a
+probe that runs out of time destroys its connection instead of leaving it open.
 Set your load balancer check timeout above that (for example HAProxy
 `timeout check 5s`) so slow-but-healthy backends do not flap during probes.
-Responses are cached in-process for 1s to absorb polling without hammering the DB pool.
+Responses are cached in-process for 1s to absorb polling. The Postgres ping runs on
+a connection it opens and closes itself rather than taking a slot from the
+application pool, so a pool saturated by queries that never return still answers
+readiness truthfully — the pool's `max` is small (3 by default) and an acquire can
+wait up to `DB_ACQUIRE_CONNECTION_TIMEOUT` (60s).
 Use readiness before routing traffic to a new instance during deploys. On
 SIGTERM the relay sets `/readyz` to `503` with `"status":"draining"` while
 the HTTP listener remains up, rejects new WebSocket connections, drains
