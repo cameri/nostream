@@ -7,6 +7,8 @@
 //! | `every_concurrent_settings_save_lands` | six overlapping `PATCH /settings` requests each keep their change |
 //! | `a_moderation_action_enqueues_the_settings_changed_row` | the action queues `settings.changed`, not an event the operator cannot toggle |
 //! | `a_limits_patch_enqueues_the_settings_changed_row` | the limits route goes through the same save flow and queues one too |
+//! | `a_moderation_ban_with_a_valid_npub_bans_the_pubkey` | `POST /admin/moderation/actions` decodes a valid `npub1…` and stores its hex pubkey |
+//! | `the_ban_form_label_and_refusal_name_the_accepted_forms` | the console form label, client prompt and `400` refusal each name both hex and npub |
 //! | `a_container_write_redacts_its_secrets_in_the_echo_and_the_row` | a write above a target's secrets, padded path included, echoes and queues `***` but saves the values (#1193) |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -209,6 +211,72 @@ async fn a_limits_patch_enqueues_the_settings_changed_row() {
     assert_eq!(
         rows[0].payload["changes"][0]["path"], "limits.event.pubkey",
         "the message names a settings path the patch changed"
+    );
+}
+
+#[tokio::test]
+async fn a_moderation_ban_with_a_valid_npub_bans_the_pubkey() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+    let npub = "npub1yt5qf5nw694k3k6jt8ncgj0fdk4463jv3arshk37kxnsgeljc7fsmhwffw";
+    let expected_hex = "22e804d26ed16b68db5259e78449e96dab5d464c8f470bda3eb1a70467f2c793";
+
+    let response = server
+        .send_json(
+            "POST",
+            "/admin/moderation/actions",
+            &cookie,
+            json!({ "action": "ban-pubkey", "pubkey": npub }),
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        response.json()["limits"]["pubkey"]["blacklist"],
+        json!([expected_hex]),
+        "the response carries the decoded lowercase hex pubkey"
+    );
+    assert_eq!(
+        user_settings(&server)["limits"]["event"]["pubkey"]["blacklist"][0],
+        serde_yaml::Value::String(expected_hex.to_owned()),
+        "the persisted blacklist holds the decoded hex pubkey"
+    );
+}
+
+#[tokio::test]
+async fn the_ban_form_label_and_refusal_name_the_accepted_forms() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+
+    let html = server.get("/admin/").await.text();
+    assert!(
+        html.contains(
+            r#"<label class="form-label field-label small" for="moderation-ban-pubkey">Pubkey or npub</label>"#
+        ),
+        "the ban field label names both accepted forms"
+    );
+    assert!(
+        html.contains(r#"id="moderation-ban-pubkey" class="form-control console-input form-control-sm" placeholder="hex or npub""#),
+        "the ban field placeholder names both accepted forms"
+    );
+
+    let js = server.get("/admin/assets/admin-moderation.js").await.text();
+    assert!(
+        js.contains("Enter a pubkey or npub to ban."),
+        "the client ban prompt names both accepted forms"
+    );
+
+    let refused = server
+        .send_json(
+            "POST",
+            "/admin/moderation/actions",
+            &cookie,
+            json!({ "action": "ban-pubkey", "pubkey": "npub1invalid" }),
+        )
+        .await;
+    assert_eq!(refused.status, 400);
+    assert_eq!(
+        refused.json()["error"],
+        "pubkey is required and must be a 64-character hex pubkey or npub"
     );
 }
 
