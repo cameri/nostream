@@ -6,7 +6,7 @@ import path from 'node:path'
 import { expect } from 'chai'
 import sinon from 'sinon'
 
-import { runUpdate, STASH_ARGS } from '../../../src/cli/commands/update'
+import { runUpdate, STASH_ARGS, STASH_ENV } from '../../../src/cli/commands/update'
 import * as processUtils from '../../../src/cli/utils/process'
 import * as startCommand from '../../../src/cli/commands/start'
 import * as stopCommand from '../../../src/cli/commands/stop'
@@ -67,12 +67,24 @@ describe('runUpdate', () => {
 
     await runUpdate([])
 
-    expect(runCommandWithOutputStub.firstCall.args).to.deep.equal(['git', STASH_ARGS])
+    expect(runCommandWithOutputStub.firstCall.args).to.deep.equal(['git', STASH_ARGS, { env: STASH_ENV }])
+    expect(STASH_ENV).to.deep.equal({ LC_ALL: 'C' })
   })
 
   describe('the stash', () => {
     let repo: string
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf-8' })
+    // The fixture is its own repository: variables that point git at the caller's checkout are dropped, and neither the
+    // developer's global or system configuration (commit signing, hooks, templates) nor their locale applies to it.
+    const isolatedEnv = (): NodeJS.ProcessEnv => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')))
+      return { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' }
+    }
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${os.devNull}`, ...args], {
+        cwd: repo,
+        encoding: 'utf-8',
+        env: isolatedEnv(),
+      })
     const stashPaths = () =>
       git('stash', 'show', '--include-untracked', '--name-only', 'stash@{0}').split('\n').filter(Boolean)
 
@@ -123,7 +135,7 @@ describe('runUpdate', () => {
       fs.mkdirSync(path.join(repo, 'sub'))
       fs.writeFileSync(path.join(repo, 'notes.txt'), 'local')
 
-      execFileSync('git', [...STASH_ARGS], { cwd: path.join(repo, 'sub') })
+      execFileSync('git', [...STASH_ARGS], { cwd: path.join(repo, 'sub'), env: isolatedEnv() })
 
       expect(stashPaths()).to.deep.equal(['notes.txt'])
     })

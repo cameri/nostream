@@ -11,6 +11,10 @@ import { runStop } from './stop'
 // repository so the command does not depend on the directory it runs in.
 export const STASH_ARGS = ['stash', 'push', '-u', '-m', 'nostream-cli-update', '--', ':/', ':(top,exclude)nginx/ssl']
 
+// wasStashCreated() reads git's own message, which git translates, so the command runs in the C locale. In another one
+// "nothing to stash" would read as a stash that was made, and the pop after the pull would restore an older stash or fail.
+export const STASH_ENV = { LC_ALL: 'C' }
+
 const wasStashCreated = (output: string): boolean => {
   return !output.includes('No local changes to save')
 }
@@ -24,7 +28,7 @@ export const runUpdate = async (passthrough: string[]): Promise<number> => {
     return code
   }
 
-  const stashResult = await runCommandWithOutput('git', STASH_ARGS)
+  const stashResult = await runCommandWithOutput('git', STASH_ARGS, { env: STASH_ENV })
   if (!stashResult.ok) {
     spinner.fail(
       stashResult.ok === false && stashResult.reason === 'not-found'
