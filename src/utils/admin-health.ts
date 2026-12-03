@@ -75,6 +75,7 @@ export interface ReadinessDbClient {
   connect: () => Promise<unknown>
   query: (text: string) => Promise<unknown>
   end: () => Promise<void>
+  on?: (event: 'error', listener: (error: Error) => void) => unknown
   connection?: { stream?: { destroy: () => void } } | null
 }
 
@@ -107,15 +108,21 @@ const destroyConnection = (client: ReadinessDbClient): void => {
 /**
  * Runs the readiness query on `client` and answers within `timeoutMs`.
  *
- * A timeout destroys the socket before the client is ended: a query that never returns
- * would otherwise leave the connection open until the server notices, and the client
- * ends a destroyed connection at once.
+ * The client is discarded whatever happens, and nothing it does may outlive the
+ * deadline: a timeout destroys the socket rather than waiting for a query or a
+ * close that may never finish, and an `error` event gets a listener because an
+ * unhandled one would end the process — the query promise already reports the
+ * failure the probe cares about.
  */
 export const pingDatabaseWith = async (
   client: ReadinessDbClient,
   timeoutMs: number,
 ): Promise<AdminDependencyHealth> => {
+  const deadline = Date.now() + timeoutMs
   let timer: NodeJS.Timeout | undefined
+
+  // A reset socket emits `error` on the client as well as failing the query.
+  client.on?.('error', () => undefined)
 
   const probe = (async () => {
     await client.connect()
@@ -140,10 +147,29 @@ export const pingDatabaseWith = async (
     }
     // The loser of the race must not surface as an unhandled rejection.
     probe.catch(() => undefined)
-    try {
-      await client.end()
-    } catch {
-      // The socket is already gone; there is nothing left to close.
+    await closeClient(client, Math.max(0, deadline - Date.now()))
+  }
+}
+
+/**
+ * Ends `client` within `budgetMs`, destroying the socket if closing does not finish in
+ * time: a silent network drop can keep `end()` waiting on an event that never arrives.
+ */
+const closeClient = async (client: ReadinessDbClient, budgetMs: number): Promise<void> => {
+  let timer: NodeJS.Timeout | undefined
+  const closing = client.end().catch(() => undefined)
+  const expired = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      destroyConnection(client)
+      resolve()
+    }, budgetMs)
+  })
+
+  try {
+    await Promise.race([closing, expired])
+  } finally {
+    if (timer) {
+      clearTimeout(timer)
     }
   }
 }

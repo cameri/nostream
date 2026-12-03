@@ -111,10 +111,52 @@ describe('admin-health', () => {
 
       expect(await pingDatabaseWith(probe, 100)).to.deep.equal({ ok: true })
     })
+
+    it('listens for the error event a reset socket emits', async () => {
+      const listeners: string[] = []
+      const probe = client({
+        on: (event: 'error') => {
+          listeners.push(event)
+        },
+      })
+
+      await pingDatabaseWith(probe, 100)
+
+      expect(listeners).to.deep.equal(['error'])
+    })
+
+    it('does not outlive the deadline waiting for a close that never finishes', async () => {
+      let destroyed = false
+      const probe = client({
+        end: () => new Promise(() => undefined),
+        connection: {
+          stream: {
+            destroy: () => {
+              destroyed = true
+            },
+          },
+        },
+      })
+
+      const startedAt = Date.now()
+      const result = await pingDatabaseWith(probe, 50)
+
+      expect(result).to.deep.equal({ ok: true })
+      expect(destroyed).to.equal(true)
+      expect(Date.now() - startedAt).to.be.lessThan(1000)
+    })
   })
 
   describe('collectAdminHealthSnapshot database probe', () => {
-    const envNames = ['DB_URI', 'DB_HOST', 'DB_PORT', 'DB_USER', 'DB_PASSWORD', 'DB_NAME'] as const
+    const envNames = [
+      'ADMIN_DEPENDENCY_PING_TIMEOUT_MS',
+      'DB_URI',
+      'DB_HOST',
+      'DB_PORT',
+      'DB_USER',
+      'DB_PASSWORD',
+      'DB_NAME',
+    ] as const
     const saved = new Map<string, string | undefined>()
 
     beforeEach(() => {
