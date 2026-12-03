@@ -1,5 +1,7 @@
+import { Client, ClientConfig } from 'pg'
+
 import { getCacheClient } from '../cache/client'
-import { getMasterDbClient } from '../database/client'
+import { getMasterConnectionConfig } from '../database/client'
 import { createLogger } from '../factories/logger-factory'
 import { delayMs } from './misc'
 
@@ -66,15 +68,90 @@ const withTimeout = async <T>(operation: Promise<T>, timeoutMs: number): Promise
   ])
 }
 
-const pingDatabase = async (): Promise<AdminDependencyHealth> => {
-  const timeoutMs = getAdminDependencyPingTimeoutMs()
+/**
+ * The parts of a `pg` client the readiness probe uses, so a test can stand one in.
+ */
+export interface ReadinessDbClient {
+  connect: () => Promise<unknown>
+  query: (text: string) => Promise<unknown>
+  end: () => Promise<void>
+  connection?: { stream?: { destroy: () => void } } | null
+}
+
+/**
+ * A client the probe owns, so a saturated application pool cannot answer readiness.
+ *
+ * `max` on the master pool is 3 by default: three queries that never complete hold
+ * every slot, and a ping that waits for one of them reports a healthy database as down.
+ * A client of its own always has a slot, and the connect and query timeouts bound it
+ * rather than leaving it queued behind an acquire that may take 60 s.
+ */
+const createReadinessDbClient = (timeoutMs: number): Client => {
+  const connection = getMasterConnectionConfig()
+  const config: ClientConfig =
+    typeof connection === 'string' ? { connectionString: connection } : (connection as ClientConfig)
+
+  return new Client({
+    ...config,
+    connectionTimeoutMillis: timeoutMs,
+    query_timeout: timeoutMs,
+    statement_timeout: timeoutMs,
+    application_name: 'nostream-readyz',
+  })
+}
+
+const destroyConnection = (client: ReadinessDbClient): void => {
+  client.connection?.stream?.destroy()
+}
+
+/**
+ * Runs the readiness query on `client` and answers within `timeoutMs`.
+ *
+ * A timeout destroys the socket before the client is ended: a query that never returns
+ * would otherwise leave the connection open until the server notices, and the client
+ * ends a destroyed connection at once.
+ */
+export const pingDatabaseWith = async (
+  client: ReadinessDbClient,
+  timeoutMs: number,
+): Promise<AdminDependencyHealth> => {
+  let timer: NodeJS.Timeout | undefined
+
+  const probe = (async () => {
+    await client.connect()
+    await client.query('SELECT 1')
+  })()
+
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      destroyConnection(client)
+      reject(new Error(`dependency ping timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+  })
 
   try {
-    await withTimeout(getMasterDbClient().raw('SELECT 1'), timeoutMs)
+    await Promise.race([probe, timedOut])
     return { ok: true }
   } catch {
     return { ok: false }
+  } finally {
+    if (timer) {
+      clearTimeout(timer)
+    }
+    // The loser of the race must not surface as an unhandled rejection.
+    probe.catch(() => undefined)
+    try {
+      await client.end()
+    } catch {
+      // The socket is already gone; there is nothing left to close.
+    }
   }
+}
+
+const pingDatabase = async (): Promise<AdminDependencyHealth> => {
+  const timeoutMs = getAdminDependencyPingTimeoutMs()
+
+  return pingDatabaseWith(createReadinessDbClient(timeoutMs), timeoutMs)
 }
 
 const pingRedis = async (): Promise<AdminDependencyHealth> => {

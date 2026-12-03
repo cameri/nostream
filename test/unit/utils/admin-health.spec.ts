@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 
-import { getAdminDependencyPingTimeoutMs } from '../../../src/utils/admin-health'
+import { getAdminDependencyPingTimeoutMs, ReadinessDbClient, pingDatabaseWith } from '../../../src/utils/admin-health'
 
 describe('admin-health', () => {
   const originalTimeout = process.env.ADMIN_DEPENDENCY_PING_TIMEOUT_MS
@@ -35,5 +35,72 @@ describe('admin-health', () => {
     process.env.ADMIN_DEPENDENCY_PING_TIMEOUT_MS = 'abc'
 
     expect(getAdminDependencyPingTimeoutMs()).to.equal(3000)
+  })
+
+  describe('pingDatabaseWith', () => {
+    const client = (overrides: Partial<ReadinessDbClient> = {}): ReadinessDbClient => ({
+      connect: async () => undefined,
+      query: async () => undefined,
+      end: async () => undefined,
+      ...overrides,
+    })
+
+    it('answers ok when the probe query answers', async () => {
+      let ended = false
+      const probe = client({
+        end: async () => {
+          ended = true
+        },
+      })
+
+      expect(await pingDatabaseWith(probe, 100)).to.deep.equal({ ok: true })
+      expect(ended).to.equal(true)
+    })
+
+    it('answers not ok when the connection cannot be made', async () => {
+      const probe = client({
+        connect: async () => {
+          throw new Error('connection refused')
+        },
+      })
+
+      expect(await pingDatabaseWith(probe, 100)).to.deep.equal({ ok: false })
+    })
+
+    it('destroys a hung probe at the timeout instead of waiting for it', async () => {
+      let destroyed = false
+      let ended = false
+      const probe = client({
+        query: () => new Promise(() => undefined),
+        connection: {
+          stream: {
+            destroy: () => {
+              destroyed = true
+            },
+          },
+        },
+        end: async () => {
+          ended = true
+        },
+      })
+
+      const startedAt = Date.now()
+      const result = await pingDatabaseWith(probe, 50)
+
+      expect(result).to.deep.equal({ ok: false })
+      expect(destroyed).to.equal(true)
+      expect(ended).to.equal(true)
+      expect(Date.now() - startedAt).to.be.lessThan(1000)
+    })
+
+    it('still ends the client when ending it throws', async () => {
+      const probe = client({
+        end: async () => {
+          throw new Error('already closed')
+        },
+      })
+
+      expect(await pingDatabaseWith(probe, 100)).to.deep.equal({ ok: true })
+    })
   })
 })

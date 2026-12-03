@@ -16,7 +16,9 @@ const poolLogger = createLogger('database-client:pool-monitor')
       lastUpdate[tag] = lastUpdate[tag] ?? now
       if (now - lastUpdate[tag] >= 60000) {
         lastUpdate[tag] = now
-        poolLogger.info(`${tag} connection pool: ${this.pool.numUsed()} used / ${this.pool.numFree()} free / ${this.pool.numPendingAcquires()} pending`)
+        poolLogger.info(
+          `${tag} connection pool: ${this.pool.numUsed()} used / ${this.pool.numFree()} free / ${this.pool.numPendingAcquires()} pending`,
+        )
       }
     }
 
@@ -50,6 +52,12 @@ const getMasterConfig = (): Knex.Config =>
       ? Number(process.env.DB_ACQUIRE_CONNECTION_TIMEOUT)
       : 60000,
   }) as any
+
+/**
+ * The connection the master pool was built from, so a client the readiness probe owns
+ * dials the same server with the same credentials.
+ */
+export const getMasterConnectionConfig = (): Knex.Config['connection'] => getMasterConfig().connection
 
 const getReadReplicaConfigByIndex = (index: number): Knex.Config =>
   ({
