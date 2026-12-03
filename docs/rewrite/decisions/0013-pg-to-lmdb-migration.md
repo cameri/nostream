@@ -173,8 +173,13 @@ typed, because `/proc/self/fd/<n>` dies with the process and is not a path anyon
 `Store:` summary is not one of those messages: it takes a separate route, printing
 `fs::canonicalize(store_path(root))` and falling back to `store_path(root)` unchanged when
 canonicalisation fails. Where `root` is the procfs spelling and the canonicalisation fails, the
-line can therefore print `/proc/self/fd/<n>/lmdb`. That needs the pin to be gone while the summary
-is written. The pin outlives every use of the root, so a normal run does not reach the fallback.
+line can therefore print `/proc/self/fd/<n>/lmdb`. A pin that is gone is one way to fail, since the
+descriptor dies with it. Another is an `lmdb` child renamed after the last manifest write: the pin
+holds the target directory, not the store under it, so canonicalising the child can fail while the
+pin is open. Neither is a normal run's shape — the pin outlives every use of the root, and the copy
+is the only writer while it holds the target — and both need an actor who can write the target,
+which is the interval the pin narrows rather than closes.
+
 The cost of the pin, recorded rather than left to be
 discovered: `--verify` now opens the target directory itself, so it needs **read** permission on
 the target where the path-only version needed search alone, and a `0300` target is refused by the
