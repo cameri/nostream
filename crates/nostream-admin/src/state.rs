@@ -616,14 +616,16 @@ impl AdminState {
                 source,
             })?;
         }
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
+        let mut file = open_private(std::fs::OpenOptions::new().create(true).append(true), &path)
             .map_err(|source| AdminError::Io {
-                path: path.clone(),
-                source,
-            })?;
+            path: path.clone(),
+            source,
+        })?;
+        #[cfg(unix)]
+        owner_only(&file).map_err(|source| AdminError::Io {
+            path: path.clone(),
+            source,
+        })?;
         let line = format!("{entry}\n");
         std::io::Write::write_all(&mut file, line.as_bytes()).map_err(|source| AdminError::Io {
             path: path.clone(),
@@ -815,10 +817,46 @@ fn write_audit_lines(path: &Path, lines: &[Value]) -> Result<(), AdminError> {
         .map(|line| format!("{line}\n"))
         .collect::<Vec<String>>()
         .concat();
-    std::fs::write(path, body).map_err(|source| AdminError::Io {
+    let io = |source| AdminError::Io {
         path: path.to_path_buf(),
         source,
-    })
+    };
+    // A leftover staging file would keep its mode, and any reader's descriptor, through a truncate.
+    match std::fs::remove_file(path) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => return Err(io(source)),
+        _ => {}
+    }
+    let mut file = open_private(
+        std::fs::OpenOptions::new().write(true).create_new(true),
+        path,
+    )
+    .map_err(io)?;
+    #[cfg(unix)]
+    owner_only(&file).map_err(io)?;
+    std::io::Write::write_all(&mut file, body.as_bytes()).map_err(io)
+}
+
+/// Opens with `options`, asking for mode `0600` (less the umask) for a file the open creates, so it
+/// never has group or other bits; [`owner_only`] then sets the final bits.
+fn open_private(options: &mut std::fs::OpenOptions, path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Sets a regular audit file's permission bits to `0600` before anything is written to it, whatever
+/// the umask or an earlier build left; another target (a `/dev/null` link) is left alone.
+#[cfg(unix)]
+fn owner_only(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = file.metadata()?;
+    if metadata.is_file() && metadata.permissions().mode() & 0o777 != 0o600 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 /// `new Date().toISOString()` for a millisecond clock reading.
@@ -854,6 +892,89 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    // `umask` is process-wide, so the case re-runs in a child under it; only the child asserts.
+    #[cfg(unix)]
+    fn is_child_under_umask(case: &str, umask: &str) -> bool {
+        const CHILD: &str = "NOSTREAM_ADMIN_STATE_UMASK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(r#"umask "$2"; exec "$0" --exact "$1""#)
+            .arg(std::env::current_exe().expect("the test binary"))
+            .arg(case)
+            .arg(umask)
+            .env(CHILD, "1")
+            .output()
+            .expect("the child test run");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "the child case failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    #[cfg(unix)]
+    fn mode(metadata: &std::fs::Metadata) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        format!("{:o}", metadata.permissions().mode() & 0o777)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_the_audit_writers_create_starts_owner_only() {
+        if !is_child_under_umask(
+            "state::tests::a_file_the_audit_writers_create_starts_owner_only",
+            "022",
+        ) {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+
+        let file = open_private(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            &temp.path().join("admin-audit.jsonl"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            mode(&file.metadata().unwrap()),
+            "600",
+            "the file is private before owner_only runs"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_compacted_log_is_0600_under_an_owner_stripping_umask() {
+        if !is_child_under_umask(
+            "state::tests::a_compacted_log_is_0600_under_an_owner_stripping_umask",
+            "0400",
+        ) {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = temp.path().join("admin-audit.jsonl");
+
+        write_audit_lines(&path, &[serde_json::json!({ "action": "admin.test" })]).unwrap();
+
+        assert_eq!(
+            mode(&std::fs::metadata(&path).unwrap()),
+            "600",
+            "the owner can read the log it wrote"
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("admin.test")
+        );
+    }
 
     /// The bearer credential must not reach a log through `Debug`: the derived impl printed it
     /// as decimal bytes.

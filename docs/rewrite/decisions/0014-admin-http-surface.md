@@ -270,6 +270,15 @@ answers while a login verification is still in flight.
 by a compaction that runs once per `AUDIT_COMPACT_EVERY` (2,000) appends, reading once and
 renaming a fresh file into place.
 
+The file's permission bits are owner read and write only (`0600`), whatever the umask. The append
+opens it with that creation mode and, before writing, sets a regular file found with any other
+permission bits to `0600` through the descriptor it opened, so each append also costs one `fstat`. A
+file it cannot narrow (another account owns it) gets no entry, and the caller warns as for any other
+audit write error. Only a regular file is narrowed, so a link to `/dev/null` keeps its mode. The
+compaction removes any staging file an interrupted compaction left and opens and narrows its own the
+same way before writing, because the rename gives the log the staging file's mode, and a truncated
+leftover would keep both its own mode and any reader that had it open.
+
 The first cut read, parsed and rewrote the whole file under a mutex on every call — and an
 unauthenticated `POST /logout` reaches it, so any caller could drive a full-file read and rewrite.
 Measured on the `audit` target's cap case (2,000 appends at a full file): **34.5 s** before,
