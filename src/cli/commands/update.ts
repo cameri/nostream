@@ -4,6 +4,13 @@ import { runCommand, runCommandWithOutput } from '../utils/process'
 import { runStart } from './start'
 import { runStop } from './stop'
 
+// `git stash -u` takes every untracked file that is not ignored, and nginx/ssl is neither tracked nor ignored: it holds
+// the certificates the nginx compose file mounts, private keys included. Git keeps a stashed file as an object that any
+// local account can read, and restoring it creates the file with the default mode, so a key that was readable by its
+// owner only would not be afterwards. The directory is left where it is, and the paths are anchored at the top of the
+// repository so the command does not depend on the directory it runs in.
+export const STASH_ARGS = ['stash', 'push', '-u', '-m', 'nostream-cli-update', '--', ':/', ':(top,exclude)nginx/ssl']
+
 const wasStashCreated = (output: string): boolean => {
   return !output.includes('No local changes to save')
 }
@@ -17,9 +24,13 @@ export const runUpdate = async (passthrough: string[]): Promise<number> => {
     return code
   }
 
-  const stashResult = await runCommandWithOutput('git', ['stash', 'push', '-u', '-m', 'nostream-cli-update'])
+  const stashResult = await runCommandWithOutput('git', STASH_ARGS)
   if (!stashResult.ok) {
-    spinner.fail(stashResult.ok === false && stashResult.reason === 'not-found' ? 'Update failed: git is not installed' : 'Update failed while stashing local changes')
+    spinner.fail(
+      stashResult.ok === false && stashResult.reason === 'not-found'
+        ? 'Update failed: git is not installed'
+        : 'Update failed while stashing local changes',
+    )
     return 1
   }
   if (stashResult.code !== 0) {
