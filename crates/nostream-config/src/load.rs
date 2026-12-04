@@ -4,6 +4,10 @@
 //! The fallback rule is the capture's: a user configuration that cannot be read or does not
 //! validate never aborts the process. It is reported as [`Issue`] values and the caller gets
 //! the shipped defaults, so a broken `settings.yaml` cannot stop a relay from starting.
+//!
+//! `load` itself never refuses. On a rejection it also records what store the discarded
+//! document selected ([`LoadOutcome::discarded_store_selection`]), so the daemon's gate can
+//! refuse a substitution that would override it (ADR 0022).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -375,6 +379,18 @@ fn find_misfit(schema: &Value, candidate: &Value, path: &mut Vec<PathToken>) -> 
     }
 }
 
+/// A store selection the rejected user document made, so the daemon can refuse a
+/// substitution that would override it (ADR 0022).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscardedStoreSelection {
+    /// The dotted path the document set: `eventStore.backend`, or the refused path at
+    /// `eventStore` or below it.
+    pub path: String,
+    /// The scalar at that path rendered as YAML text; `None` when the value there is not a
+    /// scalar.
+    pub value: Option<String>,
+}
+
 /// The result of loading the effective settings.
 #[derive(Debug, Clone)]
 pub struct LoadOutcome {
@@ -384,6 +400,12 @@ pub struct LoadOutcome {
     pub issues: Vec<Issue>,
     /// Whether the user's document was rejected and the defaults were substituted.
     pub used_defaults: bool,
+    /// What the rejected document selected for the event store, when it selected one.
+    ///
+    /// `None` on a clean load, when the document names no `eventStore` key, and on the
+    /// unreadable arm, which has no document to read. It never alters `settings`, `issues`
+    /// or `used_defaults`.
+    pub discarded_store_selection: Option<DiscardedStoreSelection>,
 }
 
 /// Loads and validates the effective settings, falling back to the defaults on any failure.
@@ -402,6 +424,7 @@ pub fn load(paths: &SettingsPaths) -> Result<LoadOutcome, ConfigError> {
                     format!("failed to load user settings: {error}"),
                 )],
                 used_defaults: true,
+                discarded_store_selection: None,
             });
         }
     };
@@ -411,16 +434,19 @@ pub fn load(paths: &SettingsPaths) -> Result<LoadOutcome, ConfigError> {
             settings: defaults_settings,
             issues: Vec::new(),
             used_defaults: false,
+            discarded_store_selection: None,
         });
     };
 
     let merged = merge(&defaults, &user);
     let issues = validate_document(&merged, &defaults);
     if !issues.is_empty() {
+        let discarded_store_selection = discarded_store_selection(&user, &issues);
         return Ok(LoadOutcome {
             settings: defaults_settings,
             issues,
             used_defaults: true,
+            discarded_store_selection,
         });
     }
 
@@ -429,12 +455,49 @@ pub fn load(paths: &SettingsPaths) -> Result<LoadOutcome, ConfigError> {
             settings,
             issues,
             used_defaults: false,
+            discarded_store_selection: None,
         }),
-        Err(issue) => Ok(LoadOutcome {
-            settings: defaults_settings,
-            issues: vec![issue],
-            used_defaults: true,
-        }),
+        Err(issue) => {
+            let discarded_store_selection =
+                discarded_store_selection(&user, std::slice::from_ref(&issue));
+            Ok(LoadOutcome {
+                settings: defaults_settings,
+                issues: vec![issue],
+                used_defaults: true,
+                discarded_store_selection,
+            })
+        }
+    }
+}
+
+/// Records the store the rejected document selected: `eventStore.backend` when the document
+/// states it, otherwise the first refused path at `eventStore` or below it.
+fn discarded_store_selection(
+    document: &Value,
+    issues: &[Issue],
+) -> Option<DiscardedStoreSelection> {
+    if let Some(value) = lookup(document, "eventStore.backend") {
+        return Some(DiscardedStoreSelection {
+            path: "eventStore.backend".to_owned(),
+            value: yaml_scalar(value),
+        });
+    }
+    let issue = issues
+        .iter()
+        .find(|issue| issue.path == "eventStore" || issue.path.starts_with("eventStore."))?;
+    Some(DiscardedStoreSelection {
+        path: issue.path.clone(),
+        value: lookup(document, &issue.path).and_then(yaml_scalar),
+    })
+}
+
+/// Renders a YAML scalar as its text; a mapping, sequence or tagged value is not a scalar.
+fn yaml_scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::Mapping(_) | Value::Sequence(_) | Value::Tagged(_) => None,
+        scalar => serde_yaml::to_string(scalar)
+            .ok()
+            .map(|text| text.trim_end().to_owned()),
     }
 }
 

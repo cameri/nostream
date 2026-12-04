@@ -574,6 +574,14 @@ four measurements are pinned (`check_refuses_a_zero_bound`, `config_validate_ref
 `a_zero_bound_is_an_issue_at_the_gate`, and the serving path's "    Ok(())" arm through that same
 gate test's `check = false` call).
 
+**One exception, added by ADR 0022.** When the rejected document selected an event store the
+substitution would override — `eventStore.backend` naming a backend other than the one that will
+serve, or a refusal at `eventStore` or below it — a normal start refuses too. It prints
+`nostreamd: refusing to start: the rejected settings document sets <path>[=<value>]; the shipped
+defaults would serve <backend>` and exits **2** before any store is opened, so this is the second
+serve-path verdict beside "continues on the defaults". A document that names no store, names the
+backend that will serve, or cannot be parsed keeps the rule above.
+
 *Where nothing is substituted, there is a leaf to read and both doors read it.* With no user
 document — a fresh install, a different `--config-dir` — `load` returns the shipped defaults with
 `used_defaults` false, and with a valid document it returns the operator's typed settings.
