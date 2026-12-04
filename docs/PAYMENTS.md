@@ -90,6 +90,7 @@ Each processor step ends with `nostream stop` and `nostream start`, which is the
    - On your `.nostr/settings.yaml` file make the following changes:
      - Set `payments.processor` to `lnurl`
      - Set `paymentsProcessors.lnurl.invoiceURL` to your LNURL-pay address up to but excluding `/callback` (e.g. `https://getalby.com/lnurlp/your-username`, with your own username)
+     - The provider's verify URL has to be on the same origin (scheme, host and port) as `invoiceURL`, or on a public address. nostream does not request a verify URL on a private, loopback or link-local address from any other origin, and it does not follow redirects from it
    - Restart nostream (`nostream stop` followed by `nostream start`)
 
 7. Nostr Wallet Connect (NIP-47 / NWC)
