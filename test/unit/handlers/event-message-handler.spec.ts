@@ -2512,7 +2512,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
     })
@@ -2523,7 +2523,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
     })
@@ -2533,7 +2533,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
     })
@@ -2543,7 +2543,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ name: 'alice' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(nip05VerificationRepository.deleteByPubkey).to.have.been.calledOnceWithExactly(event.pubkey)
       expect(verifyStub).not.to.have.been.called
@@ -2555,7 +2555,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ name: 'alice' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(nip05VerificationRepository.deleteByPubkey).to.have.been.calledOnceWithExactly(event.pubkey)
       expect(verifyStub).not.to.have.been.called
@@ -2566,7 +2566,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'invalid-no-at-sign' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
       expect(nip05VerificationRepository.deleteByPubkey).not.to.have.been.called
@@ -2578,7 +2578,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@blocked.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
     })
@@ -2590,7 +2590,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).to.have.been.calledOnceWithExactly('alice@example.com', event.pubkey)
       expect(nip05VerificationRepository.upsert).to.have.been.calledOnce
@@ -2611,7 +2611,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).to.have.been.calledOnce
       expect(nip05VerificationRepository.upsert).to.have.been.calledOnce
@@ -2640,7 +2640,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       const upsertArg = nip05VerificationRepository.upsert.firstCall.args[0]
       expect(upsertArg.failureCount).to.equal(3)
@@ -2666,7 +2666,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       const upsertArg = nip05VerificationRepository.upsert.firstCall.args[0]
       expect(upsertArg.isVerified).to.be.true
@@ -2696,7 +2696,7 @@ describe('EventMessageHandler', () => {
         event.content = JSON.stringify({ nip05 })
 
         ;(handler as any).processNip05Metadata(event)
-        await new Promise((resolve) => setTimeout(resolve, 10))
+        await new Promise((resolve) => setImmediate(resolve))
 
         return nip05VerificationRepository.upsert.firstCall.args[0]
       }
@@ -2732,7 +2732,7 @@ describe('EventMessageHandler', () => {
         event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
         ;(handler as any).processNip05Metadata(event)
-        await new Promise((resolve) => setTimeout(resolve, 10))
+        await new Promise((resolve) => setImmediate(resolve))
 
         const upsertArg = nip05VerificationRepository.upsert.firstCall.args[0]
         expect(upsertArg.isVerified).to.be.false
@@ -2747,7 +2747,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(nip05VerificationRepository.upsert).not.to.have.been.called
     })
@@ -2760,7 +2760,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).to.have.been.calledOnce
       expect(nip05VerificationRepository.upsert).to.have.been.calledOnce
@@ -2998,7 +2998,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
     })
@@ -3009,7 +3009,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
     })
@@ -3019,7 +3019,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
     })
@@ -3029,7 +3029,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ name: 'alice' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(nip05VerificationRepository.deleteByPubkey).to.have.been.calledOnceWithExactly(event.pubkey)
       expect(verifyStub).not.to.have.been.called
@@ -3040,7 +3040,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'invalid-no-at-sign' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
       expect(nip05VerificationRepository.deleteByPubkey).not.to.have.been.called
@@ -3052,7 +3052,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@blocked.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).not.to.have.been.called
     })
@@ -3064,7 +3064,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).to.have.been.calledOnceWithExactly('alice@example.com', event.pubkey)
       expect(nip05VerificationRepository.upsert).to.have.been.calledOnce
@@ -3085,7 +3085,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).to.have.been.calledOnce
       expect(nip05VerificationRepository.upsert).to.have.been.calledOnce
@@ -3114,7 +3114,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       const upsertArg = nip05VerificationRepository.upsert.firstCall.args[0]
       expect(upsertArg.failureCount).to.equal(3)
@@ -3140,7 +3140,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       const upsertArg = nip05VerificationRepository.upsert.firstCall.args[0]
       expect(upsertArg.isVerified).to.be.true
@@ -3156,7 +3156,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(nip05VerificationRepository.upsert).not.to.have.been.called
     })
@@ -3169,7 +3169,7 @@ describe('EventMessageHandler', () => {
       event.content = JSON.stringify({ nip05: 'alice@example.com' })
 
       ;(handler as any).processNip05Metadata(event)
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await new Promise((resolve) => setImmediate(resolve))
 
       expect(verifyStub).to.have.been.calledOnce
       expect(nip05VerificationRepository.upsert).to.have.been.calledOnce
