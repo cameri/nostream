@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,10 +37,13 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(45_000);
 /// The stored admin audit entries (`MAX_ADMIN_AUDIT_ENTRIES`).
 pub const MAX_AUDIT_ENTRIES: usize = 2_000;
 
-/// How many appends run between compactions, so the file holds at most
-/// `MAX_AUDIT_ENTRIES + AUDIT_COMPACT_EVERY` lines. One append is one `write`; the read and
-/// rewrite that keep the cap happen once per this many appends, not once per request.
+/// How many entries the file gains between compactions: the append that brings it to 4,000
+/// compacts it to the newest `MAX_AUDIT_ENTRIES`, so with one writer, while compactions succeed,
+/// the file never holds more than 4,000 entries.
 pub const AUDIT_COMPACT_EVERY: usize = 2_000;
+
+/// How many staging file names one compaction tries before it fails.
+pub const AUDIT_STAGING_ATTEMPTS: u64 = 5;
 
 /// How many logins may hold a scrypt verification at once. The work runs on the blocking
 /// pool, so a burst queues here rather than taking every runtime worker.
@@ -115,8 +119,8 @@ pub struct AdminRuntime {
     /// The last purge this process ran, beside the heartbeats and the probe ring (D3).
     maintenance: Mutex<Option<MaintenanceRun>>,
     probe: Mutex<ProbeState>,
-    /// Appends since the last compaction.
-    audit: Mutex<usize>,
+    /// `None` until an append counts the file.
+    audit: Mutex<Option<AuditFile>>,
     /// The login verification permits (D15).
     login_verifications: Arc<tokio::sync::Semaphore>,
     /// The shared limiter (`nostream_relay::limits`), chosen by
@@ -135,7 +139,7 @@ impl Default for AdminRuntime {
             heartbeats: Mutex::new(HashMap::new()),
             maintenance: Mutex::new(None),
             probe: Mutex::new(ProbeState::default()),
-            audit: Mutex::new(0),
+            audit: Mutex::new(None),
             login_verifications: Arc::new(tokio::sync::Semaphore::new(
                 MAX_CONCURRENT_LOGIN_VERIFICATIONS,
             )),
@@ -143,6 +147,13 @@ impl Default for AdminRuntime {
             settings_write: tokio::sync::Mutex::new(()),
         }
     }
+}
+
+/// The audit file's entries and length as this process last left it.
+#[derive(Debug, Clone, Copy)]
+struct AuditFile {
+    entries: usize,
+    len: u64,
 }
 
 /// The shared limiter and the strategy it was built for, so a settings change swaps it.
@@ -574,8 +585,8 @@ impl AdminState {
         }
     }
 
-    /// Appends one admin audit entry: one `write` to the file, and a compaction once every
-    /// [`AUDIT_COMPACT_EVERY`] appends to keep [`MAX_AUDIT_ENTRIES`] (D9).
+    /// Appends one admin audit entry: one `write`, and a compaction at 4,000 entries (D9, D16).
+    /// An `Err` means the entry was not written; a failed compaction is logged and retried.
     ///
     /// The read-parse-rewrite the first cut did on every call was O(file) per request, and an
     /// unauthenticated `POST /logout` reaches it.
@@ -585,7 +596,7 @@ impl AdminState {
         remote_address: Option<&str>,
         detail: Option<Value>,
     ) -> Result<Value, AdminError> {
-        let mut appends = self
+        let mut known = self
             .runtime
             .audit
             .lock()
@@ -621,23 +632,39 @@ impl AdminState {
             path: path.clone(),
             source,
         })?;
-        #[cfg(unix)]
-        owner_only(&file).map_err(|source| AdminError::Io {
+        let metadata = file.metadata().map_err(|source| AdminError::Io {
             path: path.clone(),
             source,
         })?;
-        let line = format!("{entry}\n");
+        #[cfg(unix)]
+        owner_only(&file, &metadata).map_err(|source| AdminError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        // Only a regular file is counted and compacted: reading a pipe would block on its writers.
+        let found = metadata
+            .is_file()
+            .then(|| count_audit(&path, *known, metadata.len()))
+            .flatten();
+        let mut line = format!("{entry}\n");
+        if found.is_some_and(|(_, cut_short)| cut_short) {
+            line.insert(0, '\n');
+        }
         std::io::Write::write_all(&mut file, line.as_bytes()).map_err(|source| AdminError::Io {
             path: path.clone(),
             source,
         })?;
         drop(file);
 
-        *appends += 1;
-        if *appends >= AUDIT_COMPACT_EVERY {
-            *appends = 0;
-            compact_audit(&path)?;
-        }
+        *known = found.map(|(before, _)| {
+            settle_audit(
+                &path,
+                AuditFile {
+                    entries: before.entries + 1,
+                    len: before.len + line.len() as u64,
+                },
+            )
+        });
         Ok(entry)
     }
 
@@ -771,69 +798,178 @@ impl ProbeState {
 }
 
 fn read_audit_lines(path: &Path) -> Result<Vec<Value>, AdminError> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(AdminError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    Ok(raw
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .collect())
+    read_audit_file(path).map(|raw| parse_audit_lines(&raw))
 }
 
-/// Trims the file to its newest `MAX_AUDIT_ENTRIES` lines: read once, write a fresh file,
-/// rename it into place.
-fn compact_audit(path: &Path) -> Result<(), AdminError> {
-    let mut lines = read_audit_lines(path)?;
-    if lines.len() <= MAX_AUDIT_ENTRIES {
-        return Ok(());
+fn read_audit_file(path: &Path) -> Result<Vec<u8>, AdminError> {
+    match std::fs::read(path) {
+        Ok(raw) => Ok(raw),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(AdminError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
-    let excess = lines.len() - MAX_AUDIT_ENTRIES;
-    lines.drain(..excess);
-    let staging = path.with_extension("jsonl.compact");
-    write_audit_lines(&staging, &lines)?;
-    std::fs::rename(&staging, path).map_err(|source| AdminError::Io {
-        path: path.to_path_buf(),
-        source,
+}
+
+/// Byte lines, so a line cut mid-character is skipped rather than failing the whole read.
+fn audit_lines(raw: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    raw.split(|byte| *byte == b'\n')
+        .filter(|line| !line.trim_ascii().is_empty())
+}
+
+fn parse_audit_lines(raw: &[u8]) -> Vec<Value> {
+    audit_lines(raw)
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .collect()
+}
+
+/// This process's count while the file is the length it left, else a fresh count; the flag says
+/// the file ends partway through a line.
+fn count_audit(path: &Path, known: Option<AuditFile>, len: u64) -> Option<(AuditFile, bool)> {
+    if let Some(file) = known.filter(|file| file.len == len) {
+        return Some((file, false));
+    }
+    match read_audit_file(path) {
+        Ok(raw) => {
+            let entries = audit_lines(&raw)
+                .filter(|line| serde_json::from_slice::<Value>(line).is_ok())
+                .count();
+            let len = raw.len() as u64;
+            Some((
+                AuditFile { entries, len },
+                raw.last().is_some_and(|byte| *byte != b'\n'),
+            ))
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "the admin audit log was not counted; the next append counts it"
+            );
+            None
+        }
+    }
+}
+
+/// The entry is already written, so a failed compaction is logged, not returned, and the count it
+/// leaves makes the next append retry.
+fn settle_audit(path: &Path, appended: AuditFile) -> AuditFile {
+    if appended.entries < MAX_AUDIT_ENTRIES + AUDIT_COMPACT_EVERY {
+        return appended;
+    }
+    match compact_audit(path) {
+        Ok(compacted) => compacted,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "the admin audit log was not compacted; the next append retries"
+            );
+            appended
+        }
+    }
+}
+
+/// The staging file is opened before the log is read, so a directory that refuses it costs no read.
+fn compact_audit(path: &Path) -> Result<AuditFile, AdminError> {
+    let (staging, file) = open_staging(path)?;
+    let raw = match read_audit_file(path) {
+        Ok(raw) => raw,
+        Err(error) => {
+            discard(&staging);
+            return Err(error);
+        }
+    };
+    // One past the cap says whether anything is cut.
+    let mut newest: Vec<Value> = audit_lines(&raw)
+        .rev()
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .take(MAX_AUDIT_ENTRIES + 1)
+        .collect();
+    if newest.len() <= MAX_AUDIT_ENTRIES {
+        discard(&staging);
+        return Ok(AuditFile {
+            entries: newest.len(),
+            len: raw.len() as u64,
+        });
+    }
+    newest.truncate(MAX_AUDIT_ENTRIES);
+    let body: String = newest
+        .iter()
+        .rev()
+        .map(|line| format!("{line}\n"))
+        .collect();
+    if let Err(source) = write_staging(file, &body) {
+        discard(&staging);
+        return Err(AdminError::Io {
+            path: staging,
+            source,
+        });
+    }
+    if let Err(source) = std::fs::rename(&staging, path) {
+        discard(&staging);
+        return Err(AdminError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    // The name earlier builds shared; a copy left there would stay readable at its old mode.
+    discard(&path.with_extension("jsonl.compact"));
+    Ok(AuditFile {
+        entries: newest.len(),
+        len: body.len() as u64,
     })
 }
 
-fn write_audit_lines(path: &Path, lines: &[Value]) -> Result<(), AdminError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|source| AdminError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+/// A name already on disk may be another process's staging file, so it is skipped, never removed.
+fn open_staging(path: &Path) -> Result<(PathBuf, std::fs::File), AdminError> {
+    let mut taken: Vec<String> = Vec::new();
+    for _ in 0..AUDIT_STAGING_ATTEMPTS {
+        let name = staging_name();
+        let staging = path.with_file_name(&name);
+        match open_private(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            &staging,
+        ) {
+            Ok(file) => return Ok((staging, file)),
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => taken.push(name),
+            Err(source) => {
+                return Err(AdminError::Io {
+                    path: staging,
+                    source,
+                });
+            }
+        }
     }
-    let body: String = lines
-        .iter()
-        .map(|line| format!("{line}\n"))
-        .collect::<Vec<String>>()
-        .concat();
-    let io = |source| AdminError::Io {
+    Err(AdminError::Io {
         path: path.to_path_buf(),
-        source,
-    };
-    // A leftover staging file would keep its mode, and any reader's descriptor, through a truncate.
-    match std::fs::remove_file(path) {
-        Err(source) if source.kind() != std::io::ErrorKind::NotFound => return Err(io(source)),
-        _ => {}
-    }
-    let mut file = open_private(
-        std::fs::OpenOptions::new().write(true).create_new(true),
-        path,
-    )
-    .map_err(io)?;
+        source: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "no free staging file name after {AUDIT_STAGING_ATTEMPTS} tries: {}",
+                taken.join(", ")
+            ),
+        ),
+    })
+}
+
+fn write_staging(mut file: std::fs::File, body: &str) -> std::io::Result<()> {
     #[cfg(unix)]
-    owner_only(&file).map_err(io)?;
-    std::io::Write::write_all(&mut file, body.as_bytes()).map_err(io)
+    owner_only(&file, &file.metadata()?)?;
+    std::io::Write::write_all(&mut file, body.as_bytes())
+}
+
+fn discard(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+/// `.admin-audit.<pid>.<n>.tmp`, as `nostream_config::store` names the settings file's.
+fn staging_name() -> String {
+    static STAGED: AtomicU64 = AtomicU64::new(0);
+    format!(
+        ".admin-audit.{}.{}.tmp",
+        std::process::id(),
+        STAGED.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// Opens with `options`, asking for mode `0600` (less the umask) for a file the open creates, so it
@@ -850,9 +986,8 @@ fn open_private(options: &mut std::fs::OpenOptions, path: &Path) -> std::io::Res
 /// Sets a regular audit file's permission bits to `0600` before anything is written to it, whatever
 /// the umask or an earlier build left; another target (a `/dev/null` link) is left alone.
 #[cfg(unix)]
-fn owner_only(file: &std::fs::File) -> std::io::Result<()> {
+fn owner_only(file: &std::fs::File, metadata: &std::fs::Metadata) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let metadata = file.metadata()?;
     if metadata.is_file() && metadata.permissions().mode() & 0o777 != 0o600 {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
@@ -950,9 +1085,9 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_compacted_log_is_0600_under_an_owner_stripping_umask() {
+    fn a_staging_file_is_0600_under_an_owner_stripping_umask() {
         if !is_child_under_umask(
-            "state::tests::a_compacted_log_is_0600_under_an_owner_stripping_umask",
+            "state::tests::a_staging_file_is_0600_under_an_owner_stripping_umask",
             "0400",
         ) {
             return;
@@ -960,17 +1095,17 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = temp.path().join("admin-audit.jsonl");
 
-        write_audit_lines(&path, &[serde_json::json!({ "action": "admin.test" })]).unwrap();
+        let (staging, file) = open_staging(&temp.path().join("admin-audit.jsonl")).unwrap();
+        write_staging(file, "{\"action\":\"admin.test\"}\n").unwrap();
 
         assert_eq!(
-            mode(&std::fs::metadata(&path).unwrap()),
+            mode(&std::fs::metadata(&staging).unwrap()),
             "600",
-            "the owner can read the log it wrote"
+            "the owner can read the staging file the rename makes the log"
         );
         assert!(
-            std::fs::read_to_string(&path)
+            std::fs::read_to_string(&staging)
                 .unwrap()
                 .contains("admin.test")
         );
