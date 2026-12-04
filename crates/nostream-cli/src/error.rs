@@ -70,6 +70,11 @@ pub enum CliError {
     /// not open.
     #[error("{0}")]
     Migrate(String),
+
+    /// A migration failure where an intact manifest remains on disk, so re-running the same
+    /// command resumes from the last committed batch.
+    #[error("{0}")]
+    MigrateResumable(String),
 }
 
 impl CliError {

@@ -627,8 +627,8 @@ async fn an_interrupted_run_resumes_to_the_clean_run_manifest() {
     .await
     .expect_err("the second read fails");
     assert!(
-        matches!(error, nostream_cli::CliError::Migrate(_)),
-        "a migration failure is the variant `main` prints as `Migration failed:` and exits 1 for"
+        matches!(error, nostream_cli::CliError::MigrateResumable(_)),
+        "a failed copy during migration produces the resumable failure variant"
     );
     assert_eq!(
         error.to_string(),
@@ -985,8 +985,8 @@ async fn a_crash_between_the_first_batch_and_the_manifest_write_resumes_to_the_c
     .await
     .expect_err("the first read fails");
     assert!(
-        matches!(error, nostream_cli::CliError::Migrate(_)),
-        "a source failure is the variant `main` reports as `Migration failed:`"
+        matches!(error, nostream_cli::CliError::MigrateResumable(_)),
+        "a source failure during copy produces the resumable failure variant"
     );
 
     let fresh = manifest_bytes(crashed.path());
@@ -1303,8 +1303,8 @@ async fn a_refused_row_stops_the_run_and_keeps_the_resume_point() {
     .await
     .expect_err("the refused key fails the batch");
     assert!(
-        matches!(error, nostream_cli::CliError::Migrate(_)),
-        "a migration failure is the variant `main` prints as `Migration failed:` and exits 1 for"
+        matches!(error, nostream_cli::CliError::MigrateResumable(_)),
+        "a refused row during copy produces the resumable failure variant"
     );
     assert!(
         error.to_string().starts_with("events: "),
@@ -1815,7 +1815,7 @@ fn a_manifest_that_records_progress_over_a_missing_store_is_refused() {
         .await
     });
     assert!(
-        matches!(error, Err(nostream_cli::CliError::Migrate(_))),
+        matches!(error, Err(nostream_cli::CliError::MigrateResumable(_))),
         "the stub fails the second read_batch"
     );
     let manifest: Value = serde_json::from_slice(&manifest_bytes(partial.path()))
@@ -1848,6 +1848,10 @@ fn a_manifest_that_records_progress_over_a_missing_store_is_refused() {
     assert!(
         stderr.contains("a fresh --target"),
         "the refusal names the remedy: {stderr}"
+    );
+    assert!(
+        !stderr.contains("run the same command to resume"),
+        "a refused resume target must not tell the operator to re-run the same command: {stderr}"
     );
 
     // Half two: the manifest R6 writes, with no progress in it, over an empty directory.
@@ -1915,9 +1919,8 @@ fn a_manifest_that_records_progress_over_a_missing_store_is_refused() {
     assert!(complete, "every table is complete");
 }
 
-/// The process boundary the two failure tests above stop at: `main` prints
-/// `Migration failed: {message}` together with the manifest resume hint and exits 1. No source
-/// is reachable here, so the run fails on the way to the copy, which is the same arm.
+/// The process boundary the failure tests stop at: `main` prints `Migration failed: {message}`
+/// and exits 1. No manifest exists on an empty directory, so no resume instruction is appended.
 #[test]
 fn a_failed_run_reports_migration_failed_and_exits_1() {
     let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1937,7 +1940,53 @@ fn a_failed_run_reports_migration_failed_and_exits_1() {
         stderr.starts_with("Migration failed: "),
         "the failure is reported as one: {stderr}"
     );
+    assert!(
+        !stderr.contains("run the same command to resume"),
+        "a run with no saved manifest does not tell the operator to resume: {stderr}"
+    );
+}
+
+#[test]
+fn a_failed_resumable_run_prints_the_manifest_resume_instruction() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the test runtime builds");
+    let partial_options = options(directory.path(), 2);
+    let error = runtime.block_on(async {
+        let target = LmdbBackend::open(directory.path())
+            .await
+            .expect("the store opens");
+        migrate::migrate_with(
+            &StubSource::failing_at(source_rows(), 1),
+            &target,
+            &partial_options.target,
+            &partial_options,
+            &mut Vec::new(),
+        )
+        .await
+    });
+    assert!(
+        matches!(error, Err(nostream_cli::CliError::MigrateResumable(_))),
+        "a mid-copy failure returns the resumable error variant"
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--target"])
+        .arg(directory.path())
+        .env("DB_URI", "postgres://127.0.0.1:1/nostream")
+        .env("DB_ACQUIRE_CONNECTION_TIMEOUT", "1000")
+        .output()
+        .expect("the binary runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
     let failure_line = stderr.lines().next().unwrap_or("");
+    assert!(
+        failure_line.starts_with("Migration failed: "),
+        "the failure line begins with Migration failed: {stderr}"
+    );
     assert!(
         failure_line.contains("manifest")
             && failure_line.contains(
