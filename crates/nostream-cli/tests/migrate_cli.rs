@@ -246,9 +246,14 @@ fn rows_of(rows: &[MigrationRow], table: MigratedTable) -> Vec<MigrationRow> {
 /// A source that serves a fixed row set, in key order, and records every call it is asked for.
 struct StubSource {
     rows: Vec<MigrationRow>,
-    /// The ordinal of the call that answers `Err`, if any.
+    /// The ordinal of the read call that answers `Err`, if any.
     fail_at: Option<usize>,
+    /// A table whose page is cut short while rows remain, and the rows it serves.
+    short_at: Option<(MigratedTable, usize)>,
+    /// A table whose count answers `Err`, if any.
+    fail_count: Option<MigratedTable>,
     calls: Mutex<Vec<(MigratedTable, Option<Vec<u8>>)>>,
+    counts: Mutex<Vec<MigratedTable>>,
 }
 
 impl StubSource {
@@ -256,7 +261,10 @@ impl StubSource {
         Self {
             rows,
             fail_at: None,
+            short_at: None,
+            fail_count: None,
             calls: Mutex::new(Vec::new()),
+            counts: Mutex::new(Vec::new()),
         }
     }
 
@@ -267,8 +275,29 @@ impl StubSource {
         }
     }
 
+    fn short(rows: Vec<MigrationRow>, table: MigratedTable, served: usize) -> Self {
+        Self {
+            short_at: Some((table, served)),
+            ..Self::new(rows)
+        }
+    }
+
+    fn failing_count(rows: Vec<MigrationRow>, table: MigratedTable) -> Self {
+        Self {
+            fail_count: Some(table),
+            ..Self::new(rows)
+        }
+    }
+
     fn calls(&self) -> Vec<(MigratedTable, Option<Vec<u8>>)> {
         self.calls
+            .lock()
+            .expect("the counter is not poisoned")
+            .clone()
+    }
+
+    fn counts(&self) -> Vec<MigratedTable> {
+        self.counts
             .lock()
             .expect("the counter is not poisoned")
             .clone()
@@ -276,6 +305,21 @@ impl StubSource {
 }
 
 impl MigrationSource for StubSource {
+    fn count_rows<'a>(&'a self, table: MigratedTable) -> StorageFuture<'a, u64> {
+        Box::pin(async move {
+            self.counts
+                .lock()
+                .expect("the counter is not poisoned")
+                .push(table);
+            if self.fail_count == Some(table) {
+                return Err(StorageError::InvalidArgument {
+                    message: "the stub's count failed",
+                });
+            }
+            Ok(rows_of(&self.rows, table).len() as u64)
+        })
+    }
+
     fn read_batch<'a>(
         &'a self,
         table: MigratedTable,
@@ -299,6 +343,11 @@ impl MigrationSource for StubSource {
                 rows.retain(|row| row.key().as_slice() > after);
             }
             rows.truncate(limit);
+            if let Some((short_table, served)) = self.short_at
+                && table == short_table
+            {
+                rows.truncate(served);
+            }
             Ok(rows)
         })
     }
@@ -324,7 +373,7 @@ fn manifest_bytes(directory: &std::path::Path) -> Vec<u8> {
 /// and `complete` as the caller asks.
 fn write_manifest_fixture(directory: &std::path::Path, complete: bool) {
     let manifest = json!({
-        "format": 1,
+        "format": 2,
         "not_migrated": MigratedTable::NOT_MIGRATED,
         "tables": MigratedTable::ALL
             .iter()
@@ -422,7 +471,7 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
     assert_eq!(output.exit_code, 0);
 
     let written = manifest(directory.path());
-    assert_eq!(written["format"], 1);
+    assert_eq!(written["format"], 2);
     assert_eq!(
         written["not_migrated"],
         json!(["event_tags", "user_subscriptions"])
@@ -434,6 +483,7 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
     for table in MigratedTable::ALL {
         let entry = &tables[table.name()];
         assert_eq!(entry["rows"], 3, "{} rows", table.name());
+        assert_eq!(entry["source_rows"], 3, "{} source rows", table.name());
         assert_eq!(entry["complete"], true, "{} is complete", table.name());
     }
 
@@ -543,6 +593,11 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
         "the second run never asked the source for a row"
     );
     assert_eq!(
+        counting.counts().len(),
+        0,
+        "the second run never asked the source for a count"
+    );
+    assert_eq!(
         manifest_bytes(directory.path()),
         before,
         "the manifest is unchanged"
@@ -564,8 +619,10 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
         usage,
         "the store was not written"
     );
-    assert!(
-        output_text(out).contains("Verified 9 tables"),
+    assert_eq!(
+        output_text(out),
+        "Verified 9 tables, 27 rows: the store matches the manifest, and the copy read every \
+         source row\n",
         "the second run verified rather than short-circuiting"
     );
 
@@ -811,6 +868,61 @@ async fn verify_accepts_the_runs_own_target_and_rejects_a_changed_row() {
 }
 
 // ---------------------------------------------------------------------------------------
+// A source page that ends early is recorded as the source's count and refused by verify.
+// ---------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_short_page_from_the_source_is_refused_by_verify() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    // Three events in the source, of which the events table's first page serves one while more
+    // remain: the page is short, so the copy marks the table complete at one row.
+    let source = StubSource::short(source_rows(), MigratedTable::Events, 1);
+    let options = options(directory.path(), 1_000);
+
+    let mut out = Vec::new();
+    let output = migrate::migrate_with(&source, &target, &options.target, &options, &mut out)
+        .await
+        .expect("the copy runs");
+    assert_eq!(output.exit_code, 0, "the copy does not refuse a short read");
+
+    let written = manifest(directory.path());
+    let events = &written["tables"][MigratedTable::Events.name()];
+    assert_eq!(events["rows"], 1, "the short page is what was written");
+    assert_eq!(
+        events["source_rows"], 3,
+        "the source's own count is recorded"
+    );
+    assert_eq!(events["complete"], true, "the short page ends the table");
+    for table in MigratedTable::ALL {
+        if table == MigratedTable::Events {
+            continue;
+        }
+        let entry = &written["tables"][table.name()];
+        assert_eq!(entry["source_rows"], 3, "{} source rows", table.name());
+        assert_eq!(entry["rows"], 3, "{} rows", table.name());
+    }
+    assert_eq!(
+        source.counts(),
+        MigratedTable::ALL.to_vec(),
+        "the source was asked its count once per table, in the copy's order"
+    );
+
+    let mut out = Vec::new();
+    let output = migrate::verify_with(&target, &options.target, &options, &mut out)
+        .await
+        .expect("the verify runs");
+    assert_eq!(output.exit_code, 1, "the short copy does not verify");
+    assert_eq!(
+        output_text(out),
+        "[events] source 3 rows, target 1 rows\n",
+        "the store matches its manifest, and the source count is what fails"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
 // AC6: no manifest.
 // ---------------------------------------------------------------------------------------
 
@@ -938,6 +1050,53 @@ fn verify_creates_nothing_and_rejects_a_target_with_no_store_or_no_manifest() {
 }
 
 // ---------------------------------------------------------------------------------------
+// A source that cannot answer its count stops the copy before the first page.
+// ---------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_failing_source_count_stops_the_copy() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let usage = target
+        .map_usage()
+        .await
+        .expect("the usage reads")
+        .used_bytes;
+    // `dvm_jobs` is the first table, so a count that fails there leaves every later table
+    // untouched.
+    let source = StubSource::failing_count(source_rows(), MigratedTable::DvmJobs);
+    let options = options(directory.path(), 1_000);
+
+    let error = migrate::migrate_with(&source, &target, &options.target, &options, &mut Vec::new())
+        .await
+        .expect_err("a failed count stops the copy");
+    assert!(
+        matches!(error, nostream_cli::CliError::MigrateResumable(_)),
+        "a failed count is resumable like a failed read"
+    );
+    assert!(
+        error.to_string().contains(MigratedTable::DvmJobs.name()),
+        "the failure names the table: {error}"
+    );
+    assert_eq!(
+        source.calls().len(),
+        0,
+        "the count is asked before the table's first page"
+    );
+    assert_eq!(
+        target
+            .map_usage()
+            .await
+            .expect("the usage reads")
+            .used_bytes,
+        usage,
+        "nothing was written to the store"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
 // AC17: a crash between the first batch's commit and its manifest write.
 // ---------------------------------------------------------------------------------------
 
@@ -991,7 +1150,7 @@ async fn a_crash_between_the_first_batch_and_the_manifest_write_resumes_to_the_c
 
     let fresh = manifest_bytes(crashed.path());
     let fresh: Value = serde_json::from_slice(&fresh).expect("the fresh manifest is json");
-    assert_eq!(fresh["format"], 1);
+    assert_eq!(fresh["format"], 2);
     assert_eq!(
         fresh["not_migrated"],
         json!(["event_tags", "user_subscriptions"])
@@ -1438,7 +1597,7 @@ async fn a_manifest_of_another_format_is_refused_before_anything_is_written() {
         .expect("the store opens");
     std::fs::write(
         directory.path().join("migration-manifest.json"),
-        br#"{"format":2,"not_migrated":[],"tables":{}}"#,
+        br#"{"format":1,"not_migrated":[],"tables":{}}"#,
     )
     .expect("the fixture manifest is written");
     let usage = target
@@ -1456,10 +1615,11 @@ async fn a_manifest_of_another_format_is_refused_before_anything_is_written() {
         &mut Vec::new(),
     )
     .await
-    .expect_err("format 2 is refused");
+    .expect_err("format 1 is refused");
     let message = error.to_string();
     assert!(message.contains("migration-manifest.json"), "{message}");
-    assert!(message.contains("format 2"), "{message}");
+    assert!(message.contains("format 1"), "{message}");
+    assert!(message.contains("reads and writes 2"), "{message}");
     assert_eq!(source.calls().len(), 0, "nothing was read");
     assert_eq!(
         target
@@ -1479,8 +1639,78 @@ async fn a_manifest_of_another_format_is_refused_before_anything_is_written() {
         &mut Vec::new(),
     )
     .await
-    .expect_err("format 2 is refused by verify too");
-    assert!(error.to_string().contains("format 2"), "{error}");
+    .expect_err("format 1 is refused by verify too");
+    assert!(error.to_string().contains("format 1"), "{error}");
+}
+
+// An old manifest whose entries carry no `source_rows` must reach the format refusal rather
+// than a serde `missing field` error that names no format.
+#[tokio::test]
+async fn an_old_manifest_without_a_source_count_is_refused_by_format() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let manifest = directory.path().join("migration-manifest.json");
+    let mut tables = serde_json::Map::new();
+    for table in MigratedTable::ALL {
+        tables.insert(
+            table.name().to_owned(),
+            json!({"rows": 0, "checksum": "0".repeat(64), "after": "", "complete": false}),
+        );
+    }
+    let fixture =
+        json!({"format": 1, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
+    std::fs::write(
+        &manifest,
+        serde_json::to_vec(&fixture).expect("the fixture serialises"),
+    )
+    .expect("the fixture manifest is written");
+    let usage = target
+        .map_usage()
+        .await
+        .expect("the usage reads")
+        .used_bytes;
+
+    let source = StubSource::new(source_rows());
+    let options = options(directory.path(), 1_000);
+    let error = migrate::migrate_with(&source, &target, &options.target, &options, &mut Vec::new())
+        .await
+        .expect_err("format 1 is refused");
+    assert!(
+        matches!(error, nostream_cli::CliError::Migrate(_)),
+        "the refusal is a migration error"
+    );
+    let message = error.to_string();
+    assert!(message.contains("migration-manifest.json"), "{message}");
+    assert!(message.contains("format 1"), "{message}");
+    assert!(message.contains("reads and writes 2"), "{message}");
+    assert!(
+        !message.contains("source_rows"),
+        "the refusal names the format, not a missing field: {message}"
+    );
+    assert_eq!(source.calls().len(), 0, "nothing was read");
+    assert_eq!(source.counts().len(), 0, "nothing was counted");
+    assert_eq!(
+        target
+            .map_usage()
+            .await
+            .expect("the usage reads")
+            .used_bytes,
+        usage,
+        "nothing was written"
+    );
+
+    let error = migrate::verify_with(&target, &options.target, &options, &mut Vec::new())
+        .await
+        .expect_err("format 1 is refused by verify too");
+    assert!(
+        matches!(error, nostream_cli::CliError::Migrate(_)),
+        "the refusal is a migration error"
+    );
+    let message = error.to_string();
+    assert!(message.contains("format 1"), "{message}");
+    assert!(message.contains("reads and writes 2"), "{message}");
 }
 
 #[tokio::test]
@@ -1500,7 +1730,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
     );
     let manifest = directory.path().join("migration-manifest.json");
 
-    std::fs::write(&manifest, br#"{"format":1,"not_migrated":[],"tables":{}}"#)
+    std::fs::write(&manifest, br#"{"format":2,"not_migrated":[],"tables":{}}"#)
         .expect("the fixture manifest is written");
     let source = StubSource::new(source_rows());
     let error = migrate::migrate_with(
@@ -1536,7 +1766,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
             json!({"rows": 0, "checksum": "0".repeat(64), "after": "", "complete": false}),
         );
     }
-    let fixture = json!({"format": 1, "not_migrated": ["event_tags"], "tables": tables});
+    let fixture = json!({"format": 2, "not_migrated": ["event_tags"], "tables": tables});
     std::fs::write(
         &manifest,
         serde_json::to_vec(&fixture).expect("the fixture serialises"),
@@ -1572,7 +1802,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
         json!({"rows": 0, "checksum": "0".repeat(64), "after": "", "complete": false}),
     );
     let fixture =
-        json!({"format": 1, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
+        json!({"format": 2, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
     std::fs::write(
         &manifest,
         serde_json::to_vec(&fixture).expect("the fixture serialises"),
@@ -2045,9 +2275,11 @@ fn the_binary_verifies_a_store_this_process_wrote() {
         Some(0),
         "a fresh process verifies what the store holds: stdout {stdout} stderr {stderr}"
     );
-    assert!(
-        stdout.starts_with("Verified 9 tables, "),
-        "the verify reports its work: {stdout}"
+    assert_eq!(
+        stdout.as_ref(),
+        "Verified 9 tables, 27 rows: the store matches the manifest, and the copy read every \
+         source row\n",
+        "the verify names the claim it proves: {stdout}"
     );
 }
 
@@ -2111,7 +2343,7 @@ async fn a_manifest_that_counts_rows_over_a_store_without_them_is_refused() {
         tables.insert(table.name().to_owned(), entry);
     }
     let fixture =
-        json!({"format": 1, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
+        json!({"format": 2, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
     std::fs::write(
         directory.path().join("migration-manifest.json"),
         serde_json::to_vec(&fixture).expect("the fixture serialises"),
@@ -2597,6 +2829,10 @@ fn the_help_names_the_resume_and_the_restart() {
     assert!(
         help.contains("relay must be stopped"),
         "and that the relay must be stopped: {help}"
+    );
+    assert!(
+        help.contains("Verify the store against the manifest and recorded source counts"),
+        "the --verify option names the claim it checks: {help}"
     );
 }
 
