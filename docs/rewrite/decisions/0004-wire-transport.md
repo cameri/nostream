@@ -171,7 +171,7 @@ Two limits worth recording rather than discovering in production:
   | --- | --- | --- | --- |
   | connection | 2 — `{address}:connection:{period}`, windows 1 s and 60 s | 32,768 addresses | ≤ 61 s |
   | event | **1 to 7** — one 60 s key per kind window the event matches, plus the global hour key | **9,400–65,536 authors** (see below) | **depends on the kind** (see below) |
-  | message | 1 — `{address}:message:60000` | 65,536 addresses | ≤ 61 s |
+  | message | **1 to 8** — one `{address}:message:{type}:{period}` per class (seven reachable types plus `OTHER`) | **8,192–65,536 addresses** | ≤ 61 s |
   | invite | 1 — `{pubkey}:invites:3600000` | 65,536 pubkeys | **≤ 1 h + 1 s** |
 
   Each cell is window **+ up to one sweep interval**, not the window alone: a lapsed key is
@@ -204,6 +204,23 @@ Two limits worth recording rather than discovering in production:
   consulted (`handlers/event.rs`, "no relay signing key; refusing the event"). The relay
   logs that at `debug`, so a deployment that wants to see it must run with `debug` enabled;
   one that wants the limiter must set a key.
+
+## The message limiter keys by the frame's type
+
+The message level keys one bucket per address **per frame class** per period, at
+`{address}:message:{type}:{period}` — for example `192.0.2.1:message:REQ:60000` for a REQ
+under the shipped 60 s window. The class is read from the raw frame before decoding, the way
+the capture does it (`src/adapters/web-socket-adapter.ts:278-284`): the first 32 bytes,
+rounded down to a UTF-8 boundary, matched against `/^\s*\[\s*"([A-Za-z-]{1,8})"/` and
+upper-cased, then checked against the closed set
+`REQ, EVENT, COUNT, CLOSE, AUTH, NEG-OPEN, NEG-MSG, NEG-CLOSE`, with `OTHER` for everything
+unrecognised — one shared bucket, so a client cannot rotate invented types (`["AAAA"]`,
+`["BBBB"]`, …) to keep every bucket empty. `NEG-CLOSE` is named in the set but its nine
+characters exceed the eight-character bound, so a frame carrying it lands in `OTHER`; the
+variant exists to name the capture's set, not to be reachable through this parser. The
+earlier one-key-per-address shape (`{address}:message:60000`) was a port gap, not a decision
+against the capture: under it an EVENT burst spent the REQ budget and vice versa, refusing
+mixed traffic the capture allowed.
 
 ## The accept loop lives in the relay, and serving cannot fail
 

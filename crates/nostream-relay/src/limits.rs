@@ -61,6 +61,87 @@ impl From<&EventRateLimit> for RateLimitConfig {
     }
 }
 
+/// The frame class the message limiter buckets by (`web-socket-adapter.ts:48-68`): the
+/// capture's closed set plus the one bucket everything unrecognised shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageClass {
+    Req,
+    Event,
+    Count,
+    Close,
+    Auth,
+    NegOpen,
+    NegMsg,
+    NegClose,
+    Other,
+}
+
+impl MessageClass {
+    /// The class a raw frame belongs to, read from its first 32 bytes before decoding
+    /// (`web-socket-adapter.ts:59-68`): leading whitespace, `[`, optional whitespace, then a
+    /// quoted 1–8 character `[A-Za-z-]` word, upper-cased. Anything else is
+    /// [`MessageClass::Other`] — including `NEG-CLOSE`, whose nine characters exceed the
+    /// capture's eight-character bound.
+    pub fn from_frame(frame: &str) -> Self {
+        let mut end = frame.len().min(32);
+
+        while !frame.is_char_boundary(end) {
+            end -= 1;
+        }
+
+        let mut chars = frame[..end].chars().skip_while(|c| c.is_whitespace());
+
+        if chars.next() != Some('[') {
+            return Self::Other;
+        }
+
+        let mut chars = chars.skip_while(|c| c.is_whitespace());
+
+        if chars.next() != Some('"') {
+            return Self::Other;
+        }
+
+        let mut word = String::new();
+
+        loop {
+            match chars.next() {
+                Some('"') if !word.is_empty() => break,
+                Some(c) if word.len() < 8 && (c.is_ascii_alphabetic() || c == '-') => {
+                    word.push(c.to_ascii_uppercase());
+                }
+                _ => return Self::Other,
+            }
+        }
+
+        match word.as_str() {
+            "REQ" => Self::Req,
+            "EVENT" => Self::Event,
+            "COUNT" => Self::Count,
+            "CLOSE" => Self::Close,
+            "AUTH" => Self::Auth,
+            "NEG-OPEN" => Self::NegOpen,
+            "NEG-MSG" => Self::NegMsg,
+            "NEG-CLOSE" => Self::NegClose,
+            _ => Self::Other,
+        }
+    }
+
+    /// The token this class contributes to the limiter key.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Req => "REQ",
+            Self::Event => "EVENT",
+            Self::Count => "COUNT",
+            Self::Close => "CLOSE",
+            Self::Auth => "AUTH",
+            Self::NegOpen => "NEG-OPEN",
+            Self::NegMsg => "NEG-MSG",
+            Self::NegClose => "NEG-CLOSE",
+            Self::Other => "OTHER",
+        }
+    }
+}
+
 /// One sliding-window hit: the instant it was recorded and the weight it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SlidingEntry {
@@ -514,10 +595,15 @@ impl RateLimits {
         Ok(limited)
     }
 
-    /// `limits.message.rateLimits` with its `ipWhitelist` bypass
-    /// (`web-socket-adapter.ts:264-282`). `Ok(Some(backoff))` is the message not being
-    /// handled; `Ok(None)` is allowed.
-    pub fn message_backoff(&self, address: &str) -> Result<Option<u64>, RelayError> {
+    /// `limits.message.rateLimits` with its `ipWhitelist` bypass (`web-socket-adapter.ts:278-310`).
+    /// Each window keys `{address}:message:{class}:{period_ms}`, the class read from the raw
+    /// frame before decoding (`web-socket-adapter.ts:59-68`; key at `:354`).
+    /// `Ok(Some(backoff))` is the message not being handled; `Ok(None)` is allowed.
+    pub fn message_backoff(
+        &self,
+        address: &str,
+        class: MessageClass,
+    ) -> Result<Option<u64>, RelayError> {
         let Some(message) = &self.message else {
             return Ok(None);
         };
@@ -540,7 +626,7 @@ impl RateLimits {
 
         for window in rate_limits {
             let config = RateLimitConfig::from(window);
-            let key = format!("{address}:message:{}", config.period_ms);
+            let key = format!("{address}:message:{}:{}", class.as_str(), config.period_ms);
 
             if self.message_limiter.hit(&key, 1, &config)? {
                 return Ok(Some(backoff_ms(&config)));
