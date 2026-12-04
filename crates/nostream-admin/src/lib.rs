@@ -19,7 +19,8 @@
 //! **It owns the whole surface now, not a skeleton.** [`routes::mount`] builds an
 //! `axum::Router`: the page and its seven assets, the session and login routes, the 26 console
 //! API endpoints over 24 paths, the metrics SSE stream, the settings writer, the ops/trust/
-//! moderation/diagnostics routes, and the enabled gate and CSP header in front of them. The
+//! moderation/diagnostics routes, and the enabled gate, the CSP header and the security header
+//! set in front of them. The
 //! daemon serves that router from the one listener it binds (D13): this crate never opens a
 //! socket.
 //!
@@ -61,6 +62,8 @@ pub use state::{AdminState, AdminStateConfig, GrafanaSettings, MaintenanceRun, P
 /// The CSP nonce the page's `<script>` tags carry, for a caller that mounts the page itself.
 pub use controllers::admin_enabled_middleware::Nonce;
 pub use controllers::admin_rate_limit_middleware::{AdminRateLimited, LoginRateLimited};
+/// The security header set, for a router that mounts its own surface.
+pub use controllers::security_headers::security_headers;
 
 /// Serves one already-accepted connection's peer address to the extractors.
 ///
