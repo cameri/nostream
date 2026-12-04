@@ -266,18 +266,37 @@ answers while a login verification is still in flight.
 
 ### D16 — The admin audit log appends, and compacts over the cap
 
-`append_audit` is `OpenOptions::append` and one `write` per request; the 2,000-entry cap is kept
-by a compaction that runs once per `AUDIT_COMPACT_EVERY` (2,000) appends, reading once and
-renaming a fresh file into place.
+`append_audit` is `OpenOptions::append` and one `write` per request; the 2,000-entry cap is kept by
+a compaction that runs when an append brings the file to `MAX_AUDIT_ENTRIES + AUDIT_COMPACT_EVERY`
+(4,000) entries, reading once and renaming a fresh file of the newest 2,000 into place, so while
+compactions succeed the file holds at most 4,000 entries. The count is the file's, not the
+process's: a process's first append reads the file to count it, and a later append trusts that count
+only while the file is still the length this process left it, so the file an earlier process left
+and the lines another writer appended are counted, not missed. A rewrite to exactly that length is
+not noticed until the next compaction reads the file. A compaction that fails is logged and the next
+append retries it, and the entry already written is still reported as written; while it keeps
+failing the file keeps growing. The append counts and compacts only a regular file, so it never
+reads a pipe at the path; the count and the compaction reopen the path, so they assume nothing
+replaces the file while an append runs. A line that is not JSON, one cut mid-character included, is
+skipped by the count and dropped by the compaction, and an append whose count reads a file ending
+partway through a line writes a newline first, so the entry stays a line of its own.
 
 The file's permission bits are owner read and write only (`0600`), whatever the umask. The append
 opens it with that creation mode and, before writing, sets a regular file found with any other
 permission bits to `0600` through the descriptor it opened, so each append also costs one `fstat`. A
 file it cannot narrow (another account owns it) gets no entry, and the caller warns as for any other
 audit write error. Only a regular file is narrowed, so a link to `/dev/null` keeps its mode. The
-compaction removes any staging file an interrupted compaction left and opens and narrows its own the
-same way before writing, because the rename gives the log the staging file's mode, and a truncated
-leftover would keep both its own mode and any reader that had it open.
+compaction writes a staging file of its own, `.admin-audit.<pid>.<n>.tmp` (the pid and a per-process
+counter, as `nostream_config::store` names the settings file's), created exclusively and narrowed
+the same way before writing, because the rename gives the log the staging file's mode. It opens that
+file before it reads the log, so a retry in a directory that refuses the staging file skips the
+compaction's read; a count after a restart or a change of length still reads the file once. The
+compaction parses the file from its end and stops one entry past the cap, so it holds no more than
+that many parsed entries in memory however long the file has grown. A name already on disk is
+another compaction's, so it is stepped over, never truncated, rewritten or removed, and
+`AUDIT_STAGING_ATTEMPTS` (5) taken names fail the compaction; any other error fails it at once. A
+staging file an interrupted compaction left is not removed, except `admin-audit.jsonl.compact`, the
+one name earlier builds shared, which a successful compaction removes.
 
 The first cut read, parsed and rewrote the whole file under a mutex on every call — and an
 unauthenticated `POST /logout` reaches it, so any caller could drive a full-file read and rewrite.
@@ -354,9 +373,10 @@ composed independently of the relay path's at `crates/nostreamd/src/main.rs:187`
 same-`Arc` rule covers for the console and not for this mode. Wiring the store means wiring the
 two sites in one change; until then neither process opens an LMDB directory, so ADR 0012 D9's
 second-writer hazard cannot arise. The two modes are alternatives, and running both against one
-directory is outside ADR 0012 D9 — `admin-audit.jsonl` (whose compaction is a read, a write and a
-rename on a shared staging path, `crates/nostream-admin/src/state.rs:715-733`) and the settings
-write both assume one writer per configuration.
+directory is outside ADR 0012 D9 — `admin-audit.jsonl` (whose compaction reads the file and
+renames a rewritten copy over it, so an entry another process appends in between is lost:
+`compact_audit` in `crates/nostream-admin/src/state.rs`) and the settings write both assume one
+writer per configuration.
 
 **The one artifact the two modes do share, and why it is not the hazard.** The MCP mode's
 `relay_status` reads `<config>/relay-status.json`, which the daemon rewrites every 5 s
