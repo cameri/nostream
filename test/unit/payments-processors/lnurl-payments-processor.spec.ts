@@ -1,3 +1,7 @@
+import { createServer, Server } from 'node:http'
+import { AddressInfo } from 'node:net'
+
+import axios from 'axios'
 import chai from 'chai'
 import chaiAsPromised from 'chai-as-promised'
 import sinon from 'sinon'
@@ -85,7 +89,8 @@ describe('LnurlPaymentsProcessor', () => {
 
       await makeProcessor(httpClient).getInvoice(lnurlInvoice)
 
-      expect(httpClient.get).to.have.been.calledOnceWithExactly('https://pay.example.com/verify/abc')
+      expect(httpClient.get).to.have.been.calledOnce
+      expect(httpClient.get.firstCall.args[0]).to.equal('https://pay.example.com/verify/abc')
     })
 
     it('reports a settled invoice as completed, confirmed now', async () => {
@@ -118,6 +123,140 @@ describe('LnurlPaymentsProcessor', () => {
       const httpClient = { get: sinon.stub().rejects(new Error('ETIMEDOUT')) }
 
       await expect(makeProcessor(httpClient).getInvoice(lnurlInvoice)).to.be.rejectedWith('ETIMEDOUT')
+    })
+    describe('the verify url', () => {
+      const askedAbout = (verifyURL: string | undefined, currentSettings?: () => any) => {
+        const httpClient = { get: sinon.stub().resolves({ data: { settled: false } }) }
+        const result = makeProcessor(httpClient, currentSettings).getInvoice({
+          id: 'invoice-id',
+          verifyURL,
+        } as LnurlInvoice)
+        return { httpClient, result }
+      }
+
+      it('is requested as given on the origin of the configured invoice url, without following a redirect', async () => {
+        const { httpClient, result } = askedAbout('https://pay.example.com/verify/abc')
+
+        await result
+
+        expect(httpClient.get.firstCall.args[1]).to.deep.equal({ maxRedirects: 0 })
+      })
+
+      it('may be on a private network when the configured invoice url is', async () => {
+        const privateSettings = () => ({ paymentsProcessors: { lnurl: { invoiceURL: 'http://lnbits:5000/lnurlp/x' } } })
+        const { httpClient, result } = askedAbout('http://lnbits:5000/api/v1/lnurlp/verify/abc', privateSettings)
+
+        await result
+
+        expect(httpClient.get).to.have.been.calledOnce
+      })
+
+      it('is resolved by the relay, with no redirect and no proxy, on any other origin', async () => {
+        const { httpClient, result } = askedAbout('https://other.example.org/verify/abc')
+
+        await result
+
+        const config = httpClient.get.firstCall.args[1]
+        expect(config.maxRedirects).to.equal(0)
+        expect(config.proxy).to.equal(false)
+        expect(config.lookup).to.be.a('function')
+      })
+
+      it('is not on the invoice url origin when only the port differs', async () => {
+        const { httpClient, result } = askedAbout('https://pay.example.com:8443/verify/abc')
+
+        await result
+
+        expect(httpClient.get.firstCall.args[1].lookup).to.be.a('function')
+      })
+
+      it('makes the lookup refuse a host that resolves to a private address', async () => {
+        const { httpClient, result } = askedAbout('https://other.example.org/verify/abc')
+        await result
+
+        await expect(httpClient.get.firstCall.args[1].lookup('localhost', {})).to.be.rejectedWith(
+          'resolving to a private address',
+        )
+      })
+
+      for (const verifyURL of [
+        'http://127.0.0.1/verify',
+        'http://127.0.0.1:8080/admin',
+        'http://10.0.0.5/verify',
+        'http://192.168.1.1/verify',
+        'http://169.254.169.254/latest/meta-data/',
+        'http://[::1]/verify',
+        'http://[::ffff:127.0.0.1]/verify',
+        'http://0.0.0.0/verify',
+      ]) {
+        it(`refuses ${verifyURL} without requesting it`, async () => {
+          const { httpClient, result } = askedAbout(verifyURL)
+
+          await expect(result).to.be.rejectedWith('refused LNURL verify URL')
+          expect(httpClient.get).not.to.have.been.called
+        })
+      }
+
+      for (const verifyURL of ['file:///etc/passwd', 'ftp://other.example.org/verify', 'not a url', '', undefined]) {
+        it(`refuses ${JSON.stringify(verifyURL)} without requesting it`, async () => {
+          const { httpClient, result } = askedAbout(verifyURL)
+
+          await expect(result).to.be.rejectedWith('refused LNURL verify URL')
+          expect(httpClient.get).not.to.have.been.called
+        })
+      }
+    })
+
+    describe('with a real http client', () => {
+      let server: Server
+      let hits: string[]
+      let port: number
+
+      beforeEach(async () => {
+        hits = []
+        server = createServer((request, response) => {
+          hits.push(request.url as string)
+          if (request.url === '/redirect') {
+            response.writeHead(302, { location: '/target' })
+            return response.end()
+          }
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ settled: true }))
+        })
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+        port = (server.address() as AddressInfo).port
+      })
+
+      afterEach(() => {
+        server.close()
+      })
+
+      const poll = (verifyURL: string, invoiceURL: string) =>
+        makeProcessor(axios.create(), () => ({ paymentsProcessors: { lnurl: { invoiceURL } } })).getInvoice({
+          id: 'invoice-id',
+          verifyURL,
+        } as LnurlInvoice)
+
+      it('reaches a verify url on the origin of the invoice url', async () => {
+        const result = await poll(`http://127.0.0.1:${port}/verify`, `http://127.0.0.1:${port}/lnurlp/x`)
+
+        expect(result.status).to.equal(InvoiceStatus.COMPLETED)
+        expect(hits).to.deep.equal(['/verify'])
+      })
+
+      it('does not follow a redirect, even from the origin of the invoice url', async () => {
+        await expect(poll(`http://127.0.0.1:${port}/redirect`, `http://127.0.0.1:${port}/lnurlp/x`)).to.be.rejected
+
+        expect(hits).to.deep.equal(['/redirect'])
+      })
+
+      it('never connects to a host that resolves to loopback on another origin', async () => {
+        await expect(
+          poll(`http://localhost:${port}/verify`, 'https://pay.example.com/lnurlp/relay'),
+        ).to.be.rejectedWith('resolving to a private address')
+
+        expect(hits).to.deep.equal([])
+      })
     })
   })
 })
