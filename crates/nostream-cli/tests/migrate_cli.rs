@@ -1916,8 +1916,8 @@ fn a_manifest_that_records_progress_over_a_missing_store_is_refused() {
 }
 
 /// The process boundary the two failure tests above stop at: `main` prints
-/// `Migration failed: {message}` and exits 1. No source is reachable here, so the run fails on
-/// the way to the copy, which is the same arm.
+/// `Migration failed: {message}` together with the manifest resume hint and exits 1. No source
+/// is reachable here, so the run fails on the way to the copy, which is the same arm.
 #[test]
 fn a_failed_run_reports_migration_failed_and_exits_1() {
     let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1936,6 +1936,14 @@ fn a_failed_run_reports_migration_failed_and_exits_1() {
     assert!(
         stderr.starts_with("Migration failed: "),
         "the failure is reported as one: {stderr}"
+    );
+    let failure_line = stderr.lines().next().unwrap_or("");
+    assert!(
+        failure_line.contains("manifest")
+            && failure_line.contains(
+                "the manifest records the last committed batch; run the same command to resume"
+            ),
+        "the failure line tells the operator a re-run resumes from the manifest: {stderr}"
     );
 }
 
