@@ -1,8 +1,8 @@
 import fs from 'fs'
 import os from 'os'
-import { join } from 'path'
+import { join, resolve } from 'path'
 
-import { getProjectPath } from './paths'
+import { getConfigBaseDir, getProjectPath } from './paths'
 import { runCommand } from './process'
 
 export type ComposeOptions = {
@@ -26,9 +26,14 @@ export const buildComposeArgs = (files: string[], args: string[]): string[] => {
   return [...out, ...args]
 }
 
+// The directory the CLI prepares settings in (NOSTR_CONFIG_DIR, or .nostr in the project) on the host. The compose file
+// mounts it into the relay under another name, because NOSTR_CONFIG_DIR is the path inside the container there, so a
+// relay started from a different configuration directory does not read the defaults from the project's .nostr instead.
+export const composeConfigEnv = (): NodeJS.ProcessEnv => ({ NOSTR_CONFIG_HOST_DIR: resolve(getConfigBaseDir()) })
+
 export const runDockerCompose = async ({ files, args, env }: ComposeOptions): Promise<number> => {
   const composeArgs = buildComposeArgs(files, args)
-  return runCommand('docker', ['compose', ...composeArgs], { env })
+  return runCommand('docker', ['compose', ...composeArgs], { env: { ...composeConfigEnv(), ...env } })
 }
 
 export const createPortOverrideComposeFile = (port: number): string => {

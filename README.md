@@ -206,6 +206,7 @@ walkthrough, see the development quick start in
 ## Configuration
 
 You can change the default folder by setting the `NOSTR_CONFIG_DIR` environment variable to a different path.
+The `nostream` CLI mounts that folder into the relay container, so `nostream start` runs with the settings in it.
 
 Run nostream using one of the quick-start guides at least once and `nostream/.nostr/settings.yaml` will be created.
 Any changes made to the settings file will be read on the next start.

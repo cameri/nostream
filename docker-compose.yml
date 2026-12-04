@@ -70,7 +70,9 @@ services:
       # DEBUG: "knex:query"
     user: node:node
     volumes:
-      - ${PWD}/.nostr:/home/node/.nostr
+      # The nostream CLI sets NOSTR_CONFIG_HOST_DIR to the directory it prepared settings in, so the relay reads those
+      # settings. A separate name keeps this off NOSTR_CONFIG_DIR, which here is the path inside the container.
+      - ${NOSTR_CONFIG_HOST_DIR:-${PWD}/.nostr}:/home/node/.nostr
     ports:
       - 127.0.0.1:8008:8008
     depends_on:
