@@ -24,7 +24,8 @@
 //! | `a_refused_criterion_never_reaches_the_store` | the refusal comes before the store: over the unwired store the argument error and offset ceiling answer, not `NotImplemented` |
 //! | `a_page_is_the_first_rows_oldest_first` | the payload is one order, and `limit` is its first N, with `truncated` marking a full page |
 //! | `a_full_default_page_is_marked_truncated` | a page the store's own bound cut says so |
-//! | `a_success_carries_one_copy_of_the_payload` | a success is in `structuredContent` only, never also as a text block |
+//! | `a_success_carries_one_copy_of_the_payload` | on `2025-06-18`+, a success is in `structuredContent` only, never also as a text block |
+//! | `a_pre_structured_client_receives_the_payload_as_text` | on pre-`2025-06-18` revisions (`2024-11-05`, `2025-03-26`), a success also carries the serialized JSON in `content` |
 //! | `the_settings_schema_forbids_what_the_handler_refuses` | the published schema and the handler agree on the two accepted shapes |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -39,6 +40,7 @@ use nostream_mcp::{
     TOOL_SETTINGS_SET,
 };
 use nostream_storage::repositories::EventRepository;
+use rmcp::model::ProtocolVersion;
 use serde_json::{Value, json};
 
 fn ids(events: &[Value]) -> BTreeSet<String> {
@@ -694,6 +696,46 @@ async fn a_success_carries_one_copy_of_the_payload() {
             answer.structured_content.is_some(),
             "{tool} answers with structured content"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_pre_structured_client_receives_the_payload_as_text() {
+    let fixture = TestMcp::start().await;
+    fixture
+        .seed(&[event(15, 1, 1_699_999_954), event(16, 1, 1_699_999_955)])
+        .await;
+
+    for version in [ProtocolVersion::V_2024_11_05, ProtocolVersion::V_2025_03_26] {
+        let client = fixture.client_with_protocol(version.clone()).await;
+
+        for (tool, arguments) in [
+            (TOOL_SETTINGS_GET, json!({})),
+            (TOOL_LIST_EVENTS, json!({})),
+            (TOOL_GET_EVENT, json!({ "id": "abcd" })),
+            (
+                TOOL_SETTINGS_SET,
+                json!({ "path": "wot.enabled", "value": false }),
+            ),
+        ] {
+            let answer = client.call(tool, arguments).await;
+            assert_eq!(answer.is_error, Some(false), "{version} {tool}");
+            assert_eq!(
+                answer.content.len(),
+                1,
+                "{version} {tool} sends one text block alongside structured content: {:?}",
+                answer.content
+            );
+            let raw = text(&answer);
+            let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|error| {
+                panic!("{version} {tool} text is not JSON ({error}): {raw}")
+            });
+            assert_eq!(
+                Some(parsed),
+                answer.structured_content,
+                "{version} {tool} text block matches structuredContent"
+            );
+        }
     }
 }
 

@@ -302,7 +302,27 @@ impl TestMcp {
             .await
     }
 
+    /// Connects a client declaring a specific MCP protocol version during `initialize`.
+    pub async fn client_with_protocol(&self, protocol_version: ProtocolVersion) -> Mcp {
+        self.client_with(
+            env!("CARGO_PKG_VERSION"),
+            self.credential.clone(),
+            protocol_version,
+        )
+        .await
+    }
+
     async fn client_with_version_and(&self, version: &str, credential: Credential) -> Mcp {
+        self.client_with(version, credential, ProtocolVersion::V_2025_06_18)
+            .await
+    }
+
+    async fn client_with(
+        &self,
+        version: &str,
+        credential: Credential,
+        protocol_version: ProtocolVersion,
+    ) -> Mcp {
         let server = AdminMcp::new(
             Arc::clone(&self.state),
             credential,
@@ -313,13 +333,11 @@ impl TestMcp {
             let service = server.serve(server_io).await.unwrap();
             service.waiting().await.unwrap();
         });
-        // Pinned to a version with the `initialize` handshake, so the dialogue is the session
-        // model the console's credential belongs to.
         let config = ClientConfig::new(
             ClientCapabilities::default(),
             Implementation::new("nostream-mcp-tests", "0.1.0"),
         )
-        .with_protocol_version(ProtocolVersion::V_2025_06_18);
+        .with_protocol_version(protocol_version);
         let client = config.serve(client_io).await.unwrap();
         Mcp {
             client,
