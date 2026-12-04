@@ -55,3 +55,6 @@ coverage-report/
 
 # graphify code-graph output (regenerated, ~4 MB per run)
 graphify-out/
+
+# TLS certificates and private keys the nginx compose file mounts
+nginx/ssl/
