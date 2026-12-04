@@ -54,7 +54,7 @@ describe('runUpdate', () => {
     expect(runStartStub.called).to.equal(false)
   })
 
-  it('stashes the untracked files in the C locale', async () => {
+  it('stashes with the arguments that leave nginx/ssl out, in the C locale', async () => {
     sinon.stub(stopCommand, 'runStop').resolves(0)
     sinon.stub(startCommand, 'runStart').resolves(0)
     const runCommandWithOutputStub = sinon.stub(processUtils, 'runCommandWithOutput').resolves({
@@ -94,9 +94,7 @@ describe('runUpdate', () => {
       git('config', 'user.email', 'test@example.com')
       git('config', 'user.name', 'test')
       fs.writeFileSync(path.join(repo, 'tracked'), 'tracked')
-      // The repository's own .gitignore, which is what keeps nginx/ssl out of the stash.
-      fs.copyFileSync(path.resolve(__dirname, '../../../.gitignore'), path.join(repo, '.gitignore'))
-      git('add', 'tracked', '.gitignore')
+      git('add', 'tracked')
       git('commit', '-q', '-m', 'initial')
       fs.mkdirSync(path.join(repo, 'nginx/ssl/live/relay.example'), { recursive: true })
       fs.writeFileSync(path.join(repo, 'nginx/ssl/live/relay.example/privkey.pem'), 'PRIVATE KEY', { mode: 0o600 })
@@ -106,6 +104,7 @@ describe('runUpdate', () => {
       fs.rmSync(repo, { recursive: true, force: true })
     })
 
+    // An older checkout has no ignore rule for nginx/ssl until the pull that follows the stash.
     it('keeps a private key under nginx/ssl out of the stash and in place', () => {
       fs.writeFileSync(path.join(repo, 'notes.txt'), 'local')
 
@@ -131,6 +130,23 @@ describe('runUpdate', () => {
 
     it('leaves nothing to stash when nginx/ssl is the only local change', () => {
       expect(git(...STASH_ARGS)).to.contain('No local changes to save')
+    })
+
+    it('does not depend on the directory it runs in', () => {
+      fs.mkdirSync(path.join(repo, 'sub'))
+      fs.writeFileSync(path.join(repo, 'notes.txt'), 'local')
+
+      execFileSync('git', [...STASH_ARGS], { cwd: path.join(repo, 'sub'), env: isolatedEnv() })
+
+      expect(stashPaths()).to.deep.equal(['notes.txt'])
+    })
+
+    it('is kept out of a plain stash by the project .gitignore', () => {
+      fs.copyFileSync(path.resolve(__dirname, '../../../.gitignore'), path.join(repo, '.gitignore'))
+      git('add', '.gitignore')
+      git('commit', '-q', '-m', 'ignore')
+
+      expect(git('stash', 'push', '-u', '-m', 'plain')).to.contain('No local changes to save')
     })
   })
 })

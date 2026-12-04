@@ -5,8 +5,10 @@ import { runStart } from './start'
 import { runStop } from './stop'
 
 // `git stash -u` takes every untracked file that is not ignored. nginx/ssl holds the certificates the nginx compose file
-// mounts, private keys included, so it is listed in .gitignore and the stash leaves it where it is.
-export const STASH_ARGS = ['stash', 'push', '-u', '-m', 'nostream-cli-update']
+// mounts, private keys included, and a stash keeps them as a Git object any local account can read. The directory is in
+// .gitignore, but the stash runs before the pull that brings that rule to an older checkout, so the command leaves it
+// out as well. The paths are anchored at the top of the repository so the command does not depend on where it runs.
+export const STASH_ARGS = ['stash', 'push', '-u', '-m', 'nostream-cli-update', '--', ':/', ':(top,exclude)nginx/ssl']
 
 // wasStashCreated() reads git's own message, which git translates, so the command runs in the C locale. In another one
 // "nothing to stash" would read as a stash that was made, and the pop after the pull would restore an older stash or fail.
