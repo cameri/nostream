@@ -18,7 +18,8 @@
 //! What it deliberately does **not** own: the relay handlers that call these traits, the
 //! payments service, the daemon's backend factory and the tool behind
 //! `nostream-cli migrate pg-to-lmdb`. It owns that tool's seam — [`migration`], the paged source
-//! read and the exact-per-row target write — which exists for that one caller and for no other;
+//! read, its per-table row count and the exact-per-row target write — which exists for that one
+//! caller and for no other;
 //! the copy, its manifest and its verification live in the CLI. The cache is not a cache server:
 //! no Redis client is added and `src/cache/client.ts` / `src/adapters/redis-adapter.ts` are not
 //! ported — the decision and what would overturn it are ADR
