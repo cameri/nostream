@@ -244,7 +244,10 @@ The manifest is `<target>/migration-manifest.json`: `format: 2`, `not_migrated` 
 table names, and one entry per table carrying `rows`, `source_rows`, `checksum`, `after` and
 `complete`. `source_rows` is the source's own `count(*)`, taken once before the table's first
 page. The reader refuses any other format, so a manifest of the previous shape is refused
-rather than verified under the weaker claim that had no source count.
+rather than verified under the weaker claim that had no source count. The consequence is
+recorded because it is not free: a copy interrupted under the previous build cannot advance a
+format-1 manifest, and a store that holds rows and carries no manifest is refused too, so such
+a run restarts on a fresh `--target`.
 
 It carries no timestamp, no rate and no path. That is what makes two runs over the same
 source produce byte-identical manifests, and what lets an interrupted-then-resumed run be
