@@ -886,6 +886,12 @@ impl UserRepository for LmdbBackend {
     fn is_vanished<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, bool> {
         Box::pin(async move {
             let pubkey = *pubkey;
+            let stored = self
+                .read(move |txn, databases| users::find_by_pubkey(txn, databases, &pubkey))
+                .await?;
+            if let Some(user) = stored {
+                return Ok(user.is_vanished);
+            }
             let now = encoding::micros(Utc::now());
             self.write(move |txn, databases| users::is_vanished(txn, databases, &pubkey, now))
                 .await
