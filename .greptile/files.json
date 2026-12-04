@@ -1,0 +1,34 @@
+{
+  "files": [
+    {
+      "path": "docs/rewrite/plan.md",
+      "description": "The stable plan: the goal, the four cutover gates, and the capabilities deliberately out of scope until the flag flips. A pull request that adds one of those before cutover is out of scope for review, not a defect for its absence."
+    },
+    {
+      "path": "CLAUDE.md",
+      "description": "How work is done on rewrite/main: the one-empty-changeset rule, the exact validation commands, and the conventions an agent gets wrong. Treat it as the project's own instruction sheet."
+    },
+    {
+      "path": "docs/rewrite/crate-map.md",
+      "description": "Which crate owns which surface of the rewrite, and where each v3 module landed.",
+      "scope": [
+        "crates/**"
+      ]
+    },
+    {
+      "path": "docs/rewrite/decisions/0014-admin-http-surface.md",
+      "description": "Decision record for the admin HTTP surface, including the audit log's append and compaction behaviour (D2, D9, D16).",
+      "scope": [
+        "crates/nostream-admin/**"
+      ]
+    },
+    {
+      "path": "docs/rewrite/decisions/0011-lmdb-backend.md",
+      "description": "Decision record for the LMDB backend and the storage seam.",
+      "scope": [
+        "crates/nostream-storage/**",
+        "crates/nostream-core/**"
+      ]
+    }
+  ]
+}

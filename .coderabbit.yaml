@@ -1,0 +1,44 @@
+# CodeRabbit: the second opinion, not the rule book.
+# Rules live in `.greptile/` and only there; see `.greptile/README.md` for why.
+language: en-US
+
+reviews:
+  # `quiet` keeps the inline comments to what matters and groups the rest in the summary.
+  # Raise to `chill` only if a class of defect starts getting through.
+  profile: quiet
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  in_progress_fortune: false
+
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Read `docs/rewrite/plan.md` first. It states the goal, the four cutover gates and the
+        capabilities deliberately out of scope until cutover: the absence of one of those is
+        not a finding, and a pull request adding one is out of scope for this branch. The base
+        branch is `rewrite/main`, not the default branch, so a missing `Closes #N` is not a
+        defect here.
+    - path: "docs/**"
+      instructions: |
+        Prose, ADRs and runbooks. Do not ask for tests, coverage or a changelog entry on a
+        documentation-only change. Check two things instead: that every measurement names the
+        commit it was taken at, and that every command quoted exists in this repository as
+        written.
+
+    - path: ".changeset/**"
+      instructions: |
+        Every pull request into `rewrite/main` carries exactly one changeset whose frontmatter
+        is empty on purpose; the prose below it is the release note. Do not flag the empty
+        frontmatter and do not ask for a version bump.
+
+    - path: "crates/nostream-admin/**"
+      instructions: |
+        Read `docs/rewrite/decisions/0014-admin-http-surface.md` before commenting on this
+        crate. Files the daemon creates under a config directory are 0600 at creation and after
+        a rename, and any compaction staging file is pid-scoped.
+
+    - path: "crates/nostream-*/**"
+      instructions: |
+        The base branch is `rewrite/main`, not the default branch, so a missing `Closes #N` is
+        not a defect here: issues are closed by hand after merge. `CLAUDE.md` holds the
+        validation commands; a pull request is expected to quote their real output.
