@@ -25,7 +25,7 @@ use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ServerCapabilities, ServerConfig,
+    ProtocolVersion, ServerCapabilities, ServerConfig,
 };
 use rmcp::schemars::{self, JsonSchema, Schema, SchemaGenerator, json_schema};
 use rmcp::service::RequestContext;
@@ -1319,8 +1319,18 @@ impl ServerHandler for AdminMcp {
         if (entry.parses)(request.arguments.as_ref()) {
             self.record_dispatch(entry.name, request.arguments.as_ref());
         }
+        let structured_only = supports_structured_only(context.protocol_version().as_ref());
         let call = ToolCallContext::new(self, request, context);
-        self.tool_router.call(call).await
+        let mut response = self.tool_router.call(call).await?;
+        if !structured_only
+            && let CallToolResponse::Complete(result) = &mut response
+            && result.is_error != Some(true)
+            && result.content.is_empty()
+            && let Some(payload) = result.structured_content.as_ref()
+        {
+            result.content.push(ContentBlock::text(payload.to_string()));
+        }
+        Ok(response)
     }
 }
 
@@ -1372,17 +1382,24 @@ fn tool_error_body(body: &Value) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(body.to_string())])
 }
 
-/// A success: the payload in `structuredContent`, and no copy of it in `content`.
+/// A success: the payload in `structuredContent`, with `content` left empty by default.
 ///
 /// `CallToolResult::structured` fills `content` with `value.to_string()` *and* sets
 /// `structured_content`, so every page crossed the wire twice — 48.3% of a 5,000-row response
-/// was a text copy nothing read. A client reads `structuredContent`; the protocol allows an
-/// empty `content` array, which is what this sends.
+/// was a text copy modern clients did not read. [`ServerHandler::call_tool`] keeps this omission
+/// when the client negotiated protocol version `2025-06-18` or newer and fills `content` with
+/// the serialized JSON for pre-`structuredContent` or undeclared clients.
 fn tool_ok(payload: Value) -> CallToolResult {
     let mut result = CallToolResult::default();
     result.structured_content = Some(payload);
     result.is_error = Some(false);
     result
+}
+
+/// Whether `version` is `2025-06-18` or later (the MCP revision that introduced
+/// `structuredContent`), allowing successful tool results to omit the duplicate `content` text.
+fn supports_structured_only(version: Option<&ProtocolVersion>) -> bool {
+    version.is_some_and(|version| version.as_str() >= ProtocolVersion::V_2025_06_18.as_str())
 }
 
 #[cfg(test)]
@@ -1423,5 +1440,22 @@ mod tests {
             r"probe\nWARN forged line"
         );
         assert_eq!(logged_name(TOOL_SETTINGS_GET), TOOL_SETTINGS_GET);
+    }
+
+    #[test]
+    fn structured_only_requires_2025_06_18_or_newer() {
+        assert!(!supports_structured_only(None));
+        assert!(!supports_structured_only(Some(
+            &ProtocolVersion::V_2024_11_05
+        )));
+        assert!(!supports_structured_only(Some(
+            &ProtocolVersion::V_2025_03_26
+        )));
+        assert!(supports_structured_only(Some(
+            &ProtocolVersion::V_2025_06_18
+        )));
+        assert!(supports_structured_only(Some(
+            &ProtocolVersion::V_2025_11_25
+        )));
     }
 }
