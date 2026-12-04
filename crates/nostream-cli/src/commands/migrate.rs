@@ -597,7 +597,8 @@ fn read_manifest(root: &Path, target: &Path) -> Result<Option<Manifest>, CliErro
         .map_err(|error| CliError::Migrate(shown(format!("{}: {error}", path.display()))))?;
     if manifest.format != MANIFEST_FORMAT {
         return Err(CliError::Migrate(shown(format!(
-            "{}: manifest format {} is not supported; this tool reads and writes {MANIFEST_FORMAT}",
+            "{}: manifest format {} is not supported; this tool reads and writes \
+             {MANIFEST_FORMAT}; restart on a fresh --target",
             path.display(),
             manifest.format
         ))));

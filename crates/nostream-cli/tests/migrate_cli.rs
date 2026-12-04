@@ -369,8 +369,8 @@ fn manifest_bytes(directory: &std::path::Path) -> Vec<u8> {
     std::fs::read(directory.join("migration-manifest.json")).expect("the manifest is written")
 }
 
-/// The manifest of the shape R6 writes: nine entries, `rows: 0`, the zero checksum, `after: ""`,
-/// and `complete` as the caller asks.
+/// The manifest of the shape R6 writes: nine entries carrying `rows: 0`, a defaulted
+/// `source_rows`, the zero checksum, `after: ""`, and `complete` as the caller asks.
 fn write_manifest_fixture(directory: &std::path::Path, complete: bool) {
     let manifest = json!({
         "format": 2,
@@ -1711,6 +1711,39 @@ async fn an_old_manifest_without_a_source_count_is_refused_by_format() {
     let message = error.to_string();
     assert!(message.contains("format 1"), "{message}");
     assert!(message.contains("reads and writes 2"), "{message}");
+}
+
+#[tokio::test]
+async fn the_format_refusal_names_the_next_move() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let manifest = directory.path().join("migration-manifest.json");
+    std::fs::write(&manifest, br#"{"format":1,"not_migrated":[],"tables":{}}"#)
+        .expect("the fixture manifest is written");
+    let options = options(directory.path(), 1_000);
+    let expected = format!(
+        "{}: manifest format 1 is not supported; this tool reads and writes 2; restart on a \
+         fresh --target",
+        manifest.display()
+    );
+
+    let error = migrate::migrate_with(
+        &StubSource::new(source_rows()),
+        &target,
+        &options.target,
+        &options,
+        &mut Vec::new(),
+    )
+    .await
+    .expect_err("format 1 is refused");
+    assert_eq!(error.to_string(), expected);
+
+    let error = migrate::verify_with(&target, &options.target, &options, &mut Vec::new())
+        .await
+        .expect_err("format 1 is refused by verify too");
+    assert_eq!(error.to_string(), expected);
 }
 
 #[tokio::test]
