@@ -1048,7 +1048,10 @@ mod tests {
             needs_leading_newline(None, true),
             "an uncounted regular file may end mid-line, so the entry gets its own"
         );
-        assert!(!needs_leading_newline(None, false), "a pipe keeps its framing");
+        assert!(
+            !needs_leading_newline(None, false),
+            "a pipe keeps its framing"
+        );
     }
 
     // `umask` is process-wide, so the case re-runs in a child under it; only the child asserts.
