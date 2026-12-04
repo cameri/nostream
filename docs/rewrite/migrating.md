@@ -23,7 +23,7 @@ Usage: nostream migrate pg-to-lmdb [OPTIONS] --target <DIR>
 Options:
       --target <DIR>     The store root (the environment lives under `<DIR>/lmdb`)
       --batch-size <N>   Rows per batch, and the page size verify reads with  [default: 1000]
-      --verify           Verify the store against its manifest and copy nothing
+      --verify           Verify the store against the manifest and recorded source counts
 exit 0
 ```
 
@@ -171,14 +171,22 @@ rests on the manifest's fields (`:7-10`, `:427-436`).
 
 ## Verify
 
-`--verify` reads the store and compares it to **its own manifest**, table by table: the rows the
-store's scan returns against the manifest's `rows`, and the row sum against the manifest's
-`checksum` (`crates/nostream-cli/src/commands/migrate.rs:294-350`). It reads nothing from the
-source. A store that matches the manifest verifies clean whether or not the source ever held
-those rows.
+`--verify` reads the store and compares it to the manifest, table by table, and to the source
+count the copy recorded: the rows the store's scan returns against the manifest's `rows`, the
+row sum against the manifest's `checksum`, and the same row count against the manifest's
+`source_rows` — the source's own `count(*)`, taken once before that table's first page
+(`crates/nostream-cli/src/commands/migrate.rs:303-386`). It reads nothing from the source. A
+store that matches the manifest verifies clean only when its row count also matches what the
+source held, so a copy that ended a table early is refused rather than called complete.
 
-Demonstrated by handing the tool a manifest of the right shape that records no rows, beside a
-store holding three events:
+A clean run prints the claim it checked:
+
+```
+Verified 9 tables, 27 rows: the store matches the manifest, and the copy read every source row
+```
+
+Demonstrated by handing the tool a manifest of the right shape (format 2) that records no rows,
+beside a store holding three events:
 
 ```
 $ nostream-cli migrate pg-to-lmdb --target /tmp/046-scratch/mig/seed --verify
@@ -194,23 +202,27 @@ $ nostream-cli migrate pg-to-lmdb --target /tmp/046-scratch/mig/seed --verify
 exit 1
 ```
 
-`manifest 0 rows, target 3 rows` is the whole point: the target's number is the store's own, and
-the number it is compared to is the manifest's — not the source's row count. The manifest's rows
-and checksum are folded from the same batches the store received, so a source read that ended a
-table early is recorded as that table's complete total and verifies clean.
+`manifest 0 rows, target 3 rows` is the target-side half: the target's number is the store's
+own, and the number it is compared to is the manifest's. The source-side half is
+`[<table>] source {n} rows, target {m} rows`, which fires when the store's count differs from
+the source count the copy recorded; both failures exit 1.
 
-That is [#1306](https://github.com/cameri/nostream/issues/1306): `verify` proves the store
-matches its manifest, not that the manifest matches the source. And
-[#1314](https://github.com/cameri/nostream/issues/1314) records the other half of the gap —
-neither the copy loop nor the verify loop has an executing test, so a cursor or checksum
-regression reaches a cutover unmeasured.
+That gap was [#1306](https://github.com/cameri/nostream/issues/1306): `verify` proved the store
+matched its manifest, not that the copy had read the whole source, because a source read that
+ended a table early was recorded as that table's complete total and verified clean against
+itself. The manifest now records the source's own count per table and verify asserts it, and the
+short-page case is an executing test — `a_short_page_from_the_source_is_refused_by_verify` in
+`crates/nostream-cli/tests/migrate_cli.rs` — so a cursor or checksum regression that truncates a
+table reaches the cutover as a failure. [#1314](https://github.com/cameri/nostream/issues/1314),
+which recorded that neither the copy loop nor the verify loop had an executing test, no longer
+describes this tree: the copy and verify passes are driven by the 49 tests in that file.
 
 Two refusals guard the manifest's shape before any table is scanned:
 
 ```
-$ echo '{"format":2,...}' > /tmp/046-scratch/mig/seed/migration-manifest.json
+$ echo '{"format":1,...}' > /tmp/046-scratch/mig/seed/migration-manifest.json
 $ nostream-cli migrate pg-to-lmdb --target /tmp/046-scratch/mig/seed --verify
-Migration failed: /tmp/046-scratch/mig/seed/migration-manifest.json: manifest format 2 is not supported; this tool reads and writes 1
+Migration failed: /tmp/046-scratch/mig/seed/migration-manifest.json: manifest format 1 is not supported; this tool reads and writes 2
 exit 1
 
 $ nostream-cli migrate pg-to-lmdb --target /tmp/046-scratch/mig/empty --verify
