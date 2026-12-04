@@ -647,7 +647,7 @@ impl AdminState {
             .then(|| count_audit(&path, *known, metadata.len()))
             .flatten();
         let mut line = format!("{entry}\n");
-        if found.is_some_and(|(_, cut_short)| cut_short) {
+        if needs_leading_newline(found, metadata.is_file()) {
             line.insert(0, '\n');
         }
         std::io::Write::write_all(&mut file, line.as_bytes()).map_err(|source| AdminError::Io {
@@ -799,6 +799,16 @@ impl ProbeState {
 
 fn read_audit_lines(path: &Path) -> Result<Vec<Value>, AdminError> {
     read_audit_file(path).map(|raw| parse_audit_lines(&raw))
+}
+
+/// Whether the entry needs a `\n` of its own before it: the file ends partway through a line, or
+/// its count failed for a regular file, so the tail is unknown and must not be joined. Where the
+/// tail was already complete, the blank line is dropped by the reader.
+fn needs_leading_newline(found: Option<(AuditFile, bool)>, is_file: bool) -> bool {
+    match found {
+        Some((_, cut_short)) => cut_short,
+        None => is_file,
+    }
 }
 
 fn read_audit_file(path: &Path) -> Result<Vec<u8>, AdminError> {
@@ -1027,6 +1037,19 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn a_failed_count_still_separates_a_regular_file() {
+        let complete = (AuditFile { entries: 1, len: 8 }, false);
+        let cut = (AuditFile { entries: 1, len: 7 }, true);
+        assert!(!needs_leading_newline(Some(complete), true));
+        assert!(needs_leading_newline(Some(cut), true));
+        assert!(
+            needs_leading_newline(None, true),
+            "an uncounted regular file may end mid-line, so the entry gets its own"
+        );
+        assert!(!needs_leading_newline(None, false), "a pipe keeps its framing");
+    }
 
     // `umask` is process-wide, so the case re-runs in a child under it; only the child asserts.
     #[cfg(unix)]
