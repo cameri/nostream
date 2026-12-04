@@ -34,7 +34,10 @@ pub mod value;
 
 pub use error::ConfigError;
 pub use issue::Issue;
-pub use load::{LoadOutcome, fit, load, load_defaults, load_document, load_user_settings, merge};
+pub use load::{
+    DiscardedStoreSelection, LoadOutcome, fit, load, load_defaults, load_document,
+    load_user_settings, merge,
+};
 pub use paths::SettingsPaths;
 pub use settings::Settings;
 pub use validate::{validate, validate_document};

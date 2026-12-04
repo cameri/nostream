@@ -310,3 +310,30 @@ fn check_reports_nothing_for_the_shipped_defaults() {
     assert_eq!(stdout.trim(), "settings valid: 0 issues");
     assert_eq!(stderr, "", "the shipped defaults are not a violation");
 }
+
+#[test]
+fn check_exits_two_on_a_rejected_document_that_selected_lmdb() {
+    // A discarded store selection refuses the serve path (ADR 0022), but `--check` reported the
+    // same document before the rule existed: its verdict, its two stderr lines and its empty
+    // stdout are byte-identical, with no refusal line.
+    let directory = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        directory.path().join("settings.yaml"),
+        "eventStore:\n  backend: lmdb\nlimits:\n  rateLimiter:\n    strategy: random\n",
+    )
+    .expect("write");
+
+    let config_dir = directory.path().to_string_lossy().into_owned();
+    let (code, stdout, stderr) = run_check(
+        Duration::from_secs(30),
+        &["--check", "--config-dir", &config_dir],
+    );
+    assert_eq!(code, Some(2), "exit code");
+    assert!(stdout.is_empty(), "nothing on stdout: {stdout:?}");
+    assert_eq!(
+        stderr.trim(),
+        "limits.rateLimiter.strategy: strategy must be ewma or sliding_window\n\
+         settings invalid: 1 issues",
+        "the check path is byte-identical and prints no refusal"
+    );
+}

@@ -145,9 +145,11 @@ daemon setup failed: failed to read /tmp/resources/default-settings.yaml: No suc
 exit 1
 ```
 
-**`--check` is the only mode that exits 2.** It validates and stops
-(`crates/nostreamd/src/settings_gate.rs:1-11`). The exit codes are 0 for success, 2 for invalid
-settings, 1 for anything else (`crates/nostreamd/src/main.rs:97-111`):
+**`--check` and a refused store selection are the only modes that exit 2.** `--check` validates
+and stops (`crates/nostreamd/src/settings_gate.rs`); a serve path refuses when the rejected
+document selected an event store the substitution would override (ADR 0022, below). The exit
+codes are 0 for success, 2 for invalid settings, 1 for anything else
+(`crates/nostreamd/src/main.rs:97-111`):
 
 ```
 $ nostreamd --check --config-dir /tmp/046-scratch/cfg
@@ -165,15 +167,33 @@ settings invalid: 1 issues
 exit 2
 ```
 
-**A bad setting does not stop a run** — the daemon says so and continues on the shipped
-defaults, which is the behaviour to know before wondering why a setting had no effect:
+**A bad setting in a document that names no store does not stop a run** — the daemon says so and
+continues on the shipped defaults, which is the behaviour to know before wondering why a setting
+had no effect:
 
 ```
-$ nostreamd --config-dir /tmp/046-scratch/cfg-bad --data-dir /tmp/046-scratch/data --listen-port 5744
-eventStore.backend: backend must be one of: postgres, lmdb
+$ nostreamd --config-dir /tmp/046-scratch/cfg-limits --data-dir /tmp/046-scratch/data --listen-port 5744
+limits.rateLimiter.strategy: strategy must be ewma or sliding_window
 nostreamd: continuing on the shipped defaults (1 issue(s) in the user settings)
 INFO event store backend resolved backend=Postgres
 ```
+
+**A refused store selection stops a run.** A rejected document that selected an event store the
+substitution would override — `eventStore.backend` naming a backend other than the one that
+would serve, or a fault at `eventStore` or below it — refuses to start before the gate resolves a
+backend or opens a store, because serving the shipped Postgres while the deployment was
+configured for LMDB would write into the wrong store (ADR 0022):
+
+```
+$ DB_URI=postgres://postgres:postgres@127.0.0.1:1/nostream nostreamd --config-dir /tmp/048-scratch/cfg-bad-lmdb --listen-port 5744
+limits.rateLimiter.strategy: strategy must be ewma or sliding_window
+nostreamd: refusing to start: the rejected settings document sets eventStore.backend=lmdb; the shipped defaults would serve postgres
+settings invalid: 1 issues
+exit 2
+```
+
+A document that cannot be parsed has no readable selection, so it keeps the continuation above
+(ADR 0022, decision 5).
 
 **The port** is `--listen-port`, then `PORT`, then `RELAY_PORT`, then `8008`
 (`crates/nostreamd/src/main.rs:149-161`). Measured, each with the same `--data-dir`:

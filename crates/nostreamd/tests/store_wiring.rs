@@ -7,6 +7,8 @@
 //! | Postgres: the same, from the same binary, selected by settings (needs `PARITY_ADMIN_URL`) | `an_event_survives_a_restart_on_postgres` |
 //! | the lmdb backend without `--data-dir` refuses to start, naming the flag | `the_lmdb_backend_without_a_data_dir_refuses_to_start` |
 //! | Postgres that cannot be reached refuses to start instead of serving an empty store | `an_unreachable_postgres_refuses_to_start` |
+//! | a rejected document that selected lmdb refuses before opening a store | `a_rejected_document_that_selected_lmdb_refuses_before_opening_a_store` |
+//! | a document refused under `eventStore` refuses too, naming the path and value | `a_refused_event_store_subtree_refuses_before_opening_a_store` |
 //!
 //! These targets may unwrap and assert by panicking: a failed assertion is a failed test.
 
@@ -359,6 +361,133 @@ fn an_unreachable_postgres_refuses_to_start() {
         !logs.contains("the acceptor is listening"),
         "nothing is served: {logs}"
     );
+}
+
+/// A Postgres target nothing listens on, so a regressed build fails at the dial in about two
+/// seconds instead of serving CI's live Postgres on 5432.
+const DEAD_POSTGRES: &str = "postgres://postgres:postgres@127.0.0.1:1/nostream";
+
+#[test]
+fn a_rejected_document_that_selected_lmdb_refuses_before_opening_a_store() {
+    // One bad field discards the document, and the substitution would serve the shipped
+    // Postgres while the deployment was configured for LMDB. The daemon must refuse before
+    // resolving a backend, opening a store or dialling the database (ADR 0022, #1305).
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        config_dir.path().join("settings.yaml"),
+        "eventStore:\n  backend: lmdb\nlimits:\n  rateLimiter:\n    strategy: random\n",
+    )
+    .expect("settings written");
+
+    let daemon = Daemon::spawn(
+        config_dir.path(),
+        None,
+        free_port(),
+        &[
+            ("DB_URI", DEAD_POSTGRES),
+            ("DB_ACQUIRE_CONNECTION_TIMEOUT", "2000"),
+        ],
+    );
+    let (code, logs) = daemon.exit(Duration::from_secs(30));
+
+    let refusal = "nostreamd: refusing to start: the rejected settings document sets \
+                   eventStore.backend=lmdb; the shipped defaults would serve postgres";
+    assert_eq!(code, Some(2), "the refusal exits 2: {logs}");
+    assert_eq!(
+        logs.matches(refusal).count(),
+        1,
+        "the refusal line is printed once: {logs}"
+    );
+    let issue = logs
+        .find("limits.rateLimiter.strategy: strategy must be ewma or sliding_window")
+        .expect("the finding is reported");
+    let refusal_at = logs.find(refusal).expect("the refusal follows the finding");
+    let verdict = logs
+        .find("settings invalid: 1 issues")
+        .expect("the gate's count reaches main");
+    assert!(issue < refusal_at, "the finding comes first: {logs}");
+    assert!(refusal_at < verdict, "the verdict comes last: {logs}");
+    assert!(
+        !logs.contains("continuing on the shipped defaults"),
+        "the refusal does not continue: {logs}"
+    );
+    assert!(
+        !logs.contains("event store backend resolved"),
+        "no backend is resolved: {logs}"
+    );
+}
+
+/// Spawns the daemon on `document` against a dead Postgres and asserts it refused before any
+/// store was opened.
+fn assert_store_selection_refused(document: &str, refusal: &str, issues: usize) {
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(config_dir.path().join("settings.yaml"), document).expect("settings written");
+
+    let daemon = Daemon::spawn(
+        config_dir.path(),
+        None,
+        free_port(),
+        &[
+            ("DB_URI", DEAD_POSTGRES),
+            ("DB_ACQUIRE_CONNECTION_TIMEOUT", "2000"),
+        ],
+    );
+    let (code, logs) = daemon.exit(Duration::from_secs(30));
+
+    assert_eq!(code, Some(2), "the refusal exits 2: {logs}");
+    assert_eq!(
+        logs.matches(refusal).count(),
+        1,
+        "the refusal line is printed once: {logs}"
+    );
+    assert!(
+        logs.contains(&format!("settings invalid: {issues} issues")),
+        "the gate's count reaches main: {logs}"
+    );
+    assert!(
+        !logs.contains("continuing on the shipped defaults"),
+        "the refusal does not continue: {logs}"
+    );
+    assert!(
+        !logs.contains("event store backend resolved"),
+        "no backend is resolved: {logs}"
+    );
+}
+
+#[test]
+fn a_refused_event_store_subtree_refuses_before_opening_a_store() {
+    // Each document is refused at `eventStore` or below, so it has no readable selection: the
+    // gate refuses and names the refused path and the backend that would serve (ADR 0022).
+    let cases = [
+        (
+            "eventStore:\n  backnd: lmdb\n",
+            "nostreamd: refusing to start: the rejected settings document sets \
+             eventStore.backnd=lmdb; the shipped defaults would serve postgres",
+            1,
+        ),
+        (
+            "eventStore:\n  backend: sqlite\n",
+            "nostreamd: refusing to start: the rejected settings document sets \
+             eventStore.backend=sqlite; the shipped defaults would serve postgres",
+            1,
+        ),
+        (
+            "eventStore: lmdb\n",
+            "nostreamd: refusing to start: the rejected settings document sets \
+             eventStore=lmdb; the shipped defaults would serve postgres",
+            1,
+        ),
+        (
+            "eventStore:\n  backend: [lmdb]\n",
+            "nostreamd: refusing to start: the rejected settings document sets \
+             eventStore.backend; the shipped defaults would serve postgres",
+            2,
+        ),
+    ];
+
+    for (document, refusal, issues) in cases {
+        assert_store_selection_refused(document, refusal, issues);
+    }
 }
 
 /// Creates a scratch database migrated to the schema and returns its URL.
