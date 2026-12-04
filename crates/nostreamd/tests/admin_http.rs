@@ -181,10 +181,29 @@ async fn the_daemon_serves_the_admin_page_and_the_wire_on_one_port() {
     );
 
     // The same port still speaks the wire: the first frame is the NIP-42 challenge.
-    let (mut client, _response) =
+    let (mut client, response) =
         tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/"))
             .await
             .expect("the WebSocket handshake");
+    // The upgrade is outside the admin router, so it carries none of its security headers.
+    for name in [
+        "strict-transport-security",
+        "x-content-type-options",
+        "x-frame-options",
+        "referrer-policy",
+        "x-dns-prefetch-control",
+        "x-download-options",
+        "x-permitted-cross-domain-policies",
+        "x-xss-protection",
+        "cross-origin-opener-policy",
+        "cross-origin-resource-policy",
+        "origin-agent-cluster",
+    ] {
+        assert!(
+            !response.headers().contains_key(name),
+            "the 101 carries no {name}"
+        );
+    }
     use futures_util::StreamExt;
     let message = tokio::time::timeout(Duration::from_secs(2), client.next())
         .await

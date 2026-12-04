@@ -321,8 +321,9 @@ pub fn mount(state: Arc<AdminState>) -> Router {
         // `404 text/plain "Not Found"` rather than axum's empty 404 (Behaviour today 9).
         .fallback(not_found)
         // `from_fn` wraps the router once per call, so the last layer added is the outermost:
-        // `content_security` runs first and stamps every response, and `admin_enabled` runs
-        // inside it and answers `404` before any handler does.
+        // `security_headers` runs first and stamps the set on every response, `content_security`
+        // runs inside it, and `admin_enabled` runs inside that and answers `404` before any
+        // handler does.
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             controllers::admin_enabled_middleware::admin_enabled,
@@ -330,6 +331,9 @@ pub fn mount(state: Arc<AdminState>) -> Router {
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             controllers::admin_enabled_middleware::content_security,
+        ))
+        .layer(middleware::from_fn(
+            controllers::security_headers::security_headers,
         ))
         .with_state(Arc::clone(&state));
 

@@ -3,7 +3,8 @@
 //!
 //! The middleware modules are the request-side wrappers the capture mounts beside its
 //! controllers: the enabled gate and the CSP header (`admin-enabled-middleware.ts` + the
-//! header in `web-app-factory.ts`), the session gate (`admin-auth-middleware.ts`, cookie only
+//! header in `web-app-factory.ts`), the security header set (`security-headers.ts`), the
+//! session gate (`admin-auth-middleware.ts`, cookie only
 //! per D6), the JSON body middleware (`admin-json-body-middleware.ts`) and the two rate
 //! limiters (`admin-rate-limit-middleware.ts`). `request_context` is the per-request settings
 //! and address read the capture does inside each handler.
@@ -60,4 +61,5 @@ pub mod post_settings_restore;
 pub mod post_settings_validate;
 pub mod request_context;
 pub mod root;
+pub mod security_headers;
 pub mod with_admin_controller_request_handler;
