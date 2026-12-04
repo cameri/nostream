@@ -461,7 +461,7 @@ Not Found
 ```
 
 **NIP-11 is not served yet.** The document's builder exists
-(`crates/nostream-relay/src/lib.rs:41-43`) and nothing mounts it, so the relay-status request
+(`crates/nostream-relay/src/lib.rs:37-39`) and nothing mounts it, so the relay-status request
 gets the `404` above; that decision and what it takes to serve it are ADR 0016's
 (`docs/rewrite/decisions/0016-relay-status-and-nip11.md`). `nostream-cli info` prints the
 self-key the document would carry, or says why it cannot:
