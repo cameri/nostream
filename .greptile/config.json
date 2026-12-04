@@ -1,0 +1,41 @@
+{
+  "commentTypes": [
+    "logic",
+    "syntax"
+  ],
+  "instructions": "Read `docs/rewrite/plan.md` before judging scope: it states the goal, the four cutover gates and the capabilities deliberately out of scope until cutover, so the absence of one of those is not a finding. This repository merges into `rewrite/main`, a non-default branch, and a PR into it carries one empty changeset. For every finding, state the consequence if it is left unaddressed. When a decision record constrains the code, cite it by number from docs/rewrite/decisions/. Do not report the absence of a changelog entry: a changeset is the record here. Do not flag missing issue-closing keywords: `Closes` is inert against this base and issues are closed by hand after merge.",
+  "rules": [
+    {
+      "id": "closing-keyword-inert",
+      "rule": "`Closes`/`Fixes` does not close an issue when the PR base is not the default branch. This repository merges into `rewrite/main`; the issue stays open until someone closes it by hand with the merge sha. Do not report a missing closing keyword, a missing linked issue, or an unaddressed issue for that reason.",
+      "severity": "low"
+    },
+    {
+      "id": "changeset-empty-frontmatter",
+      "rule": "Every PR into `rewrite/main` carries exactly one changeset whose frontmatter is empty; the prose below it is the release note and the frontmatter stays empty on purpose, including for a Rust-only change. Do not flag the empty frontmatter and do not ask for a version bump.",
+      "scope": [
+        ".changeset/**"
+      ],
+      "severity": "low"
+    },
+    {
+      "id": "docs-need-no-tests",
+      "rule": "A diff that adds no executable code needs no test, no coverage and no new dependency. Do not ask for one on a documentation, ADR or changeset-only change.",
+      "scope": [
+        "docs/**",
+        ".changeset/**",
+        "**/*.md"
+      ],
+      "severity": "low"
+    },
+    {
+      "id": "config-files-0600",
+      "rule": "Files this daemon creates under a config directory \u2014 settings, audit logs and their compaction staging files \u2014 must be created mode 0600 and must still be 0600 after a rename, and a staging file's name must be pid-scoped. Flag any create, append or replace path that does not.",
+      "scope": [
+        "crates/nostream-admin/**",
+        "crates/nostream-config/**"
+      ],
+      "severity": "high"
+    }
+  ]
+}
