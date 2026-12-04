@@ -29,14 +29,6 @@
       "severity": "low"
     },
     {
-      "id": "unwrap-in-tests",
-      "rule": "`unwrap()` and `expect()` are denied by `[workspace.lints.clippy]` in Cargo.toml, so every test target opts out by hand with `#![allow(clippy::unwrap_used, clippy::expect_used)]` at the top of the file, integration tests under `tests/` included. Flag an `unwrap`/`expect` in a test file that carries no such allowance, because the clippy gate rejects it; do not flag one that carries it.",
-      "scope": [
-        "crates/**"
-      ],
-      "severity": "medium"
-    },
-    {
       "id": "config-files-0600",
       "rule": "Files this daemon creates under a config directory \u2014 settings, audit logs and their compaction staging files \u2014 must be created mode 0600 and must still be 0600 after a rename, and a staging file's name must be pid-scoped. Flag any create, append or replace path that does not.",
       "scope": [
