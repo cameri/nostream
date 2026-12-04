@@ -30,7 +30,7 @@
     },
     {
       "id": "unwrap-in-tests",
-      "rule": "`unwrap()` and `expect()` are allowed inside `#[cfg(test)]` modules and under `tests/`; the clippy gate bans them in library and binary code only. Flag them outside tests, not inside.",
+      "rule": "`unwrap()` and `expect()` are denied by `[workspace.lints.clippy]` in Cargo.toml, so every test target opts out by hand with `#![allow(clippy::unwrap_used, clippy::expect_used)]` at the top of the file, integration tests under `tests/` included. Flag an `unwrap`/`expect` in a test file that carries no such allowance, because the clippy gate rejects it; do not flag one that carries it.",
       "scope": [
         "crates/**"
       ],

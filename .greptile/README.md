@@ -13,7 +13,7 @@ one of ours, and a rule that stops earning its place can be switched off without
 | `closing-keyword-inert` | low | #1328 and #1187 were both fixed by merged PRs and stayed open, because `Closes` does nothing against a non-default base | the repository starts merging into a default branch |
 | `changeset-empty-frontmatter` | low | every PR into `rewrite/main` carries one empty changeset; `CLAUDE.md` states the rule and `Changeset Required` enforces it | the release plan starts deriving versions from changeset frontmatter |
 | `docs-need-no-tests` | low | docs PRs (#1338, #1359, this one) drew test-coverage findings for prose | a docs change starts shipping executable code |
-| `unwrap-in-tests` | medium | the clippy gate bans `unwrap`/`expect` in lib and bin only, so a test-only `unwrap` is correct code being flagged | the clippy invocation starts covering test targets |
+| `unwrap-in-tests` | medium | `Cargo.toml` denies `unwrap`/`expect` workspace-wide and each test target opts out with `#![allow(...)]`; the first review of this very PR showed the earlier wording would have told a reviewer to ignore a file that fails CI | tests stop needing a per-file allowance |
 | `config-files-0600` | high | #1187 (audit log created 0644) and its fix #1365, plus `crates/nostream-config/src/store.rs` | the daemon stops writing under a config directory |
 
 ## Adding an entry
