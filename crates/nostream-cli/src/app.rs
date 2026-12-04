@@ -696,6 +696,8 @@ enum MigrateCommand {
     /// rows and no manifest is refused, so starting over takes a fresh `--target`, or the
     /// manifest and the store removed together. Nothing may write to either store while a run
     /// is in progress, so the relay must be stopped on both before the first batch is read.
+    ///
+    /// It reads the store only and proves the copy read every source row the counts recorded
     PgToLmdb {
         /// The store root (the environment lives under `<DIR>/lmdb`).
         #[arg(long, value_name = "DIR")]
@@ -708,7 +710,7 @@ enum MigrateCommand {
             value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..)
         )]
         batch_size: usize,
-        /// Verify the store against its manifest and copy nothing.
+        /// Verify the store against the manifest and recorded source counts.
         #[arg(long)]
         verify: bool,
     },

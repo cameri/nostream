@@ -11,10 +11,11 @@
 //! lists and nine index write paths and drift from them.
 //!
 //! The seam is two traits and the rows they move. [`MigrationSource`] reads a table one keyset
-//! page at a time with no filter of any kind; [`MigrationTarget`] writes a page exactly as the
-//! source carries it and reads a page back for the verification pass. Neither goes through the
-//! nine repository traits: no trait enumerates a table, and every trait write stamps, clears or
-//! drops at least one column, so a trait-shaped copy would be both lossy and partial.
+//! page at a time with no filter of any kind, and answers the table's own row count once before
+//! the first page; [`MigrationTarget`] writes a page exactly as the source carries it and reads
+//! a page back for the verification pass. Neither goes through the nine repository traits: no
+//! trait enumerates a table, and every trait write stamps, clears or drops at least one column,
+//! so a trait-shaped copy would be both lossy and partial.
 //!
 //! Every type here compiles with no driver. The two implementations are `#[cfg(feature)]`, and
 //! this vocabulary must stay buildable with neither.
@@ -219,9 +220,18 @@ impl MigrationRow {
 
 /// Reads one table of the source, a keyset page at a time.
 ///
-/// The implementation issues no statement but these reads: the migration never writes to the
-/// source (`docs/rewrite/decisions/0013-pg-to-lmdb-migration.md`, D12).
+/// The implementation issues no statement but these reads and one `count(*)` per table: the
+/// migration never writes to the source
+/// (`docs/rewrite/decisions/0013-pg-to-lmdb-migration.md`, D12).
 pub trait MigrationSource: Send + Sync {
+    /// The number of rows `table` holds in the source, asked once before the table's first
+    /// page.
+    ///
+    /// This is a read-only statement, and it is what lets the verification pass prove the copy
+    /// read every row the source held
+    /// (`docs/rewrite/decisions/0013-pg-to-lmdb-migration.md`, D12).
+    fn count_rows<'a>(&'a self, table: MigratedTable) -> StorageFuture<'a, u64>;
+
     /// The rows of `table` after `after`, in the table's key order, at most `limit` of them.
     ///
     /// `after` is exclusive and `None` starts at the table's first row. A page shorter than

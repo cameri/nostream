@@ -20,7 +20,7 @@ pub struct MigrateOptions {
     pub target: PathBuf,
     /// Rows per batch, which is also the page size verify reads with.
     pub batch_size: usize,
-    /// Verify the target against its manifest and copy nothing.
+    /// Verify the store against the manifest and its recorded source counts, and copy nothing.
     pub verify: bool,
 }
 

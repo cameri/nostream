@@ -29,6 +29,20 @@ COALESCE(is_vanished, false) AS is_vanished, COALESCE(balance, 0) AS balance, cr
 updated_at, tos_accepted_at";
 
 impl MigrationSource for PostgresBackend {
+    fn count_rows<'a>(&'a self, table: MigratedTable) -> StorageFuture<'a, u64> {
+        Box::pin(async move {
+            let row = EventQuery {
+                sql: count_statement(table),
+                args: Args::default(),
+            }
+            .into_query()
+            .fetch_one(self.master())
+            .await?;
+            let count: i64 = row.try_get(0)?;
+            Ok(count as u64)
+        })
+    }
+
     fn read_batch<'a>(
         &'a self,
         table: MigratedTable,
@@ -44,6 +58,11 @@ impl MigrationSource for PostgresBackend {
             decode(table, &rows)
         })
     }
+}
+
+/// `SELECT count(*) FROM <table>`: the source's own count, with no filter, cursor or limit.
+fn count_statement(table: MigratedTable) -> String {
+    format!("SELECT count(*) FROM {}", table.name())
 }
 
 /// How a table's unique key is bound as a keyset cursor.
@@ -221,6 +240,18 @@ mod tests {
         statement(table, after, 2)
             .expect("the statement composes")
             .0
+    }
+
+    #[test]
+    fn the_count_statement_names_each_table() {
+        for table in MigratedTable::ALL {
+            assert_eq!(
+                count_statement(table),
+                format!("SELECT count(*) FROM {}", table.name()),
+                "{} is counted by its own name",
+                table.name()
+            );
+        }
     }
 
     #[test]

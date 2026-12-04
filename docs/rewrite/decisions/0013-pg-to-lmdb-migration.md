@@ -98,6 +98,19 @@ It is a corruption and completeness check — any added, removed or altered row 
 not a cryptographic commitment, and it is not a defence against a deliberate collision.
 Nothing here needs one.
 
+The checksum proves the target, not the source. It is recomputed from the store alone and
+moves when a row there is added, removed or altered, so it proves the store holds exactly the
+rows the copy wrote — and nothing about what the source held. The manifest's `rows` and
+checksum are folded from the same batches the store receives, so a source read that ended a
+table early was recorded as that table's complete total and verified clean against itself
+(#1306). What closes that is the manifest's second number: `source_rows`, the source's own
+`count(*)` taken once per table before its first page, which verify requires the target's row
+count to equal. A count proves the copy moved every row the source held when it was asked; it
+does not prove the source did not change while it was being copied — a row deleted after the
+count and before its page fails verify, and a delete and an insert that leave the total
+unchanged can still pass — so the premise stays D9's stopped relay, and the proof remains a
+corruption and completeness check rather than a cryptographic commitment.
+
 ## Resume is per table, and a replay is one batch (D5)
 
 The manifest holds, per table, a keyset cursor `after`, the accumulated `rows` and
@@ -227,8 +240,14 @@ Postgres from `DB_URI`, else the `DB_*` parts.
 
 ## The manifest (D7)
 
-The manifest is `<target>/migration-manifest.json`: `format: 1`, `not_migrated` with the two
-table names, and one entry per table carrying `rows`, `checksum`, `after` and `complete`.
+The manifest is `<target>/migration-manifest.json`: `format: 2`, `not_migrated` with the two
+table names, and one entry per table carrying `rows`, `source_rows`, `checksum`, `after` and
+`complete`. `source_rows` is the source's own `count(*)`, taken once before the table's first
+page. The reader refuses any other format, so a manifest of the previous shape is refused
+rather than verified under the weaker claim that had no source count. The consequence is
+recorded because it is not free: a copy interrupted under the previous build cannot advance a
+format-1 manifest, and a store that holds rows and carries no manifest is refused too, so such
+a run restarts on a fresh `--target`.
 
 It carries no timestamp, no rate and no path. That is what makes two runs over the same
 source produce byte-identical manifests, and what lets an interrupted-then-resumed run be
@@ -290,9 +309,9 @@ colliding with them.
 ## The source is read-only (D12)
 
 The migration issues no `INSERT`, `UPDATE`, `DELETE` or DDL against Postgres, does not run
-the embedded migrator, and runs no statement but the nine paged reads. Its schema contract
-is the migrations' own, so a source that has not been migrated fails with the driver's
-error rather than being repaired in place.
+the embedded migrator, and runs no statement but the nine paged reads and one `count(*)` per
+table. Its schema contract is the migrations' own, so a source that has not been migrated
+fails with the driver's error rather than being repaired in place.
 
 A read that repaired its source would be a second writer on a live relay's database and
 would make a failed run something an operator has to undo.

@@ -302,6 +302,26 @@ async fn every_text_and_uuid_cursor_pages_over_its_own_column_type() {
     }
 }
 
+/// The manifest's `source_rows` is this number, so the source's own count must match the
+/// `count(*)` the copy is compared against — one statement per table, asked through the seam.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; the Rust Checks job sets it"]
+async fn count_rows_matches_each_seeded_table() {
+    let source = scratch().await;
+    seed(&source).await;
+
+    for table in MigratedTable::ALL {
+        assert_eq!(
+            MigrationSource::count_rows(&source, table)
+                .await
+                .expect("the source counts"),
+            source_count(source.master(), table).await as u64,
+            "{} is counted",
+            table.name()
+        );
+    }
+}
+
 /// Two rows in each seeded table, except events (three, one per liveness state) and the two
 /// tables the manifest does not move.
 async fn seed(backend: &PostgresBackend) {
