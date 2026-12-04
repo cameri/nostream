@@ -3,6 +3,13 @@
 language: en-US
 
 reviews:
+  # CodeRabbit skips any base branch but the default one by default, which is why every pull
+  # request into rewrite/main got "Review skipped". Name the base explicitly.
+  auto_review:
+    enabled: true
+    base_branches:
+      - "rewrite/main"
+
   # `quiet` keeps the inline comments to what matters and groups the rest in the summary.
   # Raise to `chill` only if a class of defect starts getting through.
   profile: quiet
