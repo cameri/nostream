@@ -2253,6 +2253,44 @@ async fn a_whitelisted_ip_bypasses_the_message_limiter() {
 }
 
 #[tokio::test]
+async fn an_event_burst_leaves_the_req_window_intact() {
+    let limits = Limits {
+        message: Some(MessageLimits {
+            rate_limits: Some(vec![MessageRateLimit {
+                description: None,
+                message_type: None,
+                period: 60_000,
+                rate: 1,
+            }]),
+            ip_whitelist: None,
+        }),
+        ..Default::default()
+    };
+    let server = start(Fixture::new(settings_with(limits))).await;
+    let (mut client, _challenge) = server.connect().await;
+
+    let event = signed_event(&CLIENT_SECRET, 1, vec![], "", NOW_SECS);
+    client.send(&event_frame(&event)).await;
+    assert_eq!(
+        client.expect_frame().await,
+        format!(r#"["OK","{}",true,""]"#, event.id)
+    );
+
+    client.send(r#"["REQ","s1",{"kinds":[2]}]"#).await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["EOSE","s1"]"#,
+        "the EVENT spent the REQ window"
+    );
+
+    client.send(r#"["REQ","s2",{"kinds":[2]}]"#).await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["CLOSED","s2","rate-limited: slow down","60000"]"#
+    );
+}
+
+#[tokio::test]
 async fn the_connection_limiter_terminates_the_upgrade() {
     let limits = Limits {
         connection: Some(ConnectionLimits {

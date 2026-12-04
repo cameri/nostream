@@ -12,7 +12,7 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use common::{CLIENT_SECRET, NOW_MS, NOW_SECS, relay_keys, signed_event};
 use nostream_config::settings::{
@@ -21,8 +21,9 @@ use nostream_config::settings::{
 };
 use nostream_core::clock::{Clock, TestClock};
 use nostream_core::{Event, Kind, KindSelector, Pubkey};
+use nostream_relay::error::RelayError;
 use nostream_relay::limits::{
-    EwmaRateLimiter, Limiter, MAX_STORE_KEYS, RateLimitConfig, RateLimits,
+    EwmaRateLimiter, Limiter, MAX_STORE_KEYS, MessageClass, RateLimitConfig, RateLimits,
     SlidingWindowRateLimiter, backoff_ms, kind_selector_matches,
 };
 use nostream_relay::testing::{FailingLimiter, Fixture, settings};
@@ -187,7 +188,10 @@ fn one_level_s_flood_cannot_refuse_another_level_s_clients() {
     // Fill the message store past its ceiling with distinct addresses.
     for index in 0..(2 * MAX_STORE_KEYS) {
         limits
-            .message_backoff(&format!("10.1.{}.{}", index / 256, index % 256))
+            .message_backoff(
+                &format!("10.1.{}.{}", index / 256, index % 256),
+                MessageClass::Other,
+            )
             .expect("a verdict");
     }
 
@@ -689,6 +693,184 @@ fn the_connection_level_uses_addr_connection_period_and_its_whitelist() {
 }
 
 #[test]
+fn the_message_class_is_read_from_the_frame_prefix() {
+    let cases = [
+        (r#"["REQ","s1",{}]"#, MessageClass::Req),
+        (r#"["EVENT",{}]"#, MessageClass::Event),
+        (r#"["COUNT","c1",{}]"#, MessageClass::Count),
+        (r#"["CLOSE","s1"]"#, MessageClass::Close),
+        (r#"["AUTH",{}]"#, MessageClass::Auth),
+        (r#"["NEG-OPEN","s1",{}]"#, MessageClass::NegOpen),
+        (r#"["NEG-MSG","s1","00"]"#, MessageClass::NegMsg),
+        (r#"["req"]"#, MessageClass::Req),
+        (r#"["Req"]"#, MessageClass::Req),
+        (r#"[ "REQ","s1"]"#, MessageClass::Req),
+        (" [\"REQ\"]", MessageClass::Req),
+        ("\t[\"REQ\"]", MessageClass::Req),
+        ("\n[\"REQ\"]", MessageClass::Req),
+        (r#"["AAAA"]"#, MessageClass::Other),
+        (r#"["BBBB"]"#, MessageClass::Other),
+        ("not json", MessageClass::Other),
+        (r#"["REQ"#, MessageClass::Other),
+    ];
+
+    for (frame, class) in cases {
+        assert_eq!(MessageClass::from_frame(frame), class, "frame {frame:?}");
+    }
+
+    // The 32-byte prefix reaches the closing quote after 26 spaces and stops one byte
+    // short of it after 27.
+    assert_eq!(
+        MessageClass::from_frame(&format!("{}[\"REQ\"]", " ".repeat(26))),
+        MessageClass::Req
+    );
+    assert_eq!(
+        MessageClass::from_frame(&format!("{}[\"REQ\"]", " ".repeat(27))),
+        MessageClass::Other
+    );
+
+    let tokens = [
+        (MessageClass::Req, "REQ"),
+        (MessageClass::Event, "EVENT"),
+        (MessageClass::Count, "COUNT"),
+        (MessageClass::Close, "CLOSE"),
+        (MessageClass::Auth, "AUTH"),
+        (MessageClass::NegOpen, "NEG-OPEN"),
+        (MessageClass::NegMsg, "NEG-MSG"),
+        (MessageClass::NegClose, "NEG-CLOSE"),
+        (MessageClass::Other, "OTHER"),
+    ];
+
+    for (class, token) in tokens {
+        assert_eq!(class.as_str(), token);
+    }
+}
+
+#[test]
+fn the_nine_character_neg_close_falls_to_other() {
+    assert_eq!(
+        MessageClass::from_frame(r#"["NEG-CLOSE","s1"]"#),
+        MessageClass::Other,
+        "the eight-character bound excludes the nine-character word"
+    );
+    assert_eq!(MessageClass::NegClose.as_str(), "NEG-CLOSE");
+}
+
+#[test]
+fn a_mid_codepoint_cut_at_32_bytes_does_not_panic() {
+    // Byte 32 splits the two-byte `é`, so the prefix must round down to byte 31.
+    let frame = format!("{}é[\"REQ\"]", " ".repeat(31));
+
+    assert_eq!(MessageClass::from_frame(&frame), MessageClass::Other);
+}
+
+/// Records every key the message level hands the store.
+#[derive(Debug, Default)]
+struct RecordingLimiter {
+    keys: Mutex<Vec<String>>,
+}
+
+impl Limiter for RecordingLimiter {
+    fn hit(&self, key: &str, _step: u64, _config: &RateLimitConfig) -> Result<bool, RelayError> {
+        self.keys.lock().expect("recorder").push(key.to_owned());
+
+        Ok(false)
+    }
+
+    fn strategy(&self) -> RateLimiterStrategy {
+        RateLimiterStrategy::Ewma
+    }
+}
+
+#[test]
+fn the_message_key_carries_the_class_and_the_period() {
+    let recorder = Arc::new(RecordingLimiter::default());
+    let settings = settings_with(Limits {
+        message: Some(MessageLimits {
+            rate_limits: Some(vec![MessageRateLimit {
+                description: None,
+                message_type: None,
+                period: 60_000,
+                rate: 240,
+            }]),
+            ip_whitelist: None,
+        }),
+        ..Default::default()
+    });
+    let limiter: Arc<dyn Limiter> = recorder.clone();
+    let limits = RateLimits::with_limiter(limiter, &settings);
+
+    limits
+        .message_backoff("192.0.2.1", MessageClass::from_frame(r#"["REQ","s1",{}]"#))
+        .expect("store");
+    limits
+        .message_backoff("192.0.2.1", MessageClass::from_frame(r#"["AAAA"]"#))
+        .expect("store");
+
+    assert_eq!(
+        *recorder.keys.lock().expect("recorder"),
+        vec![
+            "192.0.2.1:message:REQ:60000".to_owned(),
+            "192.0.2.1:message:OTHER:60000".to_owned(),
+        ]
+    );
+    assert_eq!(MessageClass::from_frame(r#"["BBBB"]"#), MessageClass::Other);
+}
+
+#[test]
+fn one_class_s_window_leaves_another_intact() {
+    let clock = Arc::new(TestClock::new(BASE));
+    let settings = settings_with(Limits {
+        message: Some(MessageLimits {
+            rate_limits: Some(vec![MessageRateLimit {
+                description: None,
+                message_type: None,
+                period: 60_000,
+                rate: 1,
+            }]),
+            ip_whitelist: None,
+        }),
+        ..Default::default()
+    });
+    let limits = limits_from(&settings, clock);
+    let address = "192.0.2.1";
+
+    assert_eq!(
+        limits
+            .message_backoff(address, MessageClass::Event)
+            .expect("store"),
+        None
+    );
+    assert_eq!(
+        limits
+            .message_backoff(address, MessageClass::Req)
+            .expect("store"),
+        None,
+        "the EVENT did not spend the REQ window"
+    );
+    assert_eq!(
+        limits
+            .message_backoff(address, MessageClass::Req)
+            .expect("store"),
+        Some(60_000),
+        "REQ still enforces its own rate"
+    );
+    assert_eq!(
+        limits
+            .message_backoff(address, MessageClass::from_frame(r#"["AAAA"]"#))
+            .expect("store"),
+        None
+    );
+    assert_eq!(
+        limits
+            .message_backoff(address, MessageClass::from_frame(r#"["BBBB"]"#))
+            .expect("store"),
+        Some(60_000),
+        "both invented frames share OTHER"
+    );
+}
+
+#[test]
 fn the_message_level_reports_the_period_as_the_backoff() {
     let clock = Arc::new(TestClock::new(BASE));
     let settings = settings_with(Limits {
@@ -705,9 +887,16 @@ fn the_message_level_reports_the_period_as_the_backoff() {
     });
     let limits = limits_from(&settings, clock);
 
-    assert_eq!(limits.message_backoff("192.0.2.1").expect("store"), None);
     assert_eq!(
-        limits.message_backoff("192.0.2.1").expect("store"),
+        limits
+            .message_backoff("192.0.2.1", MessageClass::Req)
+            .expect("store"),
+        None
+    );
+    assert_eq!(
+        limits
+            .message_backoff("192.0.2.1", MessageClass::Req)
+            .expect("store"),
         Some(2_500)
     );
     assert_eq!(
@@ -740,7 +929,7 @@ fn the_message_level_with_no_windows_never_limits() {
 
     assert_eq!(
         limits_from(&settings, clock)
-            .message_backoff("192.0.2.1")
+            .message_backoff("192.0.2.1", MessageClass::Other)
             .expect("store"),
         None
     );
@@ -947,7 +1136,11 @@ fn a_failing_store_reports_an_error_at_every_level() {
     let pubkey = nostream_core::crypto::public_key(&CLIENT_SECRET).expect("pubkey");
 
     assert!(limits.connection_limited("192.0.2.1").is_err());
-    assert!(limits.message_backoff("192.0.2.1").is_err());
+    assert!(
+        limits
+            .message_backoff("192.0.2.1", MessageClass::Other)
+            .is_err()
+    );
     assert!(
         limits
             .event_backoff(&event_at(1, pubkey), "192.0.2.1", None)

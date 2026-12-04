@@ -32,7 +32,7 @@ use crate::connection_cap::ConnectionCap;
 use crate::dispatch::{HttpFallback, Protocol, classify_socket};
 use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
-use crate::limits::RateLimits;
+use crate::limits::{MessageClass, RateLimits};
 use crate::metrics::RelayMetrics;
 use crate::relay_key::RelayKeySource;
 use crate::sink::{FrameBudget, FrameSink, Refusal};
@@ -672,10 +672,10 @@ impl Relay {
         context: &Arc<HandlerContext>,
         handlers: &mut JoinSet<()>,
     ) {
-        match self
-            .limits
-            .message_backoff(&context.connection.remote_address)
-        {
+        match self.limits.message_backoff(
+            &context.connection.remote_address,
+            MessageClass::from_frame(text),
+        ) {
             Ok(Some(backoff)) => {
                 let frame = rate_limited_frame(text, backoff, &context.connection);
 
