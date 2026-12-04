@@ -124,14 +124,23 @@ fn run_with(
         // acquire timeout, so only a direct connection answers with the reason. Then the
         // master-only backend, because the copy reads the master and nothing else and a
         // replica that is down during a cutover must not stop it.
+        let has_resumable_store = existing
+            .as_ref()
+            .is_some_and(|manifest| manifest.records_progress());
+        let source_failure = |error: &dyn std::fmt::Display| {
+            let failure =
+                CliError::Migrate(format!("could not read the source at {described}: {error}"));
+            if has_resumable_store {
+                as_resumable(failure)
+            } else {
+                failure
+            }
+        };
         PostgresBackend::probe_master_from_env(probe_budget())
             .await
-            .map_err(|error| {
-                CliError::Migrate(format!("could not read the source at {described}: {error}"))
-            })?;
-        let source = PostgresBackend::master_only_from_env().map_err(|error| {
-            CliError::Migrate(format!("could not read the source at {described}: {error}"))
-        })?;
+            .map_err(|error| source_failure(&error))?;
+        let source =
+            PostgresBackend::master_only_from_env().map_err(|error| source_failure(&error))?;
         let pin = create_target(&options)?;
         after_pin();
         let root = pin.root();
@@ -231,16 +240,16 @@ pub async fn migrate_with(
             let batch = source
                 .read_batch(table, after.as_deref(), options.batch_size)
                 .await
-                .map_err(|error| table_failed(table, &error))?;
+                .map_err(|error| as_resumable(table_failed(table, &error)))?;
             let count = batch.len();
             let written = target
                 .write_batch(&batch)
                 .await
-                .map_err(|error| table_failed(table, &error))?;
+                .map_err(|error| as_resumable(table_failed(table, &error)))?;
             measured = Some(started.elapsed());
 
             for row in &batch {
-                sum.add(row)?;
+                sum.add(row).map_err(as_resumable)?;
             }
             rows += written;
             total += written;
@@ -257,7 +266,7 @@ pub async fn migrate_with(
             entry.checksum = sum.to_hex();
             entry.after = after.as_deref().map(hex::encode).unwrap_or_default();
             entry.complete = complete;
-            write_manifest(root, &options.target, &manifest)?;
+            write_manifest(root, &options.target, &manifest).map_err(as_resumable)?;
 
             if complete {
                 break;
@@ -1215,6 +1224,15 @@ async fn open_existing_target(root: &Path, target: &Path) -> Result<LmdbBackend,
 /// stopped the run.
 fn table_failed(table: MigratedTable, error: &dyn std::fmt::Display) -> CliError {
     CliError::Migrate(format!("{}: {error}", table.name()))
+}
+
+/// Marks a failure during a copy whose manifest remains intact on disk as resumable by re-running
+/// the same command.
+fn as_resumable(error: CliError) -> CliError {
+    match error {
+        CliError::Migrate(message) => CliError::MigrateResumable(message),
+        other => other,
+    }
 }
 
 /// One hex resume cursor, or `None` before the table's first batch.

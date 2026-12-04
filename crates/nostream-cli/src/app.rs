@@ -838,8 +838,14 @@ fn failure_lines(error: CliError) -> Failure {
         ),
         CliError::Import(message) => (vec![format!("Import failed: {message}")], 1),
         CliError::Migrate(message) => (vec![format!("Migration failed: {message}")], 1),
+        CliError::MigrateResumable(message) => (
+            vec![format!(
+                "Migration failed: {message} — the manifest records the last committed batch; run \
+                 the same command to resume"
+            )],
+            1,
+        ),
     };
-
     Failure::Lines { lines, code }
 }
 
@@ -868,4 +874,46 @@ pub(crate) fn print_error_lines(lines: &[String]) -> std::io::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resumable_migrate_failure_line_names_the_manifest_and_resume_instruction() {
+        match failure_lines(CliError::MigrateResumable(
+            "events: connection reset".to_owned(),
+        )) {
+            Failure::Lines { lines, code } => {
+                assert_eq!(code, 1);
+                assert_eq!(lines.len(), 1);
+                assert!(lines[0].starts_with("Migration failed: events: connection reset"));
+                assert!(lines[0].contains("manifest"));
+                assert!(lines[0].contains(
+                    "the manifest records the last committed batch; run the same command to resume"
+                ));
+            }
+            Failure::ReportedFirst { .. } => {
+                unreachable!("CliError::MigrateResumable returns Failure::Lines");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_migrate_failure_line_keeps_existing_recovery_advice_without_resume_hint() {
+        let message =
+            "No store at /tmp/lmdb: the manifest records progress. To start over, use a fresh --target"
+                .to_owned();
+        match failure_lines(CliError::Migrate(message.clone())) {
+            Failure::Lines { lines, code } => {
+                assert_eq!(code, 1);
+                assert_eq!(lines, vec![format!("Migration failed: {message}")]);
+                assert!(!lines[0].contains("run the same command to resume"));
+            }
+            Failure::ReportedFirst { .. } => {
+                unreachable!("CliError::Migrate returns Failure::Lines");
+            }
+        }
+    }
 }
