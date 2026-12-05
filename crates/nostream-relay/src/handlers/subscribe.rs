@@ -622,7 +622,7 @@ fn can_subscribe(
     }
 
     if let Some(max_id_length) = limits.and_then(|limits| limits.max_subscription_id_length)
-        && subscription_id.len() as u64 > max_id_length
+        && subscription_id.encode_utf16().count() as u64 > max_id_length
     {
         return Some(format!(
             "Subscription ID too long: Subscription ID must be less or equal to {max_id_length}"

@@ -142,6 +142,16 @@ character is two units, so 600 emoji are 1200 units and are rejected by both pat
 the catchall type check, where zod's `superRefine` only sees parsed keys: the Rust output can
 be a superset of zod's on a document that is invalid either way, never on a valid one.
 
+A `REQ` or `COUNT` subscription id is counted in UTF-16 code units too, at both of its bounds:
+the frame schema's 256 (`src/schemas/message-schema.ts:11`, `:34`) and `maxSubscriptionIdLength`
+(`src/handlers/subscribe-message-handler.ts:297`, `src/handlers/count-message-handler.ts:69`).
+Both bounds and their refusals stay the capture's, not NIP-01's `max length 64 chars` and
+`CLOSED` (`01.md:121`, `:180`) or NIP-45's `CLOSED` (`45.md:30`; NIPs at `bec0fc8`). Over 256
+units an otherwise valid frame gets
+`NOTICE "invalid: String must contain at most 256 character(s)"`; over a lower configured limit
+the handler answers a `NOTICE` on `REQ` and a `CLOSED` on `COUNT`. Changing that is a decision
+for both implementations.
+
 ## Decision — negentropy crate and its divergences
 
 NIP-77 is the `negentropy` crate 0.5.2 behind a seam (`negentropy.rs` re-exports the
