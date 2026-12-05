@@ -101,49 +101,79 @@ export interface EventImportLineError {
  */
 export const MAX_IMPORTED_RECORD_LENGTH = 8_388_608
 
-const LINE_BREAK = /\r\n|\n|\r/
+const LINE_BREAK = /[\r\n]/g
 
 /**
  * Reads the lines of a stream the way `readline` does, a line break being `\n`, `\r\n` or `\r`, but refuses a line longer
- * than `maxLength` before it grows any further: at most `maxLength` characters and one chunk are held at a time.
+ * than `maxLength` before it grows any further: at most `maxLength` characters and one chunk are held at a time. The
+ * limit counts the characters of a line without its line break, before the importer trims it. Each chunk is scanned
+ * once, however long the line it continues.
  */
 async function* readBoundedLines(input: NodeJS.ReadableStream, maxLength: number): AsyncGenerator<string> {
   const decoder = new StringDecoder('utf8')
-  let pending = ''
+  // The parts of the line still being read, and their length.
+  let parts: string[] = []
+  let partsLength = 0
+  // A \r ends a line at once, and a \n that follows it, even in the next chunk, belongs to the same line break.
+  let skipLineFeed = false
   let lineNumber = 0
 
   const refuse = (): never => {
     throw new Error(`invalid: line ${lineNumber + 1} is longer than ${maxLength} characters`)
   }
 
-  for await (const chunk of input) {
-    pending += typeof chunk === 'string' ? chunk : decoder.write(chunk)
+  function* read(text: string): Generator<string> {
+    if (text.length === 0) {
+      return
+    }
 
-    // A \r at the end may be the first half of a \r\n that the next chunk completes.
-    const held = pending.endsWith('\r') ? '\r' : ''
-    const lines = (held ? pending.slice(0, -1) : pending).split(LINE_BREAK)
-    pending = (lines.pop() as string) + held
+    let start = 0
+    if (skipLineFeed && text[0] === '\n') {
+      start = 1
+    }
+    skipLineFeed = false
 
-    for (const line of lines) {
-      if (line.length > maxLength) {
+    LINE_BREAK.lastIndex = start
+    for (let match = LINE_BREAK.exec(text); match; match = LINE_BREAK.exec(text)) {
+      if (partsLength + (match.index - start) > maxLength) {
         refuse()
       }
+
+      const line = parts.length > 0 ? parts.join('') + text.slice(start, match.index) : text.slice(start, match.index)
+      parts = []
+      partsLength = 0
       lineNumber += 1
       yield line
+
+      start = match.index + 1
+      if (text[match.index] === '\r') {
+        if (text[start] === '\n') {
+          start += 1
+        } else if (start === text.length) {
+          skipLineFeed = true
+        }
+      }
+      LINE_BREAK.lastIndex = start
     }
 
-    if (pending.length > maxLength) {
-      refuse()
+    if (start < text.length) {
+      partsLength += text.length - start
+      if (partsLength > maxLength) {
+        refuse()
+      }
+      parts.push(text.slice(start))
     }
   }
 
-  pending += decoder.end()
-  const last = pending.endsWith('\r') ? pending.slice(0, -1) : pending
-  if (last.length > maxLength) {
-    refuse()
+  for await (const chunk of input) {
+    yield* read(typeof chunk === 'string' ? chunk : decoder.write(chunk))
   }
-  if (last.length > 0) {
-    yield last
+
+  // A character cut off at the end of the input is read as the replacement character, as `readline` reads it.
+  yield* read(decoder.end())
+
+  if (partsLength > 0) {
+    yield parts.join('')
   }
 }
 

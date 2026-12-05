@@ -747,15 +747,42 @@ describe('EventImportService', () => {
       expect((await importLines(['a\nb\n'])).lineNumbers).to.deep.equal([1, 2])
     })
 
-    it('reads a character split between two chunks', async () => {
+    it('reads a character split between two chunks whole', async () => {
+      const privateKey = 'a'.repeat(64)
+      const event = await signEvent(privateKey)(
+        await identifyEvent({
+          pubkey: getPublicKey(privateKey),
+          created_at: 1700000000,
+          kind: EventKinds.TEXT_NOTE,
+          tags: [],
+          content: 'héllo wörld ✓',
+        }),
+      )
+      const line = Buffer.from(`${JSON.stringify(event)}\n`)
+      const persisted: Event[] = []
+      const importer = new EventImportService(async (events) => {
+        persisted.push(...events)
+        return events.length
+      })
+
+      for (const byte of [0xc3, 0xe2]) {
+        const cut = line.indexOf(byte) + 1
+        persisted.length = 0
+
+        const stats = await importer.importFromReadable(Readable.from([line.subarray(0, cut), line.subarray(cut)]))
+
+        expect(stats).to.deep.equal({ errors: 0, inserted: 1, processed: 1, skipped: 0 })
+        expect(persisted.map(({ content }) => content)).to.deep.equal(['héllo wörld ✓'])
+      }
+    })
+
+    it('reads the last line before a character cut off at the end of the input', async () => {
       const [event] = getEvents()
-      const line = Buffer.from(`${JSON.stringify({ ...event, content: 'héllo wörld ✓' })}\n`)
-      const cut = line.indexOf(0xc3) + 1
 
-      const { stats } = await importLines([line.subarray(0, cut), line.subarray(cut)])
+      const { stats, lineNumbers } = await importLines([Buffer.from(`${JSON.stringify(event)}\r`), Buffer.from([0xc3])])
 
-      expect(stats.processed).to.equal(1)
-      expect(stats.errors).to.equal(1)
+      expect(stats.inserted).to.equal(1)
+      expect(lineNumbers).to.deep.equal([2])
     })
 
     it('stops the import at a line that is too long, and says which', async () => {
@@ -770,8 +797,30 @@ describe('EventImportService', () => {
       ).to.be.rejectedWith(`invalid: line 2 is longer than ${first.length} characters`)
     })
 
-    it('accepts a line of exactly the limit', async () => {
-      const { stats } = await importLines(['x'.repeat(100), '\n'], { maxRecordLength: 100 })
+    it('accepts a line of exactly the limit, whatever ends it and wherever the chunks end', async () => {
+      const line = 'x'.repeat(100)
+
+      for (const chunks of [[line, '\n'], [`${line}\r`, '\n'], [`${line}\r`], [`${line}\r\n`], [line], [`${line}\n`]]) {
+        const { stats } = await importLines(chunks, { maxRecordLength: 100 })
+
+        expect(stats.processed, JSON.stringify(chunks)).to.equal(1)
+      }
+    })
+
+    it('refuses a line one past the limit, whatever ends it', async () => {
+      const line = 'x'.repeat(101)
+
+      for (const chunks of [[line, '\n'], [`${line}\r`, '\n'], [`${line}\r`], [line]]) {
+        await expect(importLines(chunks, { maxRecordLength: 100 }), JSON.stringify(chunks)).to.be.rejectedWith(
+          'longer than 100 characters',
+        )
+      }
+    })
+
+    it('reads a long line given in many small chunks as one line', async () => {
+      const chunks = Array.from({ length: 2000 }, () => 'x'.repeat(100))
+
+      const { stats } = await importLines([...chunks, '\n'], { maxRecordLength: 200_000 })
 
       expect(stats.processed).to.equal(1)
     })
