@@ -243,7 +243,7 @@ pub async fn migrate_with(
         let mut after = decode_key(&entry.after)?;
 
         // D13: what a resumed run continues from, printed before this table's first read.
-        if entry.rows != 0 || !entry.after.is_empty() {
+        if entry.records_progress() {
             writeln!(
                 out,
                 "Resuming {} from {rows}/{source_rows} rows, after {}",
@@ -450,9 +450,7 @@ impl Manifest {
     /// so a fresh store beside it is honest; one that records progress is only meaningful
     /// beside the store the progress went into.
     fn records_progress(&self) -> bool {
-        self.tables
-            .values()
-            .any(|entry| entry.rows != 0 || !entry.after.is_empty() || entry.complete)
+        self.tables.values().any(TableEntry::records_progress)
     }
 
     /// This table's entry, as the empty one when the manifest carries none.
@@ -490,6 +488,15 @@ struct TableEntry {
     after: String,
     /// True once a read returned fewer rows than the batch size.
     complete: bool,
+}
+
+impl TableEntry {
+    /// Whether this entry records that a run did anything: a row written, a cursor moved, or the
+    /// table finished. The resume line asks it too, where the entry is incomplete by the skip
+    /// above it, so the two readings cannot drift.
+    fn records_progress(&self) -> bool {
+        self.rows != 0 || !self.after.is_empty() || self.complete
+    }
 }
 
 impl Default for TableEntry {
@@ -1318,12 +1325,13 @@ fn reports_progress(rows: u64, written: u64, complete: bool) -> bool {
 }
 
 /// A cursor as a progress line prints it: the manifest's hexadecimal spelling, `none` before the
-/// table's first batch, and `redacted` for `invite_codes`, whose key is the invite code itself —
-/// a NIP-43 bearer credential (ADR 0013, D5).
+/// table's first batch, and `redacted` for a table whose key is a credential — `invite_codes`,
+/// whose key is the invite code itself (ADR 0013, D5), as `MigratedTable::key_is_credential`
+/// decides beside `name` and `key`.
 fn format_cursor(table: MigratedTable, after: Option<&[u8]>) -> String {
     match after {
         None => "none".to_owned(),
-        Some(_) if table == MigratedTable::InviteCodes => "redacted".to_owned(),
+        Some(_) if table.key_is_credential() => "redacted".to_owned(),
         Some(key) => hex::encode(key),
     }
 }

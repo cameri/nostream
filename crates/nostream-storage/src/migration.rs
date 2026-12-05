@@ -78,6 +78,25 @@ impl MigratedTable {
             Self::Users => "users",
         }
     }
+
+    /// Whether this table's key is a credential that a progress line must never print.
+    ///
+    /// `invite_codes` is the one: [`MigrationRow::key`] is the invite code itself, which NIP-43
+    /// accepts as a bearer credential (ADR 0013, D5). The decision sits beside `name` and `key`
+    /// so a table added to this enum must decide here before it can print.
+    pub const fn key_is_credential(self) -> bool {
+        match self {
+            Self::InviteCodes => true,
+            Self::DvmJobs
+            | Self::Events
+            | Self::Invoices
+            | Self::Nip05Verifications
+            | Self::NotificationDeliveryLog
+            | Self::NotificationOutbox
+            | Self::Reports
+            | Self::Users => false,
+        }
+    }
 }
 
 /// A `users` row with the one column the seam's [`User`] omits.
@@ -267,4 +286,22 @@ use crate::keys::micros;
 /// The `reports.id` key, in the one home the key codecs share (`crate::keys`).
 fn report_key(id: i32) -> [u8; 4] {
     crate::keys::i32_key(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Exactly one table's key is a credential: the invite code, which NIP-43 accepts as a
+    /// bearer credential (ADR 0013, D5). A new variant is a compile error in
+    /// [`MigratedTable::key_is_credential`] until it is listed; this pins the one `true`.
+    #[test]
+    fn only_the_invite_code_key_is_a_credential() {
+        let credentials: Vec<&str> = MigratedTable::ALL
+            .iter()
+            .filter(|table| table.key_is_credential())
+            .map(|table| table.name())
+            .collect();
+        assert_eq!(credentials, ["invite_codes"]);
+    }
 }
