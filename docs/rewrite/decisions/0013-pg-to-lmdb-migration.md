@@ -267,8 +267,8 @@ Migrated {total} rows in {ms} ms
 Events throughput: {rate} events/s
 ```
 
-D13 adds progress lines before these two and a total line after the `Store:` line; these two
-are unchanged and stay first.
+D13 adds progress lines before this block and a total line after the `Store:` line; within the
+block these two are unchanged and first.
 
 `total` is the rows this invocation wrote, and the rate is `events * 1000 / max(ms, 1)` over
 the `events` table only. Both numbers are plain digits so a reader can recompute the rate
@@ -329,15 +329,16 @@ Resuming {table} from {rows}/{source_rows} rows, after {cursor}
 {table}: {rows}/{source_rows} rows, after {cursor}
 ```
 
-The first is printed once per table the manifest records progress for, before that table's
+The first is printed once per incomplete table the manifest records progress for, before that
 first read; it is what tells a resumed run which table it continues and from which key. The
 second is printed after the manifest write for a table's first batch, for a batch that carries
 the table's row count across a multiple of 100 000 rows, for the read that completes it, and
 for a table the source holds no rows in — never before the write, so the numbers on the line
 are the ones a resume would read. `rows` and `source_rows` are the manifest's two counts and
-the cursor is the manifest's `after` in its hexadecimal spelling. `invite_codes`' cursor is the
-invite code itself (D5), so its lines print `after redacted`; a table with no cursor yet prints
-`after none`.
+the cursor is the manifest's `after` in its hexadecimal spelling. Whether a table's key is a
+credential is decided beside `name()` and `key()` (`MigratedTable::key_is_credential`), so a
+table added there must decide before it can print: `invite_codes`' cursor is the invite code
+itself (D5), so its lines print `after redacted`; a table with no cursor yet prints `after none`.
 
 The summary gains one line after `Store:`, which is the migration's own total rather than this
 run's:
@@ -348,11 +349,13 @@ Migration total: {rows} rows ({total} this run)
 
 `rows` is the sum the manifest's nine entries carry and `total` is D8's. No field is added to
 the manifest (D7): the total is a sum over entries it already holds. D8's two lines are
-unchanged, keep their text, and stay the first two lines the summary prints.
+unchanged, keep their text, and stay first in this closing block.
 
 A write to a closed stdout now ends the copy at the first progress line rather than after its
 last row: the failure is an `io::Error` like any other and exits 1, the manifest keeps every
-batch that was durable, and the next run resumes.
+batch that was durable, and the next run resumes. `import` takes the opposite policy — it keeps
+copying and reports the failed write at the end — so the difference here is deliberate: the
+copy stops at the line that failed, as it already does when a batch's own write fails.
 
 ## What this record does not decide
 
