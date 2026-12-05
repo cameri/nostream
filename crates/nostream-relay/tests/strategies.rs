@@ -98,6 +98,40 @@ fn keys() -> RelayKeySource {
     RelayKeySource::from_values(None, None)
 }
 
+/// A key source that can sign the published membership list.
+fn publishing_keys() -> RelayKeySource {
+    RelayKeySource::from_values(Some("01".repeat(32)), None)
+}
+
+fn publishing_socket(fixture: &Fixture) -> (HandlerContext, mpsc::UnboundedReceiver<String>) {
+    let (sink, frames) = FrameSink::channel(64 * 1024, None);
+    let connection = Arc::new(Connection::new(
+        "127.0.0.1".to_owned(),
+        Nip42Session::with_challenge("challenge", 0),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
+    ));
+
+    (
+        fixture.context(clock(), publishing_keys(), connection, sink),
+        frames,
+    )
+}
+
+fn publishing_authenticated_socket(
+    fixture: &Fixture,
+    pubkey: Pubkey,
+) -> (HandlerContext, mpsc::UnboundedReceiver<String>) {
+    let (context, frames) = publishing_socket(fixture);
+
+    context.connection.authenticate(
+        pubkey,
+        EventId::from_byte_array([0x09; 32]),
+        context.now_secs(),
+    );
+
+    (context, frames)
+}
+
 /// A context whose sink a test can read, with its frames.
 fn socket(fixture: &Fixture) -> (HandlerContext, mpsc::UnboundedReceiver<String>) {
     let (sink, frames) = FrameSink::channel(64 * 1024, None);
@@ -2662,7 +2696,7 @@ async fn join_publishes_the_membership_list() {
         )
         .await
         .unwrap();
-    let (context, mut sink) = authenticated_socket(&fixture, author());
+    let (context, mut sink) = publishing_authenticated_socket(&fixture, author());
     let mut hub = hub_receiver(&fixture.hub);
     let event = join_request_event();
 
@@ -2698,7 +2732,7 @@ async fn join_publishes_the_membership_list() {
 async fn leave_publishes_the_membership_list() {
     let fixture = Fixture::new(nip43_publishing());
     fixture.users.insert(admitted_user());
-    let (context, mut sink) = authenticated_socket(&fixture, author());
+    let (context, mut sink) = publishing_authenticated_socket(&fixture, author());
     let mut hub = hub_receiver(&fixture.hub);
     let event = leave_request_event();
 
@@ -2725,7 +2759,7 @@ async fn leave_publishes_the_membership_list() {
 #[tokio::test]
 async fn vanish_publishes_the_membership_list() {
     let fixture = Fixture::new(nip43_publishing());
-    let (context, mut sink) = socket(&fixture);
+    let (context, mut sink) = publishing_socket(&fixture);
     let mut hub = hub_receiver(&fixture.hub);
     let event = vanish_event();
 

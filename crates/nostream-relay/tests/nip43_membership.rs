@@ -224,7 +224,7 @@ async fn two_publishes_in_one_second_leave_one_row_and_two_frames() {
     assert_eq!(
         repositories
             .events
-            .count_by_filters(&[filter.clone()])
+            .count_by_filters(std::slice::from_ref(&filter))
             .await
             .expect("the count"),
         1
