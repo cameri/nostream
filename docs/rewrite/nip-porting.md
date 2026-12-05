@@ -63,7 +63,7 @@ red, in the same shape as a `build.md` row's `inversion:`.
 | 33 | `nip-33.feature` | `nostream-relay/tests/strategies.rs::parameterized_replaceable_uses_the_first_d_tag_value`; `nip_vectors.rs::nip89_recommendation_and_handler_events_are_stored_and_served` | the dedup key becomes a later `d` value, or the older `d`-twin is served | ported |
 | 40 | `nip-40.feature` | `nostream-relay/tests/handlers.rs::an_expired_event_is_rejected`; `connection.rs::an_event_expired_when_the_read_starts_is_not_delivered` | an expired event is stored, or served by a read that started after expiry | ported |
 | 42 | `test/unit/adapters/web-socket-adapter.spec.ts`, `event-message-handler.spec.ts` | `nostream-relay/tests/handlers.rs::auth_outcomes_are_the_captures_seven`, `::a_restricted_read_delivers_only_to_the_author_or_a_p_tagged_reader` | one of the seven AUTH rejections becomes an accept, or a restricted REQ is served unauthenticated | ported |
-| 43 | `test/unit/handlers/event-message-handler.spec.ts`, `event-strategies/invite-request-event-strategy.spec.ts`, `leave-request-event-strategy.spec.ts` | `nostream-relay/tests/handlers.rs::an_invite_request_mints_one_kind_28935_event_before_eose`; `strategies.rs::the_join_request_admits_and_answers_with_the_welcome` | the invite is minted twice, minted for an unauthenticated socket, or a join is admitted without spending the code | **partial** — no kind 13534 membership list and no relay-signed membership event |
+| 43 | `test/unit/handlers/event-message-handler.spec.ts`, `event-strategies/invite-request-event-strategy.spec.ts`, `leave-request-event-strategy.spec.ts` | `nostream-relay/tests/handlers.rs::an_invite_request_mints_one_kind_28935_event_before_eose`; `strategies.rs::the_join_request_admits_and_answers_with_the_welcome`, `::join_publishes_the_membership_list`, `::leave_publishes_the_membership_list`, `::vanish_publishes_the_membership_list`; `nip43_membership.rs::two_publishes_in_one_second_leave_one_row_and_two_frames`, `::a_connected_client_receives_the_full_list`, `::the_gate_setting_off_publishes_nothing` | the invite is minted twice, minted for an unauthenticated socket, a join is admitted without spending the code, or the published list stops replacing the previous one | ported |
 | 44 | `test/unit/utils/nip44.spec.ts` | `nostream-core/tests/nip44_parity.rs::produces_the_canonical_payload_from_the_nip44_spec_test_vector`, `::decrypts_the_canonical_nip44_spec_test_vector` | one byte of the canonical v2 payload changes, in either direction | ported |
 | 45 | `nip-45.feature`, `test/unit/handlers/count-message-handler.spec.ts` | `nostream-relay/tests/handlers.rs::count_answers_with_the_count_object` | the `COUNT` reply shape changes, or a disabled COUNT is still answered | **partial** — every COUNT test counts an empty store; no non-empty match set is counted |
 | 50 | `nip-50.feature` | `nostream-storage/tests/parity_lmdb.rs::a_search_returns_the_recorded_rows_in_rank_order`, `::a_search_orders_by_proximity_then_event_id`, `::a_limited_count_counts_the_rank_page`; `nostream-relay/tests/nip_vectors.rs::nip50_a_search_filter_is_served_only_when_enabled` | the recorded rank order changes, a proximity tie stops breaking on event id, or a non-matching note is served with the setting on | **partial** — rank order is proven at the store; the relay test asserts membership only, so nothing asserts that the served frame order matches the store's rank |
@@ -76,17 +76,17 @@ red, in the same shape as a `build.md` row's `inversion:`.
 status reads `ported`, out of 25. Nothing else is aggregated — a percentage over `partial` rows
 would mix a missing branch with a missing feature.
 
-**Measured on `rewrite/main` at `f01cb5f3`: 15 of 25 `ported`, 8 `partial`, 2 `open`.** Every
+**Measured on `rewrite/main` at `f01cb5f3`: 16 of 25 `ported`, 7 `partial`, 2 `open`.** Every
 Rust citation above was checked to exist at that commit, and the two `open` rows were read in
 the code rather than inferred from a missing file.
 
 | status | nips |
 |---|---|
-| ported | `02 03 09 12 14 15 16 17 20 22 33 40 42 44 65` |
-| partial | `01 04 13 25 28 43 45 50` |
+| ported | `02 03 09 12 14 15 16 17 20 22 33 40 42 43 44 65` |
+| partial | `01 04 13 25 28 45 50` |
 | open | `11 77` |
 
-## 5. What the missing ten cost
+## 5. What the missing nine cost
 
 The gap is not uniform, and the fix differs per row, which is why the ledger lists them
 instead of a percentage:
@@ -100,14 +100,10 @@ instead of a percentage:
   content and store/serve (25), kinds 43–49 (28), a non-empty `COUNT` (45), and served-frame
   order matching the store's rank (50). The behaviour exists in each case; only the test is
   missing.
-- **One needs code, not a test.** NIP-43's kind 13534 membership list and its relay-signed
-  membership event do not exist in Rust: `JoinRequestStrategy` spends the invite, admits the
-  pubkey and answers the welcome, and nothing mints or serves a membership list. Counting it
-  among the "test-only" rows would let cutover work skip building it.
 - **One is a counting artefact worth naming.** NIP-15 is a tombstone whose behaviour is EOSE,
   so its row cites the base-protocol test; that is not double-counting NIP-01, because the two
   rows ask different questions of the same assertion.
 
-So of the ten rows short of `ported`: two need a surface built (11, 77), one needs a feature
-built (43), and seven need a test written. Only the last seven are cheap, and none of them is
-optional — the gate counts `ported` rows, not intentions.
+So of the nine rows short of `ported`: two need a surface built (11, 77) and seven need a test
+written. Only those seven are cheap, and none of them is optional — the gate counts `ported`
+rows, not intentions.

@@ -343,6 +343,7 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/nip42.ts` | `crates/nostream-core/src/nip42.rs` | `crates/nostream-core/src/lib.rs:16` | moved |
 | `src/utils/nip43-invites.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | moved |
 | `src/utils/nip43.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | moved |
+| `src/utils/nip43-membership.ts` | `crates/nostream-relay/src/nip43_membership.rs` | `crates/nostream-relay/src/lib.rs:58` | moved |
 | `src/utils/nip44.ts` | `crates/nostream-core/src/nip44.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
 | `src/utils/nip56.ts` | `crates/nostream-core/src/nip56.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
 | `src/utils/nip65.ts` | — | `crates/nostream-core/src/nip65.rs:16` | not moved (#867) — dropped: the entry is a modelled type; the reader is a Phase 1 stub |

@@ -375,6 +375,33 @@ where
     row.map(|row| super::rows::event_record(&row)).transpose()
 }
 
+/// `findStoredReplaceable`: the primary slot of `(author, kind)`, newest `created_at` then
+/// smallest id, with no liveness or NIP-56 predicate (`src/repositories/event-repository.ts:192-208`).
+pub(crate) async fn find_stored_replaceable<'e, E>(
+    executor: E,
+    pubkey: &Pubkey,
+    kind: Kind,
+) -> Result<Option<ReconciliationItem>, StorageError>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let mut args = Args::default();
+    let pubkey_slot = args.push(Arg::Bytes(pubkey.as_bytes().to_vec()));
+    let kind_slot = args.push(Arg::BigInt(i64::try_from(kind.0).unwrap_or(i64::MAX)));
+    let sql = format!(
+        "SELECT event_created_at, event_id FROM events \
+         WHERE event_pubkey = {pubkey_slot} AND event_kind = {kind_slot} \
+         ORDER BY event_created_at DESC, event_id ASC LIMIT 1"
+    );
+    let row = EventQuery { sql, args }
+        .into_query()
+        .fetch_optional(executor)
+        .await?;
+
+    row.map(|row| super::rows::reconciliation_item(&row))
+        .transpose()
+}
+
 /// `delete_by_pubkey_and_ids`: a soft delete, never touching kind 62 or a deleted row.
 pub(crate) async fn delete_by_pubkey_and_ids<'e, E>(
     executor: E,

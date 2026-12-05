@@ -11,6 +11,7 @@
 //! - `src/controllers/admission/get-admission-check-controller.ts`,
 //!   `src/routes/admissions/index.ts`
 //! - `src/utils/{sliding-window-rate-limiter,ewma-rate-limiter,hidden-content-cache}.ts`
+//! - `src/utils/nip43-membership.ts` (the relay-signed membership list)
 //! - `src/@types/{message-handlers,subscription,clients}.ts`
 //! - `src/factories/{event-strategy-factory,message-handler-factory,
 //!   websocket-adapter-factory,rate-limiter-factory}.ts`
@@ -54,6 +55,7 @@ pub mod hidden_content;
 pub mod limits;
 pub mod metrics;
 pub mod nip11;
+pub mod nip43_membership;
 pub mod relay;
 pub mod relay_key;
 pub mod sink;

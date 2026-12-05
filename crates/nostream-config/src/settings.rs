@@ -782,6 +782,10 @@ pub struct Nip43Settings {
     pub allow_invite_requests: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_request_whitelist: Option<Vec<SettingsPubkey>>,
+    /// Publish the relay-signed kind-13534 membership list after every membership change.
+    /// Off by default because the list makes every member's pubkey public.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publish_membership_list: Option<bool>,
 }
 
 /// `nip77` (`src/@types/settings.ts` `Nip77Settings`).

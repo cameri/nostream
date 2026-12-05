@@ -65,6 +65,14 @@ impl EventRepository for PostgresBackend {
         Box::pin(async move { events::find_stored(&self.master, id).await })
     }
 
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        pubkey: &'a Pubkey,
+        kind: Kind,
+    ) -> StorageFuture<'a, Option<ReconciliationItem>> {
+        Box::pin(async move { events::find_stored_replaceable(&self.master, pubkey, kind).await })
+    }
+
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
         pubkey: &'a Pubkey,
@@ -203,6 +211,9 @@ impl UserRepository for PostgresBackend {
         Box::pin(async move { users::find_by_pubkey(&self.master, pubkey).await })
     }
 
+    fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        Box::pin(async move { users::find_admitted_pubkeys(&self.master, limit).await })
+    }
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
         Box::pin(async move { users::upsert(&self.master, user).await })
     }
@@ -479,6 +490,14 @@ impl UserRepository for PostgresTransaction {
         Box::pin(async move {
             with_transaction!(self, |transaction| {
                 users::find_by_pubkey(&mut **transaction, pubkey).await
+            })
+        })
+    }
+
+    fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                users::find_admitted_pubkeys(&mut **transaction, limit).await
             })
         })
     }

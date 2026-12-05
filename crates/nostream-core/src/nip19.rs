@@ -38,6 +38,26 @@ pub fn decode_npub_hex(value: &str) -> Result<String, CoreError> {
     Ok(hex::encode(decode_npub(value)?))
 }
 
+/// Encodes one lowercase hex pubkey as its `npub1…` form, the inverse of [`decode_npub_hex`].
+pub fn encode_npub(pubkey_hex: &str) -> Result<String, CoreError> {
+    let bytes: [u8; 32] = hex::decode(pubkey_hex)
+        .map_err(|error| {
+            CoreError::InvalidMessage(format!("nip19: `{pubkey_hex}` is not hexadecimal: {error}"))
+        })?
+        .try_into()
+        .map_err(|bytes: Vec<u8>| {
+            CoreError::InvalidMessage(format!(
+                "nip19: `{pubkey_hex}` decoded to {} bytes, not 32",
+                bytes.len()
+            ))
+        })?;
+    let hrp = bech32::Hrp::parse("npub")
+        .map_err(|error| CoreError::InvalidMessage(format!("nip19: npub prefix: {error}")))?;
+
+    bech32::encode::<bech32::Bech32>(hrp, &bytes)
+        .map_err(|error| CoreError::InvalidMessage(format!("nip19: npub encode: {error}")))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -60,6 +80,12 @@ mod tests {
             bech32::encode::<bech32::Bech32>(bech32::Hrp::parse("npub").expect("a hrp"), &bytes)
                 .expect("the bytes encode");
         assert_eq!(encoded, NPUB);
+    }
+
+    #[test]
+    fn a_hex_pubkey_encodes_to_its_npub() {
+        assert_eq!(encode_npub(HEX).expect("the fixture encodes"), NPUB);
+        assert!(encode_npub("not-hex").is_err());
     }
 
     #[test]

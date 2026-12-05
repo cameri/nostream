@@ -161,6 +161,18 @@ fn nip43_on() -> Settings {
     settings
 }
 
+/// Settings with NIP-43 on and the membership list published after a change.
+fn nip43_publishing() -> Settings {
+    let mut settings = nip43_on();
+    settings
+        .nip43
+        .as_mut()
+        .expect("nip43_on sets the block")
+        .publish_membership_list = Some(true);
+
+    settings
+}
+
 /// Settings with NIP-56 on and the given trusted moderators.
 fn nip56_on(trusted_moderators: Vec<Pubkey>, hide_actionable_reports: bool) -> Settings {
     let mut settings = settings();
@@ -2632,5 +2644,104 @@ async fn vanish_answers_duplicate_when_the_request_exists() {
     assert_eq!(
         frames(&mut sink),
         vec![ok_frame(&event, true, "duplicate:")]
+    );
+}
+
+#[tokio::test]
+async fn join_publishes_the_membership_list() {
+    let fixture = Fixture::new(nip43_publishing());
+    fixture
+        .invites
+        .create(
+            "valid-code",
+            &CreateInviteCodeOptions {
+                expires_at: None,
+                remaining_uses: FieldUpdate::Set(1),
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+    let (context, mut sink) = authenticated_socket(&fixture, author());
+    let mut hub = hub_receiver(&fixture.hub);
+    let event = join_request_event();
+
+    JoinRequestStrategy.execute(&event, &context).await.unwrap();
+
+    assert_eq!(
+        frames(&mut sink),
+        vec![ok_frame(
+            &event,
+            true,
+            "info: welcome to wss://relay.example.com!"
+        )]
+    );
+    let lists: Vec<Event> = fixture
+        .events
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == Kind(13_534))
+        .collect();
+    assert_eq!(lists.len(), 1);
+    let author_hex = author().to_string();
+    assert_eq!(
+        lists[0].tags,
+        vec![tag(&["-"]), tag(&["member", &author_hex])]
+    );
+    assert_eq!(
+        broadcast(&mut hub).map(|event| event.kind),
+        Some(Kind(13_534))
+    );
+}
+
+#[tokio::test]
+async fn leave_publishes_the_membership_list() {
+    let fixture = Fixture::new(nip43_publishing());
+    fixture.users.insert(admitted_user());
+    let (context, mut sink) = authenticated_socket(&fixture, author());
+    let mut hub = hub_receiver(&fixture.hub);
+    let event = leave_request_event();
+
+    LeaveRequestStrategy
+        .execute(&event, &context)
+        .await
+        .unwrap();
+
+    assert_eq!(frames(&mut sink), vec![ok_frame(&event, true, "")]);
+    let lists: Vec<Event> = fixture
+        .events
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == Kind(13_534))
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].tags, vec![tag(&["-"])]);
+    assert_eq!(
+        broadcast(&mut hub).map(|event| event.kind),
+        Some(Kind(13_534))
+    );
+}
+
+#[tokio::test]
+async fn vanish_publishes_the_membership_list() {
+    let fixture = Fixture::new(nip43_publishing());
+    let (context, mut sink) = socket(&fixture);
+    let mut hub = hub_receiver(&fixture.hub);
+    let event = vanish_event();
+
+    VanishStrategy.execute(&event, &context).await.unwrap();
+
+    assert_eq!(frames(&mut sink), vec![ok_frame(&event, true, "")]);
+    let lists: Vec<Event> = fixture
+        .events
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == Kind(13_534))
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].tags, vec![tag(&["-"])]);
+    assert_eq!(
+        broadcast(&mut hub).map(|event| event.kind),
+        Some(Kind(13_534))
     );
 }

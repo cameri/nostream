@@ -101,6 +101,14 @@ async fn the_repository_traits_are_dyn_compatible() {
             unsupported("noop::events::find_stored")
         }
 
+        fn find_stored_replaceable<'a>(
+            &'a self,
+            _pubkey: &'a Pubkey,
+            _kind: Kind,
+        ) -> StorageFuture<'a, Option<ReconciliationItem>> {
+            unsupported("noop::events::find_stored_replaceable")
+        }
+
         fn delete_by_pubkey_and_ids<'a>(
             &'a self,
             _pubkey: &'a Pubkey,
@@ -237,6 +245,10 @@ async fn the_repository_traits_are_dyn_compatible() {
 
         fn revoke_admission<'a>(&'a self, _pubkey: &'a Pubkey) -> StorageFuture<'a, u64> {
             unsupported("noop::users::revoke_admission")
+        }
+
+        fn find_admitted_pubkeys<'a>(&'a self, _limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+            unsupported("noop::users::find_admitted_pubkeys")
         }
     }
 
