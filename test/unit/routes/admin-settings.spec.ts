@@ -258,6 +258,43 @@ describe('admin settings API', () => {
     expect(settingsRaw).to.include('enabled: true')
   })
 
+  describe('which settings need a restart', () => {
+    const patchSetting = async (path: string, value: unknown) => {
+      const passwordHash = hashAdminPassword('settings-password')
+      const baseUrl = await startServer({
+        admin: { enabled: true, passwordHash, sessionTtlSeconds: 3600 },
+      })
+      const cookie = await login(baseUrl)
+
+      return axios.patch(
+        `${baseUrl}/settings`,
+        { path, value },
+        { headers: { cookie, 'content-type': 'application/json' }, validateStatus: () => true },
+      )
+    }
+
+    it('reports a change to the DVM workers as restart-required, since each keeps the configuration it started with', async () => {
+      const response = await patchSetting('dvm.workers', [{ command: 'node', kinds: [5300] }])
+
+      expect(response.status).to.equal(200)
+      expect(response.data.reload).to.equal('restart-required')
+    })
+
+    it('classifies a path written with spaces the way the settings writer reads it', async () => {
+      const response = await patchSetting(' dvm . workers ', [{ command: 'node', kinds: [5300] }])
+
+      expect(response.status).to.equal(200)
+      expect(response.data.reload).to.equal('restart-required')
+    })
+
+    it('still reports a setting read on every use as hot-reload', async () => {
+      const response = await patchSetting('info.name', 'Another relay')
+
+      expect(response.status).to.equal(200)
+      expect(response.data.reload).to.equal('hot-reload')
+    })
+  })
+
   describe('the admin password hash', () => {
     const otherHash = () => hashAdminPassword('another-password')
 
