@@ -109,6 +109,14 @@ impl EventRepository for UnavailableEventRepository {
         Box::pin(async { Err(unavailable()) })
     }
 
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        _pubkey: &'a Pubkey,
+        _kind: Kind,
+    ) -> StorageFuture<'a, Option<ReconciliationItem>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
         _pubkey: &'a Pubkey,
@@ -206,6 +214,10 @@ impl UserRepository for UnavailableUserRepository {
     }
 
     fn revoke_admission<'a>(&'a self, _pubkey: &'a Pubkey) -> StorageFuture<'a, u64> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn find_admitted_pubkeys<'a>(&'a self, _limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
         Box::pin(async { Err(unavailable()) })
     }
 }

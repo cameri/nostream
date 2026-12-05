@@ -47,6 +47,27 @@ pub(crate) fn find_by_pubkey(
     Ok(load(txn, databases, pubkey)?.map(StoredUser::user))
 }
 
+/// `findAdmittedPubkeys`: the admitted, not-vanished pubkeys in ascending key order, which the
+/// `users` database gives by construction (`src/repositories/user-repository.ts:126-137`).
+pub(crate) fn find_admitted_pubkeys(
+    txn: &RoTxn<'_>,
+    databases: &Databases,
+    limit: u64,
+) -> Result<Vec<Pubkey>, StorageError> {
+    let mut pubkeys = Vec::new();
+    for entry in databases.users.iter(txn)? {
+        if pubkeys.len() as u64 >= limit {
+            break;
+        }
+        let (_, value) = entry?;
+        let stored: StoredUser = rows::decode("users", value)?;
+        if stored.is_admitted && !stored.is_vanished {
+            pubkeys.push(stored.pubkey);
+        }
+    }
+    Ok(pubkeys)
+}
+
 /// `upsert`: the flags the patch carries and `updated_at`, plus `tos_accepted_at` only when the
 /// patch carries it. A flag the patch leaves `Absent` is `false` on a new row and left alone on
 /// an existing one, as the Postgres merge does. `balance` and `created_at` are never touched.
@@ -435,5 +456,39 @@ mod tests {
             before,
             "the write half committed nothing"
         );
+    }
+
+    #[tokio::test]
+    async fn admitted_pubkeys_are_ascending_and_skip_vanished() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let backend = LmdbBackend::open(directory.path())
+            .await
+            .expect("the store opens");
+        let admitted_low = Pubkey::from_byte_array([0x11; 32]);
+        let vanished = Pubkey::from_byte_array([0x22; 32]);
+        let admitted_high = Pubkey::from_byte_array([0x33; 32]);
+        let denied = Pubkey::from_byte_array([0x44; 32]);
+
+        for (pubkey, is_admitted, is_vanished) in [
+            (admitted_high, true, false),
+            (denied, false, false),
+            (vanished, true, true),
+            (admitted_low, true, false),
+        ] {
+            backend
+                .upsert(&patch(
+                    pubkey,
+                    FieldUpdate::Set(is_admitted),
+                    FieldUpdate::Set(is_vanished),
+                ))
+                .await
+                .expect("the upsert");
+        }
+
+        let admitted = backend.find_admitted_pubkeys(10).await.expect("the query");
+        assert_eq!(admitted, vec![admitted_low, admitted_high]);
+
+        let limited = backend.find_admitted_pubkeys(1).await.expect("the query");
+        assert_eq!(limited, vec![admitted_low]);
     }
 }

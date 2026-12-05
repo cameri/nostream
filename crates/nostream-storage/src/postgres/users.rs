@@ -32,6 +32,34 @@ where
     row.as_ref().map(super::rows::user).transpose()
 }
 
+/// `findAdmittedPubkeys`: admitted, not vanished, ascending by pubkey
+/// (`src/repositories/user-repository.ts:126-137`). NULL flags never satisfy either predicate,
+/// which is the capture's `is_admitted = true AND is_vanished = false`.
+pub(crate) async fn find_admitted_pubkeys<'e, E>(
+    executor: E,
+    limit: u64,
+) -> Result<Vec<Pubkey>, StorageError>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let mut args = Args::default();
+    let limit_slot = args.push(Arg::BigInt(i64::try_from(limit).unwrap_or(i64::MAX)));
+    let sql = format!(
+        "SELECT pubkey FROM users WHERE is_admitted = true AND is_vanished = false \
+         ORDER BY pubkey ASC LIMIT {limit_slot}"
+    );
+    let rows = EventQuery { sql, args }
+        .into_query()
+        .fetch_all(executor)
+        .await?;
+
+    rows.iter()
+        .map(|row| {
+            super::rows::bytes_to_pubkey(row.try_get::<Vec<u8>, _>("pubkey")?, "users.pubkey")
+        })
+        .collect()
+}
+
 /// `upsert`: inserts the row or updates the fields the patch carries. `balance` and
 /// `created_at` are never touched.
 pub(crate) async fn upsert<'e, E>(executor: E, patch: &UserPatch) -> Result<u64, StorageError>

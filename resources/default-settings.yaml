@@ -112,6 +112,9 @@ nip43:
   # Pubkeys allowed to request invite codes. Empty means any authenticated pubkey
   # may request one; non-empty restricts minting to the listed pubkeys.
   inviteRequestWhitelist: []
+  # Publish the relay-signed kind-13534 membership list after every join, leave or
+  # vanish. Off by default because it makes every member's pubkey public.
+  publishMembershipList: false
 nip45:
   enabled: true
 nip50:

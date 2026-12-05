@@ -52,6 +52,7 @@ fn nip43_defaults_are_the_capture_mint_defaults() {
         "nip43.inviteRequestWhitelist",
         Value::Sequence(vec![]),
     );
+    assert_value(&defaults, "nip43.publishMembershipList", boolean(false));
 }
 
 #[test]

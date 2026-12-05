@@ -90,6 +90,8 @@ impl EventStrategy for LeaveRequestStrategy {
 
             context.stores.users.revoke_admission(&event.pubkey).await?;
 
+            crate::nip43_membership::publish_membership_list(context).await;
+
             context.send_ok(event.id, true, "", None);
 
             Ok(())

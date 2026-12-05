@@ -611,6 +611,32 @@ impl EventRepository for InMemoryEventRepository {
         })
     }
 
+    /// The slot read: the newest row of `(pubkey, kind)`, smallest id on a tie, deleted or not.
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        pubkey: &'a Pubkey,
+        kind: Kind,
+    ) -> StorageFuture<'a, Option<ReconciliationItem>> {
+        Box::pin(async move {
+            Ok(self
+                .records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .filter(|record| record.event.pubkey == *pubkey && record.event.kind == kind)
+                .max_by(|left, right| {
+                    left.event
+                        .created_at
+                        .cmp(&right.event.created_at)
+                        .then_with(|| right.event.id.cmp(&left.event.id))
+                })
+                .map(|record| ReconciliationItem {
+                    created_at: record.event.created_at,
+                    event_id: record.event.id,
+                }))
+        })
+    }
+
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
         pubkey: &'a Pubkey,
@@ -952,6 +978,11 @@ impl InMemoryUserRepository {
 impl UserRepository for InMemoryUserRepository {
     fn find_by_pubkey<'a>(&'a self, _pubkey: &'a Pubkey) -> StorageFuture<'a, Option<User>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// This double answers no users, like its other reads.
+    fn find_admitted_pubkeys<'a>(&'a self, _limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
