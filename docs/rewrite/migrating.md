@@ -177,6 +177,46 @@ no Postgres exists here: its sentence above is a code reading
 (`crates/nostream-cli/src/commands/migrate.rs:163-171`), not a transcript, and the resume path
 rests on the manifest's fields (`:7-10`, `:427-436`).
 
+## What a copy prints
+
+The copy prints as it goes, on stdout, and the closing lines come last. The formats below are
+ADR 0013's D13, taken from the in-process harness
+(`crates/nostream-cli/tests/migrate_cli.rs`), not from a terminal transcript: no Postgres
+exists in this sandbox to copy.
+
+For every incomplete table the manifest records progress for, before its first read:
+
+```
+Resuming {table} from {rows}/{source_rows} rows, after {cursor}
+```
+
+and for a table's first batch, each crossing of 100 000 rows, the read that completes it, and
+the one read of an empty table:
+
+```
+{table}: {rows}/{source_rows} rows, after {cursor}
+```
+
+`{cursor}` is the manifest's `after` in hex, `none` before a table's first batch, and
+`after redacted` for `invite_codes`, whose cursor is the invite code itself (ADR 0013, D5).
+
+The closing block is four lines, in this order:
+
+```
+Migrated {total} rows in {ms} ms
+Events throughput: {rate} events/s
+Store: {path}
+Migration total: {rows} rows ({total} this run)
+```
+
+The first three are ADR 0013 D8's and D6's; the last is the migration's own total, the sum the
+manifest's entries carry, beside this run's count. `{total}` is this run's own row count — D8's —
+and the last line's `{rows}` is the migration's sum.
+
+A closed stdout (`… | head`) ends the copy at the first progress line that fails to write, with
+exit 1 and `Migration failed: unable to write the migration's output: …`; the manifest keeps
+every batch that was durable, so re-running the same command resumes.
+
 ## Verify
 
 `--verify` reads the store and compares it to the manifest, table by table, and to the source
@@ -223,7 +263,7 @@ short-page case is an executing test — `a_short_page_from_the_source_is_refuse
 `crates/nostream-cli/tests/migrate_cli.rs` — so a cursor or checksum regression that truncates a
 table reaches the cutover as a failure. [#1314](https://github.com/cameri/nostream/issues/1314),
 which recorded that neither the copy loop nor the verify loop had an executing test, no longer
-describes this tree: the copy and verify passes are driven by the 50 tests in that file.
+describes this tree: the copy and verify passes are driven by the 53 tests in that file.
 
 Two refusals guard the manifest's shape before any table is scanned — the format one applies to
 the copy arm too, and what it means for an interrupted run is §Resume's:

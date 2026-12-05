@@ -645,6 +645,244 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
 }
 
 // ---------------------------------------------------------------------------------------
+// D13: the copy reports progress as it goes.
+// ---------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_copy_over_two_tables_prints_progress_before_the_closing_lines() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let all = source_rows();
+    let dvm = rows_of(&all, MigratedTable::DvmJobs);
+    let events = rows_of(&all, MigratedTable::Events);
+    let j1 = hex::encode(dvm[0].key());
+    let j2 = hex::encode(dvm[1].key());
+    let e1 = hex::encode(events[0].key());
+    let e2 = hex::encode(events[1].key());
+    let mut rows = dvm[..2].to_vec();
+    rows.extend(events[..2].iter().cloned());
+    let options = options(directory.path(), 1);
+
+    let mut out = Vec::new();
+    migrate::migrate_with(
+        &StubSource::new(rows),
+        &target,
+        &options.target,
+        &options,
+        &mut out,
+    )
+    .await
+    .expect("the copy succeeds");
+
+    let text = output_text(out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines.len(),
+        15,
+        "eleven progress lines and then the four closing lines"
+    );
+    assert_eq!(lines[0], format!("dvm_jobs: 1/2 rows, after {j1}"));
+    assert_eq!(lines[1], format!("dvm_jobs: 2/2 rows, after {j2}"));
+    assert_eq!(lines[2], format!("events: 1/2 rows, after {e1}"));
+    assert_eq!(lines[3], format!("events: 2/2 rows, after {e2}"));
+    assert_eq!(
+        &lines[4..11],
+        &[
+            "invite_codes: 0/0 rows, after none",
+            "invoices: 0/0 rows, after none",
+            "nip05_verifications: 0/0 rows, after none",
+            "notification_delivery_log: 0/0 rows, after none",
+            "notification_outbox: 0/0 rows, after none",
+            "reports: 0/0 rows, after none",
+            "users: 0/0 rows, after none",
+        ],
+        "the seven empty tables each report once"
+    );
+    assert!(
+        lines[11].starts_with("Migrated 4 rows in ") && lines[11].ends_with(" ms"),
+        "{}",
+        lines[11]
+    );
+    assert!(
+        lines[12].starts_with("Events throughput: ") && lines[12].ends_with(" events/s"),
+        "{}",
+        lines[12]
+    );
+    assert_eq!(
+        lines[13],
+        format!(
+            "Store: {}",
+            std::fs::canonicalize(directory.path().join("lmdb"))
+                .expect("the store exists")
+                .display()
+        )
+    );
+    assert_eq!(lines[14], "Migration total: 4 rows (4 this run)");
+    assert!(
+        !text.lines().any(|line| line.starts_with("Resuming ")),
+        "a fresh run resumes nothing"
+    );
+    assert!(text.ends_with('\n'), "the total line ends the stream");
+}
+
+#[tokio::test]
+async fn an_invite_code_cursor_is_never_printed() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let options = options(directory.path(), 1);
+
+    let mut out = Vec::new();
+    migrate::migrate_with(
+        &StubSource::new(source_rows()),
+        &target,
+        &options.target,
+        &options,
+        &mut out,
+    )
+    .await
+    .expect("the copy succeeds");
+
+    let text = output_text(out);
+    let invite_lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("invite_codes: "))
+        .collect();
+    assert_eq!(
+        invite_lines.len(),
+        2,
+        "the first batch and the completing read"
+    );
+    assert_eq!(invite_lines[0], "invite_codes: 1/3 rows, after redacted");
+    assert_eq!(invite_lines[1], "invite_codes: 3/3 rows, after redacted");
+
+    for seed in 1..=3 {
+        let code = invite(seed).code;
+        assert!(
+            !text.contains(hex::encode(code.as_bytes()).as_str()),
+            "the invite code's hex reached the output: {code}"
+        );
+        assert!(
+            !text.contains(code.as_str()),
+            "the invite code itself reached the output: {code}"
+        );
+    }
+
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines.len(),
+        22,
+        "eighteen progress lines and then the four closing lines"
+    );
+    assert!(
+        lines[18].starts_with("Migrated 27 rows in "),
+        "{}",
+        lines[18]
+    );
+    assert!(
+        lines[19].starts_with("Events throughput: "),
+        "{}",
+        lines[19]
+    );
+    assert!(lines[20].starts_with("Store: "), "{}", lines[20]);
+    assert_eq!(lines[21], "Migration total: 27 rows (27 this run)");
+
+    assert_eq!(
+        manifest(directory.path())["tables"]["invite_codes"]["after"],
+        hex::encode(invite(3).code.as_bytes()),
+        "the redaction is in the output only; the manifest still records the real cursor"
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_invite_code_table_redacts_its_resumed_cursor() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let options = options(directory.path(), 1);
+
+    // The interrupted run: dvm_jobs (empty) and events complete, then the seventh read fails
+    // after invite_codes' first row. The tables after it are never reached.
+    let all = source_rows();
+    let mut partial = rows_of(&all, MigratedTable::Events);
+    partial.extend(rows_of(&all, MigratedTable::InviteCodes));
+    let error = migrate::migrate_with(
+        &StubSource::failing_at(partial, 6),
+        &target,
+        &options.target,
+        &options,
+        &mut Vec::new(),
+    )
+    .await
+    .expect_err("the seventh read fails");
+    assert!(matches!(error, nostream_cli::CliError::MigrateResumable(_)));
+    let interrupted = manifest(directory.path());
+    assert_eq!(interrupted["tables"]["invite_codes"]["rows"], 1);
+    assert_eq!(interrupted["tables"]["invite_codes"]["complete"], false);
+
+    // The resumed run over the full source: the six tables the interrupted run never reached are
+    // incomplete, so it copies them too; `events` is complete and skipped, and its rows stay in
+    // the manifest's total.
+    let resumed = StubSource::new(source_rows());
+    let mut out = Vec::new();
+    migrate::migrate_with(&resumed, &target, &options.target, &options, &mut out)
+        .await
+        .expect("the resumed run succeeds");
+
+    let text = output_text(out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines.len(),
+        18,
+        "a resume line, thirteen progress lines and the four closing lines"
+    );
+    assert_eq!(
+        lines[0], "Resuming invite_codes from 1/3 rows, after redacted",
+        "the resumed cursor is redacted on the resume line too"
+    );
+    assert_eq!(lines[1], "invite_codes: 3/3 rows, after redacted");
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("invite_codes: "))
+            .count(),
+        1,
+        "the batches writing the second and third codes print nothing"
+    );
+    assert!(
+        !text.contains(hex::encode(invite(1).code.as_bytes()).as_str()),
+        "the cursor the run resumed from reached the output"
+    );
+    assert!(
+        !text.contains("code-"),
+        "no invite code, and no prefix of one, reached the output"
+    );
+    assert!(
+        lines[14].starts_with("Migrated 20 rows in "),
+        "{}",
+        lines[14]
+    );
+    assert!(
+        lines[15].starts_with("Events throughput: "),
+        "{}",
+        lines[15]
+    );
+    assert!(lines[16].starts_with("Store: "), "{}", lines[16]);
+    assert_eq!(
+        lines[17], "Migration total: 24 rows (20 this run)",
+        "the total includes events' 3 rows, which this run never visited"
+    );
+    assert_eq!(
+        manifest(directory.path())["tables"]["invite_codes"]["after"],
+        hex::encode(invite(3).code.as_bytes()),
+        "the manifest still records the real cursor after the resumed run"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
 // AC3: resume.
 // ---------------------------------------------------------------------------------------
 
@@ -721,6 +959,33 @@ async fn an_interrupted_run_resumes_to_the_clean_run_manifest() {
     // 3. The resumed run lands on the clean run's manifest, byte for byte.
     assert_eq!(output.exit_code, 0);
     assert_eq!(manifest_bytes(directory.path()), clean);
+
+    // 4. The resumed run says which table it continues and from which cursor, and prints the
+    // manifest's total beside its own.
+    let text = output_text(out);
+    let resuming: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("Resuming "))
+        .collect();
+    assert_eq!(resuming.len(), 1, "one table records progress");
+    assert_eq!(
+        resuming[0],
+        format!(
+            "Resuming dvm_jobs from 1/3 rows, after {}",
+            hex::encode(dvm_job(1).id.as_bytes())
+        ),
+        "the resume line names the table, its counts and the cursor it continues from"
+    );
+    assert_eq!(
+        text.lines().next(),
+        Some(resuming[0]),
+        "the resume line comes before the first batch's"
+    );
+    assert_eq!(
+        text.lines().last(),
+        Some("Migration total: 27 rows (26 this run)"),
+        "the total is the manifest's, beside this run's, and ends the stream"
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1214,13 +1479,15 @@ fn indexed_event(index: u64) -> MigrationRow {
     MigrationRow::Event(record)
 }
 
-/// The two summary lines, parsed.
+/// The closing block, parsed: the three lines the run has always printed plus the migration's
+/// total. Read from the end of the stream, so the progress lines before them do not have to be
+/// counted, and a line landing after the total fails the last line's shape.
 fn summary(text: &str) -> (u64, u64, u64, String) {
-    let mut lines = text.lines();
-    let first = lines.next().expect("the rows line");
-    let second = lines.next().expect("the throughput line");
+    let mut lines = text.lines().rev();
+    let fourth = lines.next().expect("the migration total line");
     let third = lines.next().expect("the store line");
-    assert_eq!(lines.next(), None, "exactly three summary lines");
+    let second = lines.next().expect("the throughput line");
+    let first = lines.next().expect("the rows line");
 
     let (rows_text, rest) = first
         .strip_prefix("Migrated ")
@@ -1231,14 +1498,29 @@ fn summary(text: &str) -> (u64, u64, u64, String) {
         .strip_prefix("Events throughput: ")
         .and_then(|rest| rest.strip_suffix(" events/s"))
         .expect("the throughput line's shape");
-
     let store = third
         .strip_prefix("Store: ")
         .expect("the store line's shape")
         .to_owned();
+    let (migrated_text, this_run_text) = fourth
+        .strip_prefix("Migration total: ")
+        .and_then(|rest| rest.split_once(" rows ("))
+        .and_then(|(migrated, rest)| {
+            rest.strip_suffix(" this run)")
+                .map(|this_run| (migrated, this_run))
+        })
+        .expect("the migration total line's shape");
+
+    let rows: u64 = rows_text.parse().expect("a row count");
+    let _migrated: u64 = migrated_text.parse().expect("the migration's total");
+    assert_eq!(
+        this_run_text.parse::<u64>().expect("this run's count"),
+        rows,
+        "the total line's own count is the rows line's"
+    );
 
     (
-        rows_text.parse().expect("a row count"),
+        rows,
         ms_text.parse().expect("a millisecond count"),
         rate_text.parse().expect("a rate"),
         store,

@@ -19,7 +19,7 @@ is a filtered query — and every write is shaped like "a new row now": `create`
 inserts mint fresh ids. A trait-only copy would be both lossy and partial, which is the one
 thing a cutover tool must not be.
 
-This document records the twelve decisions the tool rests on, each with the reason it was
+This document records the thirteen decisions the tool rests on, each with the reason it was
 taken.
 
 ## The copy goes through a migration-only seam (D1)
@@ -267,6 +267,9 @@ Migrated {total} rows in {ms} ms
 Events throughput: {rate} events/s
 ```
 
+D13 adds progress lines before this block and a total line after the `Store:` line; within the
+block these two are unchanged and first.
+
 `total` is the rows this invocation wrote, and the rate is `events * 1000 / max(ms, 1)` over
 the `events` table only. Both numbers are plain digits so a reader can recompute the rate
 exactly, and the rate comes from the same integers that were printed.
@@ -315,6 +318,44 @@ fails with the driver's error rather than being repaired in place.
 
 A read that repaired its source would be a second writer on a live relay's database and
 would make a failed run something an operator has to undo.
+
+## Progress is reported as it happens (D13)
+
+A copy that prints nothing until its last row cannot be told from a hung one, so the copy
+prints one line per table as it moves, on the same stream as its summary:
+
+```
+Resuming {table} from {rows}/{source_rows} rows, after {cursor}
+{table}: {rows}/{source_rows} rows, after {cursor}
+```
+
+The first is printed once per incomplete table the manifest records progress for, before that
+first read; it is what tells a resumed run which table it continues and from which key. The
+second is printed after the manifest write for a table's first batch, for a batch that carries
+the table's row count across a multiple of 100 000 rows, for the read that completes it, and
+for a table the source holds no rows in — never before the write, so the numbers on the line
+are the ones a resume would read. `rows` and `source_rows` are the manifest's two counts and
+the cursor is the manifest's `after` in its hexadecimal spelling. Whether a table's key is a
+credential is decided beside `name()` and `key()` (`MigratedTable::key_is_credential`), so a
+table added there must decide before it can print: `invite_codes`' cursor is the invite code
+itself (D5), so its lines print `after redacted`; a table with no cursor yet prints `after none`.
+
+The summary gains one line after `Store:`, which is the migration's own total rather than this
+run's:
+
+```
+Migration total: {rows} rows ({total} this run)
+```
+
+`rows` is the sum the manifest's nine entries carry and `total` is D8's. No field is added to
+the manifest (D7): the total is a sum over entries it already holds. D8's two lines are
+unchanged, keep their text, and stay first in this closing block.
+
+A write to a closed stdout now ends the copy at the first progress line rather than after its
+last row: the failure is an `io::Error` like any other and exits 1, the manifest keeps every
+batch that was durable, and the next run resumes. `import` takes the opposite policy — it keeps
+copying and reports the failed write at the end — so the difference here is deliberate: the
+copy stops at the line that failed, as it already does when a batch's own write fails.
 
 ## What this record does not decide
 
