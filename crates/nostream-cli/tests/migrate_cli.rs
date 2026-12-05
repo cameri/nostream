@@ -824,24 +824,9 @@ async fn a_resumed_invite_code_table_redacts_its_resumed_cursor() {
     assert_eq!(interrupted["tables"]["invite_codes"]["rows"], 1);
     assert_eq!(interrupted["tables"]["invite_codes"]["complete"], false);
 
-    // Mark the tables the interrupted run never reached as the completed empty tables it would
-    // have recorded, so the resumed run visits invite_codes alone — the state the criterion is
-    // about. Their rows stay zero, so the migration's total is events' 3 plus invite_codes' 3.
-    // shortcut: the manifest is staged here rather than reached by real runs, because
-    // `invite_codes` is copied third, so no interruption inside it leaves the later tables
-    // complete; upgrade when a resume fixture can build the state through copies alone.
-    let mut staged = interrupted;
-    for table in MigratedTable::ALL {
-        if table != MigratedTable::InviteCodes {
-            staged["tables"][table.name()]["complete"] = json!(true);
-        }
-    }
-    std::fs::write(
-        directory.path().join("migration-manifest.json"),
-        serde_json::to_vec(&staged).expect("the manifest serialises"),
-    )
-    .expect("the manifest is rewritten");
-
+    // The resumed run over the full source: the six tables the interrupted run never reached are
+    // incomplete, so it copies them too; `events` is complete and skipped, and its rows stay in
+    // the manifest's total.
     let resumed = StubSource::new(source_rows());
     let mut out = Vec::new();
     migrate::migrate_with(&resumed, &target, &options.target, &options, &mut out)
@@ -852,8 +837,8 @@ async fn a_resumed_invite_code_table_redacts_its_resumed_cursor() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines.len(),
-        6,
-        "a resume line, a completing line and the four closing lines"
+        18,
+        "a resume line, thirteen progress lines and the four closing lines"
     );
     assert_eq!(
         lines[0], "Resuming invite_codes from 1/3 rows, after redacted",
@@ -875,12 +860,20 @@ async fn a_resumed_invite_code_table_redacts_its_resumed_cursor() {
         !text.contains("code-"),
         "no invite code, and no prefix of one, reached the output"
     );
-    assert!(lines[2].starts_with("Migrated 2 rows in "), "{}", lines[2]);
-    assert!(lines[3].starts_with("Events throughput: "), "{}", lines[3]);
-    assert!(lines[4].starts_with("Store: "), "{}", lines[4]);
+    assert!(
+        lines[14].starts_with("Migrated 20 rows in "),
+        "{}",
+        lines[14]
+    );
+    assert!(
+        lines[15].starts_with("Events throughput: "),
+        "{}",
+        lines[15]
+    );
+    assert!(lines[16].starts_with("Store: "), "{}", lines[16]);
     assert_eq!(
-        lines[5], "Migration total: 6 rows (2 this run)",
-        "the total counts events, which this run never visited"
+        lines[17], "Migration total: 24 rows (20 this run)",
+        "the total includes events' 3 rows, which this run never visited"
     );
     assert_eq!(
         manifest(directory.path())["tables"]["invite_codes"]["after"],
