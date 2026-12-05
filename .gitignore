@@ -56,5 +56,8 @@ coverage-report/
 # graphify code-graph output (regenerated, ~4 MB per run)
 graphify-out/
 
+# Rust build output (cargo writes this at the workspace root; ~5 GB after a release build)
+/target/
+
 # TLS certificates and private keys the nginx compose file mounts
 nginx/ssl/
