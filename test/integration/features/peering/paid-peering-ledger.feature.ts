@@ -167,6 +167,7 @@ Before({ tags: '@paid-peering-ledger' }, function (this: World<Record<string, an
   this.parameters.peeringPeerPubkeys = []
   this.parameters.peeringInvoiceIds = []
   this.parameters.peeringUserPubkeys = []
+  this.parameters.peeringBacklogPeers = []
   this.parameters.peeringEvents = []
   this.parameters.peeringNotifications = []
   this.parameters.peeringEventCreates = 0
@@ -200,12 +201,22 @@ After({ tags: '@paid-peering-ledger' }, async function (this: World<Record<strin
 
   try {
     if (db && peers.length > 0) {
-      await db('peering_payments')
-        .whereIn(
-          'peer_pubkey',
-          peers.map((peer) => Buffer.from(peer, 'hex')),
-        )
-        .delete()
+      const peerPubkeys = peers.map((peer) => Buffer.from(peer, 'hex'))
+      // Collect the invoices from the rows before deleting them: a failed assertion in a
+      // scenario must not leave the invoices it minted behind in the test database.
+      const billed = await db('peering_payments')
+        .whereIn('peer_pubkey', peerPubkeys)
+        .select('current_invoice_id', 'renewal_invoice_id')
+
+      for (const row of billed) {
+        for (const invoiceId of [row.current_invoice_id, row.renewal_invoice_id]) {
+          if (typeof invoiceId === 'string' && !invoices.includes(invoiceId)) {
+            invoices.push(invoiceId)
+          }
+        }
+      }
+
+      await db('peering_payments').whereIn('peer_pubkey', peerPubkeys).delete()
     }
     if (db && invoices.length > 0) {
       await db('invoices').whereIn('id', invoices).delete()
@@ -237,6 +248,7 @@ After({ tags: '@paid-peering-ledger' }, async function (this: World<Record<strin
     this.parameters.peeringPeerPubkeys = []
     this.parameters.peeringInvoiceIds = []
     this.parameters.peeringUserPubkeys = []
+    this.parameters.peeringBacklogPeers = []
     this.parameters.peeringInvoice = undefined
     this.parameters.peeringPeer = undefined
     this.parameters.peeringFirstPeriodEnd = undefined
@@ -287,10 +299,10 @@ Then(
     expect(listed.some((payment) => payment.peerPubkey === peer)).to.equal(true)
 
     const before = new Date(Date.now() + 2 * seconds * 1000)
-    const due = await repository.findDueForRenewal(before, 10, 0)
+    const due = await repository.findDueForRenewal(before, 10)
     expect(due.some((payment) => payment.peerPubkey === peer)).to.equal(true)
 
-    const ended = await repository.findPeriodEnded(before, 10, 0)
+    const ended = await repository.findPeriodEnded(before, 10)
     expect(ended.some((payment) => payment.peerPubkey === peer)).to.equal(true)
   },
 )
@@ -344,6 +356,68 @@ Then(
     const access = await billing.getAccess(peer)
     expect(access.allowed).to.equal(true)
     expect(access.status).to.equal('renewal_pending')
+  },
+)
+
+When(
+  'a peering renewal backlog of {int} peers is due',
+  async function (this: World<Record<string, any>>, count: number) {
+    const db = this.parameters.peeringDb
+    const now = new Date()
+    const peers = Array.from({ length: count }, () => randomPeer())
+
+    for (const peer of peers) {
+      this.parameters.peeringPeerPubkeys.push(peer)
+      this.parameters.peeringUserPubkeys.push(peer)
+    }
+
+    await db('users')
+      .insert(peers.map((peer) => ({ pubkey: Buffer.from(peer, 'hex') })))
+      .onConflict('pubkey')
+      .ignore()
+    await db('peering_payments').insert(
+      peers.map((peer) => ({
+        peer_pubkey: Buffer.from(peer, 'hex'),
+        direction: 'sell',
+        status: 'active',
+        period_start: new Date(now.getTime() - TERM_SECONDS * 1000),
+        // Running, but inside the renewal lead: the ended-period sweep must not own it.
+        period_end: new Date(now.getTime() + 60_000),
+        term_amount_msats: TERM_MSATS.toString(),
+        term_period_seconds: TERM_SECONDS,
+        created_at: now,
+        updated_at: now,
+      })),
+    )
+
+    this.parameters.peeringBacklogPeers = peers
+  },
+)
+
+Then(
+  'the lifecycle renews every peer in the backlog',
+  async function (this: World<Record<string, any>>) {
+    const billing = this.parameters.peeringBillingService as PeeringBillingService
+    const db = this.parameters.peeringDb
+    const peers: string[] = this.parameters.peeringBacklogPeers ?? []
+
+    // One pass reads at most SWEEP_PAGE_SIZE rows per page; the backlog is larger than one page.
+    const changed = await billing.processLifecycle(new Date())
+    expect(changed).to.be.greaterThanOrEqual(peers.length)
+
+    for (const peer of peers) {
+      const row = await peerRow(this, peer)
+      expect(row.status, `peer ${peer} was not renewed`).to.equal('renewal_pending')
+      expect(row.renewal_invoice_id, `peer ${peer} has no renewal invoice`).to.be.a('string')
+    }
+
+    const renewed = await db('peering_payments')
+      .whereIn(
+        'peer_pubkey',
+        peers.map((peer) => Buffer.from(peer, 'hex')),
+      )
+      .where('status', 'renewal_pending')
+    expect(renewed).to.have.length(peers.length)
   },
 )
 

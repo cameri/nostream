@@ -721,5 +721,123 @@ describe('PeeringBillingService', () => {
 
       expect(await service.processLifecycle(now)).to.equal(3)
     })
+
+    it('renews every due peer instead of re-reading the first page', async () => {
+      const peerAt = (index: number): string => index.toString(16).padStart(2, '0').repeat(32)
+      // Due inside the renewal lead but not yet ended: the ended sweep owns expired rows.
+      const periodEnd = new Date(now.getTime() + 86_400_000)
+      const due = Array.from({ length: 25 }, (_, index) =>
+        payment({
+          peerPubkey: peerAt(index),
+          status: PeeringPaymentStatus.ACTIVE,
+          periodEnd,
+        }),
+      )
+
+      // Mirrors the repository: ordered by (period_end, peer_pubkey), resumed after the cursor.
+      paymentRepository.findDueForRenewal.callsFake(
+        async (
+          _before: Date,
+          limit: number,
+          after?: { periodEnd: Date; peerPubkey: string },
+        ) => {
+          const sorted = [...due].sort(
+            (left, right) =>
+              (left.periodEnd as Date).getTime() - (right.periodEnd as Date).getTime() ||
+              left.peerPubkey.localeCompare(right.peerPubkey),
+          )
+          const start = after
+            ? sorted.findIndex(
+                (row) =>
+                  (row.periodEnd as Date).getTime() > after.periodEnd.getTime() ||
+                  ((row.periodEnd as Date).getTime() === after.periodEnd.getTime() &&
+                    row.peerPubkey > after.peerPubkey),
+              )
+            : 0
+          const from = start === -1 ? sorted.length : start
+
+          return sorted.slice(from, from + limit)
+        },
+      )
+      paymentRepository.findPeriodEnded.resolves([])
+      const renewed: string[] = []
+      sandbox.stub(service, 'ensureInvoice').callsFake(async (peerPubkey: string) => {
+        renewed.push(peerPubkey)
+
+        return invoice()
+      })
+
+      const changed = await service.processLifecycle(now)
+
+      expect(renewed).to.have.length(25)
+      expect(new Set(renewed).size).to.equal(25)
+      expect(changed).to.equal(25)
+      // The second page starts behind the tenth row, not at the same offset again.
+      expect(paymentRepository.findDueForRenewal.secondCall.args[2]).to.deep.include({
+        peerPubkey: peerAt(9),
+      })
+    })
+
+    it('stops after an empty page instead of re-reading it', async () => {
+      paymentRepository.findDueForRenewal.resolves([])
+      paymentRepository.findPeriodEnded.resolves([])
+      sandbox.stub(service, 'processLapses').resolves(0)
+
+      expect(await service.processLifecycle(now)).to.equal(0)
+      expect(paymentRepository.findDueForRenewal).to.have.been.calledOnce
+    })
+
+    it('carries the cursor into the next pass when a pass runs out of pages', async () => {
+      const peerAt = (index: number): string => index.toString(16).padStart(4, '0').repeat(16)
+      const periodEnd = new Date(now.getTime() + 86_400_000)
+      const due = Array.from({ length: 150 }, (_, index) =>
+        payment({
+          peerPubkey: peerAt(index),
+          status: PeeringPaymentStatus.ACTIVE,
+          periodEnd,
+        }),
+      )
+
+      paymentRepository.findDueForRenewal.callsFake(
+        async (
+          _before: Date,
+          limit: number,
+          after?: { periodEnd: Date; peerPubkey: string },
+        ) => {
+          const sorted = [...due].sort(
+            (left, right) =>
+              (left.periodEnd as Date).getTime() - (right.periodEnd as Date).getTime() ||
+              left.peerPubkey.localeCompare(right.peerPubkey),
+          )
+          const start = after
+            ? sorted.findIndex(
+                (row) =>
+                  (row.periodEnd as Date).getTime() > after.periodEnd.getTime() ||
+                  ((row.periodEnd as Date).getTime() === after.periodEnd.getTime() &&
+                    row.peerPubkey > after.peerPubkey),
+              )
+            : 0
+          const from = start === -1 ? sorted.length : start
+
+          return sorted.slice(from, from + limit)
+        },
+      )
+      paymentRepository.findPeriodEnded.resolves([])
+      const renewed: string[] = []
+      sandbox.stub(service, 'ensureInvoice').callsFake(async (peerPubkey: string) => {
+        renewed.push(peerPubkey)
+
+        return invoice()
+      })
+
+      // One pass is capped at SWEEP_PAGE_SIZE * SWEEP_MAX_PAGES rows.
+      await service.processLifecycle(now)
+      expect(renewed).to.have.length(100)
+
+      // The next pass continues behind the last row the first one read.
+      await service.processLifecycle(now)
+      expect(renewed).to.have.length(150)
+      expect(new Set(renewed).size).to.equal(150)
+    })
   })
 })

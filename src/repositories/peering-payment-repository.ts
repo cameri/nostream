@@ -1,6 +1,6 @@
 import { DatabaseClient, Pubkey } from '../@types/base'
 import { DBPeeringPayment, PeeringPayment, PeeringPaymentDirection, PeeringPaymentStatus } from '../@types/peering'
-import { IPeeringPaymentRepository } from '../@types/repositories'
+import { IPeeringPaymentRepository, PeeringPaymentCursor } from '../@types/repositories'
 import { createLogger } from '../factories/logger-factory'
 import { fromDBPeeringPayment, toBuffer } from '../utils/transform'
 
@@ -108,31 +108,62 @@ export class PeeringPaymentRepository implements IPeeringPaymentRepository {
     return rows.map(fromDBPeeringPayment)
   }
 
-  public async findDueForRenewal(before: Date, limit: number, offset: number): Promise<PeeringPayment[]> {
-    const rows = await this.dbClient<DBPeeringPayment>('peering_payments')
+  public async findDueForRenewal(
+    before: Date,
+    limit: number,
+    after?: PeeringPaymentCursor,
+  ): Promise<PeeringPayment[]> {
+    const rows = await this.pageEndingBy(this.dbClient, before, limit, after)
+
+    return rows.map(fromDBPeeringPayment)
+  }
+
+  public async findPeriodEnded(
+    now: Date,
+    limit: number,
+    after?: PeeringPaymentCursor,
+  ): Promise<PeeringPayment[]> {
+    const rows = await this.pageEndingBy(this.dbClient, now, limit, after)
+
+    logger('found %d peering period end(s)', rows.length)
+
+    return rows.map(fromDBPeeringPayment)
+  }
+
+  /**
+   * One page of relationships whose period ends by `before`, ordered by
+   * `(period_end, peer_pubkey)`. The ordering is part of the contract: the sweep resumes
+   * after the last row of the page, so it must be total and stable even when rows leave
+   * the result set between pages.
+   */
+  private async pageEndingBy(
+    client: DatabaseClient,
+    before: Date,
+    limit: number,
+    after?: PeeringPaymentCursor,
+  ): Promise<DBPeeringPayment[]> {
+    const query = client<DBPeeringPayment>('peering_payments')
       .where('direction', PeeringPaymentDirection.SELL)
       .whereIn('status', [PeeringPaymentStatus.ACTIVE, PeeringPaymentStatus.RENEWAL_PENDING])
       .whereNotNull('period_end')
       .where('period_end', '<=', before)
       .orderBy('period_end', 'asc')
-      .offset(offset)
+      .orderBy('peer_pubkey', 'asc')
       .limit(limit)
 
-    return rows.map(fromDBPeeringPayment)
-  }
+    if (after) {
+      const cursorPubkey = toBuffer(after.peerPubkey)
+      query.where((builder) =>
+        builder
+          .where('period_end', '>', after.periodEnd)
+          .orWhere((samePeriod) =>
+            samePeriod
+              .where('period_end', '=', after.periodEnd)
+              .andWhere('peer_pubkey', '>', cursorPubkey),
+          ),
+      )
+    }
 
-  public async findPeriodEnded(now: Date, limit: number, offset: number): Promise<PeeringPayment[]> {
-    const rows = await this.dbClient<DBPeeringPayment>('peering_payments')
-      .where('direction', PeeringPaymentDirection.SELL)
-      .whereIn('status', [PeeringPaymentStatus.ACTIVE, PeeringPaymentStatus.RENEWAL_PENDING])
-      .whereNotNull('period_end')
-      .where('period_end', '<=', now)
-      .orderBy('period_end', 'asc')
-      .offset(offset)
-      .limit(limit)
-
-    logger('found %d peering period end(s)', rows.length)
-
-    return rows.map(fromDBPeeringPayment)
+    return query
   }
 }

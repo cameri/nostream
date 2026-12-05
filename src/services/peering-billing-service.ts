@@ -2,7 +2,12 @@ import { DatabaseClient, Pubkey } from '../@types/base'
 import { Invoice, InvoicePurpose, InvoiceStatus } from '../@types/invoice'
 import { OperatorNotificationEventType } from '../@types/operator-notifications'
 import { PeeringAccess, PeeringPayment, PeeringPaymentStatus, PeeringTermSnapshot } from '../@types/peering'
-import { IInvoiceRepository, INotificationOutboxRepository, IPeeringPaymentRepository } from '../@types/repositories'
+import {
+  IInvoiceRepository,
+  INotificationOutboxRepository,
+  IPeeringPaymentRepository,
+  PeeringPaymentCursor,
+} from '../@types/repositories'
 import { IPaymentsService, IPeeringBillingService } from '../@types/services'
 import { Settings } from '../@types/settings'
 import { Transaction } from '../database/transaction'
@@ -27,7 +32,10 @@ const isExpiredAt = (invoice: Invoice, now: Date): boolean =>
   invoice.expiresAt instanceof Date && invoice.expiresAt.getTime() <= now.getTime()
 
 export class PeeringBillingService implements IPeeringBillingService {
-  private readonly cursors = { renewal: 0, ended: 0 }
+  private readonly cursors: Record<'renewal' | 'ended', PeeringPaymentCursor | undefined> = {
+    renewal: undefined,
+    ended: undefined,
+  }
 
   public constructor(
     private readonly dbClient: DatabaseClient,
@@ -339,7 +347,7 @@ export class PeeringBillingService implements IPeeringBillingService {
 
     return this.sweep(
       'ended',
-      (limit, offset) => this.peeringPaymentRepository.findPeriodEnded(now, limit, offset),
+      (limit, after) => this.peeringPaymentRepository.findPeriodEnded(now, limit, after),
       (payment) => this.handlePeriodEnded(payment.peerPubkey, now),
     )
   }
@@ -363,11 +371,11 @@ export class PeeringBillingService implements IPeeringBillingService {
 
     const renewalChanged = await this.sweep(
       'renewal',
-      (limit, offset) =>
+      (limit, after) =>
         this.peeringPaymentRepository.findDueForRenewal(
           new Date(now.getTime() + PEERING_RENEWAL_LEAD_SECONDS * 1000),
           limit,
-          offset,
+          after,
         ),
       async (payment) => {
         // The ended-period sweep owns already-ended rows; issuing a renewal for one
@@ -487,40 +495,50 @@ export class PeeringBillingService implements IPeeringBillingService {
     await this.enqueueFailed(invoice, 'expired')
   }
 
+  /**
+   * Runs one lifecycle pass in pages of `SWEEP_PAGE_SIZE`, resuming after the last row it
+   * read rather than after the rows it could not handle.
+   *
+   * A handled renewal keeps its `period_end` and only gains a `renewal_invoice_id`, so it
+   * stays in the query that found it. Counting skipped rows as an offset therefore never
+   * moved past it: a pass re-read the same first page and every peer behind it was starved.
+   * The cursor is `(period_end, peer_pubkey)` — the query's own ordering — so a row that
+   * stays behind cannot hold the rest of the list back, and a row that leaves the result
+   * set cannot make the next page miss one.
+   */
   private async sweep(
     name: 'renewal' | 'ended',
-    find: (limit: number, offset: number) => Promise<PeeringPayment[]>,
+    find: (limit: number, after?: PeeringPaymentCursor) => Promise<PeeringPayment[]>,
     handle: (payment: PeeringPayment) => Promise<boolean>,
   ): Promise<number> {
     let changed = 0
-    let skipped = this.cursors[name]
-    let reachedEnd = false
+    let cursor = this.cursors[name]
 
     for (let page = 0; page < SWEEP_MAX_PAGES; page++) {
-      const payments = await find(SWEEP_PAGE_SIZE, skipped)
+      const payments = await find(SWEEP_PAGE_SIZE, cursor)
 
       for (const payment of payments) {
-        let handled = false
         try {
-          handled = await handle(payment)
+          if (await handle(payment)) {
+            changed++
+          }
         } catch (error) {
           logger.error('unable to process peering lifecycle for %s: %o', payment.peerPubkey, error)
         }
-
-        if (handled) {
-          changed++
-        } else {
-          skipped++
-        }
       }
 
-      if (payments.length < SWEEP_PAGE_SIZE) {
-        reachedEnd = true
+      const last = payments[payments.length - 1]
+      // Continue strictly after the last row read, whatever its handler returned.
+      cursor = last?.periodEnd ? { periodEnd: last.periodEnd, peerPubkey: last.peerPubkey } : undefined
+
+      if (payments.length < SWEEP_PAGE_SIZE || cursor === undefined) {
+        // A short page is the end of the list: the next pass starts from the front again.
+        cursor = undefined
         break
       }
     }
 
-    this.cursors[name] = reachedEnd ? 0 : skipped
+    this.cursors[name] = cursor
 
     return changed
   }
