@@ -118,6 +118,8 @@ impl EventStrategy for JoinRequestStrategy {
                 .admit_user(&event.pubkey, admitted_at(context))
                 .await?;
 
+            crate::nip43_membership::publish_membership_list(context).await;
+
             context.send_ok(
                 event.id,
                 true,

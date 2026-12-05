@@ -98,6 +98,40 @@ fn keys() -> RelayKeySource {
     RelayKeySource::from_values(None, None)
 }
 
+/// A key source that can sign the published membership list.
+fn publishing_keys() -> RelayKeySource {
+    RelayKeySource::from_values(Some("01".repeat(32)), None)
+}
+
+fn publishing_socket(fixture: &Fixture) -> (HandlerContext, mpsc::UnboundedReceiver<String>) {
+    let (sink, frames) = FrameSink::channel(64 * 1024, None);
+    let connection = Arc::new(Connection::new(
+        "127.0.0.1".to_owned(),
+        Nip42Session::with_challenge("challenge", 0),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
+    ));
+
+    (
+        fixture.context(clock(), publishing_keys(), connection, sink),
+        frames,
+    )
+}
+
+fn publishing_authenticated_socket(
+    fixture: &Fixture,
+    pubkey: Pubkey,
+) -> (HandlerContext, mpsc::UnboundedReceiver<String>) {
+    let (context, frames) = publishing_socket(fixture);
+
+    context.connection.authenticate(
+        pubkey,
+        EventId::from_byte_array([0x09; 32]),
+        context.now_secs(),
+    );
+
+    (context, frames)
+}
+
 /// A context whose sink a test can read, with its frames.
 fn socket(fixture: &Fixture) -> (HandlerContext, mpsc::UnboundedReceiver<String>) {
     let (sink, frames) = FrameSink::channel(64 * 1024, None);
@@ -157,6 +191,18 @@ fn broadcast(hub: &mut broadcast::Receiver<Arc<Event>>) -> Option<Event> {
 fn nip43_on() -> Settings {
     let mut settings = settings();
     settings.nip43 = Some(nip43_settings());
+
+    settings
+}
+
+/// Settings with NIP-43 on and the membership list published after a change.
+fn nip43_publishing() -> Settings {
+    let mut settings = nip43_on();
+    settings
+        .nip43
+        .as_mut()
+        .expect("nip43_on sets the block")
+        .publish_membership_list = Some(true);
 
     settings
 }
@@ -2632,5 +2678,104 @@ async fn vanish_answers_duplicate_when_the_request_exists() {
     assert_eq!(
         frames(&mut sink),
         vec![ok_frame(&event, true, "duplicate:")]
+    );
+}
+
+#[tokio::test]
+async fn join_publishes_the_membership_list() {
+    let fixture = Fixture::new(nip43_publishing());
+    fixture
+        .invites
+        .create(
+            "valid-code",
+            &CreateInviteCodeOptions {
+                expires_at: None,
+                remaining_uses: FieldUpdate::Set(1),
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+    let (context, mut sink) = publishing_authenticated_socket(&fixture, author());
+    let mut hub = hub_receiver(&fixture.hub);
+    let event = join_request_event();
+
+    JoinRequestStrategy.execute(&event, &context).await.unwrap();
+
+    assert_eq!(
+        frames(&mut sink),
+        vec![ok_frame(
+            &event,
+            true,
+            "info: welcome to wss://relay.example.com!"
+        )]
+    );
+    let lists: Vec<Event> = fixture
+        .events
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == Kind(13_534))
+        .collect();
+    assert_eq!(lists.len(), 1);
+    let author_hex = author().to_string();
+    assert_eq!(
+        lists[0].tags,
+        vec![tag(&["-"]), tag(&["member", &author_hex])]
+    );
+    assert_eq!(
+        broadcast(&mut hub).map(|event| event.kind),
+        Some(Kind(13_534))
+    );
+}
+
+#[tokio::test]
+async fn leave_publishes_the_membership_list() {
+    let fixture = Fixture::new(nip43_publishing());
+    fixture.users.insert(admitted_user());
+    let (context, mut sink) = publishing_authenticated_socket(&fixture, author());
+    let mut hub = hub_receiver(&fixture.hub);
+    let event = leave_request_event();
+
+    LeaveRequestStrategy
+        .execute(&event, &context)
+        .await
+        .unwrap();
+
+    assert_eq!(frames(&mut sink), vec![ok_frame(&event, true, "")]);
+    let lists: Vec<Event> = fixture
+        .events
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == Kind(13_534))
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].tags, vec![tag(&["-"])]);
+    assert_eq!(
+        broadcast(&mut hub).map(|event| event.kind),
+        Some(Kind(13_534))
+    );
+}
+
+#[tokio::test]
+async fn vanish_publishes_the_membership_list() {
+    let fixture = Fixture::new(nip43_publishing());
+    let (context, mut sink) = publishing_socket(&fixture);
+    let mut hub = hub_receiver(&fixture.hub);
+    let event = vanish_event();
+
+    VanishStrategy.execute(&event, &context).await.unwrap();
+
+    assert_eq!(frames(&mut sink), vec![ok_frame(&event, true, "")]);
+    let lists: Vec<Event> = fixture
+        .events
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == Kind(13_534))
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].tags, vec![tag(&["-"])]);
+    assert_eq!(
+        broadcast(&mut hub).map(|event| event.kind),
+        Some(Kind(13_534))
     );
 }

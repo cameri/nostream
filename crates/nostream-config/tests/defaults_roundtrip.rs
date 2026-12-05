@@ -23,6 +23,30 @@ fn defaults() -> Value {
     serde_yaml::from_str(&raw).expect("the shipped defaults are valid YAML")
 }
 
+/// The membership-list gate is shipped off, and the typed field round-trips it.
+#[test]
+fn the_typed_schema_carries_publish_membership_list() {
+    let defaults = defaults();
+    let settings: Settings =
+        serde_yaml::from_value(defaults.clone()).expect("the defaults fit the typed schema");
+
+    assert_eq!(
+        settings
+            .nip43
+            .as_ref()
+            .and_then(|nip43| nip43.publish_membership_list),
+        Some(false),
+        "the shipped default publishes no membership list"
+    );
+
+    let again = serde_yaml::to_value(&settings).expect("the typed settings serialize");
+    assert_eq!(
+        again["nip43"]["publishMembershipList"],
+        Value::Bool(false),
+        "the typed field serializes under its camelCase name"
+    );
+}
+
 #[test]
 fn the_shipped_defaults_validate_with_no_issues() {
     let defaults = defaults();

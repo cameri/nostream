@@ -659,6 +659,19 @@ pub trait EventRepository: Send + Sync {
     /// that answers a client keeps the gated path.
     fn find_stored<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<EventRecord>>;
 
+    /// The row that holds `(author, kind)`'s replaceable slot as `(created_at, event_id)`.
+    ///
+    /// Read from the **primary** slot, ignoring soft deletion, expiry and the NIP-56 gate: a
+    /// hidden row still occupies the slot and must be superseded for "exactly one". Defined
+    /// for a plain replaceable kind (`Kind::is_replaceable` and not
+    /// `is_parameterized_replaceable`), which is the class whose key is the default
+    /// deduplication `[pubkey hex, kind number]`. `None` when the slot is empty.
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        pubkey: &'a Pubkey,
+        kind: Kind,
+    ) -> StorageFuture<'a, Option<ReconciliationItem>>;
+
     /// Soft-deletes the given ids of one pubkey, returning the count.
     ///
     /// Two conditions are the store's own, implemented by both backends and not by a caller:
@@ -845,6 +858,12 @@ pub trait UserRepository: Send + Sync {
 
     /// Revokes admission, returning the row count.
     fn revoke_admission<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, u64>;
+
+    /// The admitted, not-vanished pubkeys in ascending byte order, at most `limit`
+    /// (`findAdmittedPubkeys`, `src/repositories/user-repository.ts:126-137`).
+    ///
+    /// Read from the write side, because the caller asks right after a membership write.
+    fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>>;
 }
 
 /// NIP-05 verification storage (`src/@types/repositories.ts`

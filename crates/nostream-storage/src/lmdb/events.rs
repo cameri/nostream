@@ -374,6 +374,36 @@ pub(crate) fn find_stored(
     rows::decode_event(value).map(Some)
 }
 
+/// `findStoredReplaceable`: the pointer the writer left for `(author, kind)`'s slot, then that
+/// row's header. Soft deletion, expiry and the NIP-56 gate are not predicates here: the slot
+/// is occupied whether or not a read would answer the row.
+pub(crate) fn find_stored_replaceable(
+    txn: &RoTxn<'_>,
+    databases: &Databases,
+    pubkey: &Pubkey,
+    kind: Kind,
+) -> Result<Option<ReconciliationItem>, StorageError> {
+    let deduplication = crate::records::default_deduplication_for(pubkey, kind);
+    let kind_number = i32::try_from(kind.0).map_err(|_| StorageError::ValueOutOfRange {
+        column: "event_kind",
+        value: kind.0.to_string(),
+    })?;
+    let pointer = encoding::replaceable_key(pubkey, kind_number, &deduplication)?;
+    let Some(stored) = databases.replaceable.get(txn, &pointer)? else {
+        return Ok(None);
+    };
+    let event_id = encoding::event_id_from(stored)?;
+    let Some(value) = databases.events.get(txn, event_id.as_bytes())? else {
+        return Ok(None);
+    };
+    let header = rows::event_header(value)?;
+
+    Ok(Some(ReconciliationItem {
+        created_at: header.created_at,
+        event_id,
+    }))
+}
+
 /// `delete_by_pubkey_and_ids`: a soft delete that never touches kind 62 or a deleted row.
 pub(crate) fn delete_by_pubkey_and_ids(
     txn: &mut RwTxn<'_>,
@@ -4427,5 +4457,69 @@ mod tests {
                 "the bounded scan yields every row the criterion selects, oldest first"
             );
         }
+    }
+    #[tokio::test]
+    async fn the_stored_replaceable_is_read_from_the_primary_slot() {
+        use crate::lmdb::LmdbBackend;
+        use crate::repositories::EventRepository;
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let backend = LmdbBackend::open(directory.path())
+            .await
+            .expect("the store opens");
+        let secret = [1u8; 32];
+        let first = nostream_core::nip43::build_membership_list_event(&secret, &[], 1_700_000_000)
+            .expect("the builder");
+
+        assert_eq!(
+            backend
+                .upsert(&EventRecord::from_event(&first))
+                .await
+                .expect("the upsert"),
+            1
+        );
+        assert_eq!(
+            backend
+                .find_stored_replaceable(&first.pubkey, first.kind)
+                .await
+                .expect("the slot"),
+            Some(ReconciliationItem {
+                created_at: 1_700_000_000,
+                event_id: first.id,
+            })
+        );
+
+        backend
+            .delete_by_pubkey_and_ids(&first.pubkey, &[first.id])
+            .await
+            .expect("the soft delete");
+        assert_eq!(
+            backend
+                .find_stored_replaceable(&first.pubkey, first.kind)
+                .await
+                .expect("the slot"),
+            Some(ReconciliationItem {
+                created_at: 1_700_000_000,
+                event_id: first.id,
+            }),
+            "a soft-deleted row still occupies the slot"
+        );
+
+        let newer = nostream_core::nip43::build_membership_list_event(&secret, &[], 1_700_000_001)
+            .expect("the builder");
+        backend
+            .upsert(&EventRecord::from_event(&newer))
+            .await
+            .expect("the upsert");
+        assert_eq!(
+            backend
+                .find_stored_replaceable(&newer.pubkey, newer.kind)
+                .await
+                .expect("the slot"),
+            Some(ReconciliationItem {
+                created_at: 1_700_000_001,
+                event_id: newer.id,
+            })
+        );
     }
 }

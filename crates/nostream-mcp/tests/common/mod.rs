@@ -635,6 +635,14 @@ impl EventRepository for VanishingRepository {
         EventRepository::find_stored(&*self.inner, id)
     }
 
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        pubkey: &'a Pubkey,
+        kind: Kind,
+    ) -> StorageFuture<'a, Option<nostream_storage::repositories::ReconciliationItem>> {
+        self.inner.find_stored_replaceable(pubkey, kind)
+    }
+
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
         pubkey: &'a Pubkey,
@@ -772,6 +780,14 @@ impl EventRepository for ZeroCountDeleter {
         EventRepository::find_stored(&*self.inner, id)
     }
 
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        pubkey: &'a Pubkey,
+        kind: Kind,
+    ) -> StorageFuture<'a, Option<nostream_storage::repositories::ReconciliationItem>> {
+        self.inner.find_stored_replaceable(pubkey, kind)
+    }
+
     /// The real soft delete, and a count that says nothing happened.
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
@@ -904,5 +920,9 @@ impl nostream_storage::repositories::UserRepository for NoBalanceRead {
 
     fn revoke_admission<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, u64> {
         nostream_storage::repositories::UserRepository::revoke_admission(&*self.inner, pubkey)
+    }
+
+    fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        nostream_storage::repositories::UserRepository::find_admitted_pubkeys(&*self.inner, limit)
     }
 }

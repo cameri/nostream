@@ -544,6 +544,17 @@ impl EventRepository for SlowEventRepository {
         Box::pin(async { Err(not_implemented()) })
     }
 
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        _pubkey: &'a nostream_core::Pubkey,
+        _kind: nostream_core::Kind,
+    ) -> nostream_storage::repositories::StorageFuture<
+        'a,
+        Option<nostream_storage::repositories::ReconciliationItem>,
+    > {
+        Box::pin(async { Err(not_implemented()) })
+    }
+
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
         _pubkey: &'a nostream_core::Pubkey,

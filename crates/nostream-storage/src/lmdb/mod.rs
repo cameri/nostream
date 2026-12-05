@@ -636,6 +636,20 @@ impl EventRepository for LmdbBackend {
         })
     }
 
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        pubkey: &'a Pubkey,
+        kind: Kind,
+    ) -> StorageFuture<'a, Option<ReconciliationItem>> {
+        Box::pin(async move {
+            let pubkey = *pubkey;
+            self.read(move |txn, databases| {
+                events::find_stored_replaceable(txn, databases, &pubkey, kind)
+            })
+            .await
+        })
+    }
+
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
         pubkey: &'a Pubkey,
@@ -862,6 +876,13 @@ impl UserRepository for LmdbBackend {
         Box::pin(async move {
             let pubkey = *pubkey;
             self.read(move |txn, databases| users::find_by_pubkey(txn, databases, &pubkey))
+                .await
+        })
+    }
+
+    fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        Box::pin(async move {
+            self.read(move |txn, databases| users::find_admitted_pubkeys(txn, databases, limit))
                 .await
         })
     }

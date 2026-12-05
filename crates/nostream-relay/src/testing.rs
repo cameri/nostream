@@ -117,6 +117,7 @@ pub fn nip43_settings() -> Nip43Settings {
         default_max_uses: None,
         allow_invite_requests: Some(true),
         invite_request_whitelist: None,
+        publish_membership_list: None,
     }
 }
 
@@ -175,6 +176,9 @@ pub struct InMemoryEventRepository {
     /// leaves behind in LMDB.
     vanishing: Mutex<Vec<EventId>>,
     upsert_failure: Mutex<Option<UpsertFailure>>,
+    /// When set, `upsert` answers 0 without writing, so a caller's no-broadcast branch can be
+    /// reached against a store that never wrote.
+    upsert_answers_zero: AtomicBool,
     upserts: Mutex<Vec<Vec<serde_json::Value>>>,
     deletes: Mutex<Vec<(Pubkey, Vec<EventId>)>>,
     address_deletes: Mutex<Vec<(Pubkey, Kind, String, i64)>>,
@@ -368,6 +372,11 @@ impl InMemoryEventRepository {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(failure);
     }
 
+    /// Makes every `upsert` answer 0 without writing a row.
+    pub fn upsert_answers_zero(&self, zero: bool) {
+        self.upsert_answers_zero.store(zero, Ordering::SeqCst);
+    }
+
     /// Makes both soft deletes fail.
     pub fn fail_delete(&self) {
         self.fail_delete.store(true, Ordering::SeqCst);
@@ -481,6 +490,10 @@ impl EventRepository for InMemoryEventRepository {
                     },
                     UpsertFailure::DuplicateEvent => StorageError::DuplicateEvent,
                 });
+            }
+
+            if self.upsert_answers_zero.load(Ordering::SeqCst) {
+                return Ok(0);
             }
 
             let mut records = self
@@ -751,6 +764,32 @@ impl EventRepository for InMemoryEventRepository {
         })
     }
 
+    /// The slot read: the newest row of `(pubkey, kind)`, smallest id on a tie, deleted or not.
+    fn find_stored_replaceable<'a>(
+        &'a self,
+        pubkey: &'a Pubkey,
+        kind: Kind,
+    ) -> StorageFuture<'a, Option<ReconciliationItem>> {
+        Box::pin(async move {
+            Ok(self
+                .records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .filter(|record| record.event.pubkey == *pubkey && record.event.kind == kind)
+                .max_by(|left, right| {
+                    left.event
+                        .created_at
+                        .cmp(&right.event.created_at)
+                        .then_with(|| right.event.id.cmp(&left.event.id))
+                })
+                .map(|record| ReconciliationItem {
+                    created_at: record.event.created_at,
+                    event_id: record.event.id,
+                }))
+        })
+    }
+
     /// `UPDATE … SET deleted_at = now()` for the given ids of one author, skipping kind 62.
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
@@ -924,6 +963,7 @@ impl EventRepository for InMemoryEventRepository {
 pub struct InMemoryUserRepository {
     users: Mutex<BTreeMap<Pubkey, User>>,
     vanish_calls: Mutex<Vec<(Pubkey, bool)>>,
+    admitted_queries: Mutex<Vec<u64>>,
     fail_reads: AtomicBool,
 }
 
@@ -953,6 +993,14 @@ impl InMemoryUserRepository {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
+
+    /// The `limit` each `find_admitted_pubkeys` was asked for, in call order.
+    pub fn admitted_queries(&self) -> Vec<u64> {
+        self.admitted_queries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
 impl UserRepository for InMemoryUserRepository {
@@ -972,6 +1020,25 @@ impl UserRepository for InMemoryUserRepository {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .get(pubkey)
                 .cloned())
+        })
+    }
+
+    fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        Box::pin(async move {
+            self.admitted_queries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(limit);
+
+            Ok(self
+                .users
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .values()
+                .filter(|user| user.is_admitted && !user.is_vanished)
+                .take(usize::try_from(limit).unwrap_or(usize::MAX))
+                .map(|user| user.pubkey)
+                .collect())
         })
     }
 

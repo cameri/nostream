@@ -152,9 +152,15 @@ pub fn distinct_replacements(records: &[EventRecord]) -> Vec<&EventRecord> {
 /// `jsonb_build_array(pubkey, kind)` as `src/repositories/event-repository.ts:390-396`
 /// builds it: the pubkey hex string and the kind as a JSON number.
 pub fn default_deduplication(event: &Event) -> Vec<serde_json::Value> {
+    default_deduplication_for(&event.pubkey, event.kind)
+}
+
+/// The same value for one address, so a read that must build the writer's key does not have
+/// to hold an [`Event`].
+pub fn default_deduplication_for(pubkey: &Pubkey, kind: Kind) -> Vec<serde_json::Value> {
     vec![
-        serde_json::Value::String(event.pubkey.to_string()),
-        serde_json::Value::Number(serde_json::Number::from(event.kind.0)),
+        serde_json::Value::String(pubkey.to_string()),
+        serde_json::Value::Number(serde_json::Number::from(kind.0)),
     ]
 }
 
