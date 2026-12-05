@@ -273,6 +273,8 @@ eventStore:
   # Only postgres for now. Changing it needs a restart.
   backend: postgres
 dvm:
+  # One orchestrator starts for each worker and keeps the configuration it started with, so a change here needs a
+  # restart.
   workers: []
 limits:
   # Every `period` below is a count of milliseconds, and `rate` is how many hits

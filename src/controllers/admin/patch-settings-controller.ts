@@ -171,7 +171,15 @@ export class PatchAdminSettingsController implements IController {
 }
 
 const getSettingsReloadBehavior = (path: string): 'hot-reload' | 'restart-required' => {
-  if (path.startsWith('workers.') || path.startsWith('payments') || path.startsWith('network.')) {
+  // A DVM orchestrator is started for each of dvm.workers and keeps the configuration it started with, so a change to
+  // its kinds, command or timeout, or to the list of workers, takes effect at the next start only.
+  if (
+    path.startsWith('workers.') ||
+    path.startsWith('payments') ||
+    path.startsWith('network.') ||
+    path === 'dvm' ||
+    path.startsWith('dvm.')
+  ) {
     return 'restart-required'
   }
 
