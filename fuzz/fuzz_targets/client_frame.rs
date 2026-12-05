@@ -3,10 +3,10 @@
 //! Invariants, on every input with no early return:
 //!
 //! - no input panics: `decode` is total, and libFuzzer's own report is the assertion;
-//! - an accepted `Subscribe`/`Count` carries a subscription id of `1..=256` `char`s and
+//! - an accepted `Subscribe`/`Count` carries a subscription id of `1..=256` UTF-16 code units and
 //!   `1..=10` filters — the bounds `decode_request` enforces
-//!   (`crates/nostream-core/src/messages.rs:465-506`), so a change that lets a 257-character
-//!   id or an eleventh filter through is a finding here.
+//!   (`crates/nostream-core/src/messages.rs:465-506`), so a change that lets a 257-unit id or
+//!   an eleventh filter through is a finding here.
 
 #![no_main]
 
@@ -28,11 +28,11 @@ fuzz_target!(|data: &[u8]| {
 
 /// The bounds a REQ/COUNT frame's parts must satisfy once `decode` accepted it.
 fn check(subscription_id: &str, filters: usize) {
-    let length = subscription_id.chars().count();
+    let length = subscription_id.encode_utf16().count();
 
     assert!(
         (1..=256).contains(&length),
-        "accepted subscription id of {length} chars: {subscription_id:?}"
+        "accepted subscription id of {length} UTF-16 code units: {subscription_id:?}"
     );
     assert!(
         (1..=10).contains(&filters),

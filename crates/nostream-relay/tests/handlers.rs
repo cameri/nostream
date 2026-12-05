@@ -64,6 +64,18 @@ fn event_limits(event: EventLimits) -> Limits {
     }
 }
 
+fn subscription_id_limit(max: u64) -> Limits {
+    Limits {
+        client: Some(ClientLimits {
+            subscription: Some(ClientSubscriptionLimits {
+                max_subscription_id_length: Some(max),
+                ..Default::default()
+            }),
+        }),
+        ..Default::default()
+    }
+}
+
 /// Starts a relay with the test key source.
 async fn start(fixture: Fixture) -> Server {
     Server::start_with(fixture, relay_keys(), common::fast_config()).await
@@ -1055,6 +1067,31 @@ async fn the_filter_limits_carry_the_captures_strings_and_typos() {
 }
 
 #[tokio::test]
+async fn the_subscription_id_limit_counts_utf16_code_units() {
+    let server = start(Fixture::new(settings_with(subscription_id_limit(4)))).await;
+    let (mut client, _challenge) = server.connect().await;
+    // Two astral characters: 4 UTF-16 code units, but 2 chars and 8 bytes.
+    let at_limit = "\u{1F600}\u{1F600}";
+    let over_limit = format!("{at_limit}x");
+
+    let mut frames = Vec::new();
+    for id in [at_limit, over_limit.as_str()] {
+        client
+            .send(&format!(r#"["REQ","{id}",{{"kinds":[1]}}]"#))
+            .await;
+        frames.push(client.expect_frame().await);
+    }
+
+    assert_eq!(
+        frames,
+        [
+            format!(r#"["EOSE","{at_limit}"]"#),
+            r#"["NOTICE","Subscription rejected: Subscription ID too long: Subscription ID must be less or equal to 4"]"#.to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_restricted_only_req_from_an_unauthenticated_client_is_closed() {
     let mut settings = settings();
     settings.nip42 = Some(nip42_settings());
@@ -1896,6 +1933,63 @@ async fn count_limits_are_the_capture_strings() {
     assert_eq!(
         client.expect_frame().await,
         r#"["CLOSED","four","Query ID too long: Query ID must be less than or equal to 3"]"#
+    );
+}
+
+#[tokio::test]
+async fn the_query_id_limit_counts_utf16_code_units() {
+    let server = start(Fixture::new(settings_with(subscription_id_limit(4)))).await;
+    let (mut client, _challenge) = server.connect().await;
+    let at_limit = "\u{1F600}\u{1F600}";
+    let over_limit = format!("{at_limit}x");
+
+    let mut frames = Vec::new();
+    for id in [at_limit, over_limit.as_str()] {
+        client
+            .send(&format!(r#"["COUNT","{id}",{{"kinds":[1]}}]"#))
+            .await;
+        frames.push(client.expect_frame().await);
+    }
+
+    assert_eq!(
+        frames,
+        [
+            format!(r#"["COUNT","{at_limit}",{{"count":0}}]"#),
+            format!(
+                r#"["CLOSED","{over_limit}","Query ID too long: Query ID must be less than or equal to 4"]"#
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_id_is_bounded_in_utf16_code_units_at_the_shipped_limit() {
+    let server = start(Fixture::new(settings_with(subscription_id_limit(256)))).await;
+    let (mut client, _challenge) = server.connect().await;
+    // 100 BMP ideographs: 100 UTF-16 code units, but 300 bytes.
+    let within = "\u{4E2D}".repeat(100);
+    // 257 UTF-16 code units, but 129 chars.
+    let over = format!("{}x", "\u{1F600}".repeat(128));
+
+    let mut frames = Vec::new();
+    for verb in ["REQ", "COUNT"] {
+        for id in [&within, &over] {
+            client
+                .send(&format!(r#"["{verb}","{id}",{{"kinds":[1]}}]"#))
+                .await;
+            frames.push(client.expect_frame().await);
+        }
+    }
+
+    let refused = r#"["NOTICE","invalid: String must contain at most 256 character(s)"]"#;
+    assert_eq!(
+        frames,
+        [
+            format!(r#"["EOSE","{within}"]"#),
+            refused.to_owned(),
+            format!(r#"["COUNT","{within}",{{"count":0}}]"#),
+            refused.to_owned(),
+        ]
     );
 }
 

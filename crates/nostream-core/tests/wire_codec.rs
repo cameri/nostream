@@ -320,6 +320,36 @@ fn decode_reports_the_capture_notice_strings() {
 }
 
 #[test]
+fn decode_bounds_the_subscription_id_in_utf16_code_units() {
+    // 128 astral characters: 256 UTF-16 code units, but 128 chars and 512 bytes.
+    let at_bound = "\u{1F600}".repeat(128);
+    let over_bound = format!("{at_bound}x");
+
+    for verb in ["REQ", "COUNT"] {
+        let decoded_id = |id: &str| {
+            decode(&format!(r#"["{verb}","{id}",{{"kinds":[1]}}]"#)).map(|message| {
+                match (verb, message) {
+                    ("REQ", ClientMessage::Subscribe(message)) => message.subscription_id,
+                    ("COUNT", ClientMessage::Count(message)) => message.subscription_id,
+                    (_, other) => panic!("{verb} decoded as {other:?}"),
+                }
+            })
+        };
+
+        assert_eq!(
+            (decoded_id(&at_bound), decoded_id(&over_bound)),
+            (
+                Ok(at_bound.clone()),
+                Err(WireError::Validation(
+                    "String must contain at most 256 character(s)".to_owned()
+                ))
+            ),
+            "{verb}"
+        );
+    }
+}
+
+#[test]
 fn decode_reports_json_syntax_failure_as_a_tolerated_detail() {
     let error = decode("{\"kind\":").unwrap_err();
 
