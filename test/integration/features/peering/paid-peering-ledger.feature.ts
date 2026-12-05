@@ -201,12 +201,22 @@ After({ tags: '@paid-peering-ledger' }, async function (this: World<Record<strin
 
   try {
     if (db && peers.length > 0) {
-      await db('peering_payments')
-        .whereIn(
-          'peer_pubkey',
-          peers.map((peer) => Buffer.from(peer, 'hex')),
-        )
-        .delete()
+      const peerPubkeys = peers.map((peer) => Buffer.from(peer, 'hex'))
+      // Collect the invoices from the rows before deleting them: a failed assertion in a
+      // scenario must not leave the invoices it minted behind in the test database.
+      const billed = await db('peering_payments')
+        .whereIn('peer_pubkey', peerPubkeys)
+        .select('current_invoice_id', 'renewal_invoice_id')
+
+      for (const row of billed) {
+        for (const invoiceId of [row.current_invoice_id, row.renewal_invoice_id]) {
+          if (typeof invoiceId === 'string' && !invoices.includes(invoiceId)) {
+            invoices.push(invoiceId)
+          }
+        }
+      }
+
+      await db('peering_payments').whereIn('peer_pubkey', peerPubkeys).delete()
     }
     if (db && invoices.length > 0) {
       await db('invoices').whereIn('id', invoices).delete()
@@ -399,7 +409,6 @@ Then(
       const row = await peerRow(this, peer)
       expect(row.status, `peer ${peer} was not renewed`).to.equal('renewal_pending')
       expect(row.renewal_invoice_id, `peer ${peer} has no renewal invoice`).to.be.a('string')
-      this.parameters.peeringInvoiceIds.push(row.renewal_invoice_id)
     }
 
     const renewed = await db('peering_payments')
