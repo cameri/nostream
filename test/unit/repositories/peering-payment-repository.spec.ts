@@ -119,12 +119,39 @@ describe('PeeringPaymentRepository', () => {
     const repository = new PeeringPaymentRepository(recording.db)
     recording.respondWith([row], [row])
 
-    await repository.findDueForRenewal(now, 10, 0)
-    await repository.findPeriodEnded(now, 10, 0)
+    await repository.findDueForRenewal(now, 10)
+    await repository.findPeriodEnded(now, 10)
 
     expect(recording.queries[0].sql).to.include('"status" in')
     expect(recording.queries[0].sql).to.include('"period_end" <=')
     expect(recording.queries[1].sql).to.include('"status" in')
     expect(recording.queries[1].sql).to.include('"period_end" <=')
+  })
+
+  it('orders pages by period end and peer pubkey so a cursor is total', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringPaymentRepository(recording.db)
+    recording.respondWith([row], [row])
+
+    await repository.findDueForRenewal(now, 10)
+    await repository.findPeriodEnded(now, 10)
+
+    for (const query of recording.queries) {
+      expect(query.sql).to.include('order by "period_end" asc, "peer_pubkey" asc')
+    }
+  })
+
+  it('resumes strictly after the cursor instead of counting rows', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringPaymentRepository(recording.db)
+    recording.respondWith([row])
+
+    await repository.findDueForRenewal(now, 10, { periodEnd: now, peerPubkey: pubkey })
+
+    const sql = recording.queries[0].sql
+    expect(sql).to.include('"period_end" >')
+    expect(sql).to.include('"period_end" =')
+    expect(sql).to.include('"peer_pubkey" >')
+    expect(sql).to.not.include('offset')
   })
 })
