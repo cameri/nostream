@@ -562,6 +562,7 @@ async fn concurrent_publishes_are_serialised() {
     let mut context = publishing_context(&fixture);
     context.stores = Arc::new(stores);
 
+    let mut hub = hub_receiver(&fixture.hub);
     let first = tokio::spawn({
         let context = context.clone();
         async move { publish_membership_list(&context).await }
@@ -593,6 +594,15 @@ async fn concurrent_publishes_are_serialised() {
         vec![protected_tag(), member_tag(&second_set)],
         "the newest member set is what the slot holds"
     );
+
+    assert_eq!(
+        membership_event(&fixture).created_at,
+        NOW_SECS + 1,
+        "the later publish writes the stored second plus one"
+    );
+    assert!(hub.try_recv().is_ok(), "the first frame");
+    assert!(hub.try_recv().is_ok(), "the second frame");
+    assert!(hub.try_recv().is_err(), "exactly two frames");
 }
 
 #[tokio::test]

@@ -341,9 +341,8 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/nip25.ts` | `crates/nostream-core/src/nip25.rs` | `crates/nostream-core/src/lib.rs:16` | moved |
 | `src/utils/nip42-session.ts` | `crates/nostream-core/src/nip42.rs` | `crates/nostream-core/src/lib.rs:17` | moved |
 | `src/utils/nip42.ts` | `crates/nostream-core/src/nip42.rs` | `crates/nostream-core/src/lib.rs:16` | moved |
-| `src/utils/nip43-invites.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | moved |
-| `src/utils/nip43.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | moved |
-| `src/utils/nip43-membership.ts` | `crates/nostream-relay/src/nip43_membership.rs` | `crates/nostream-relay/src/lib.rs:58` | moved |
+| `src/utils/nip43-invites.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | split — `relay_self` is v3's `isRelaySelfConsistent`/`parseRelayPubkey`; the pure code parsing stays in core |
+| `src/utils/nip43.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | split — `relay_self` is v3's `isRelaySelfConsistent`/`parseRelayPubkey`; the builder and parsing stay in core |
 | `src/utils/nip44.ts` | `crates/nostream-core/src/nip44.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
 | `src/utils/nip56.ts` | `crates/nostream-core/src/nip56.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
 | `src/utils/nip65.ts` | — | `crates/nostream-core/src/nip65.rs:16` | not moved (#867) — dropped: the entry is a modelled type; the reader is a Phase 1 stub |
@@ -385,7 +384,7 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/validation.ts` | `crates/nostream-core/src/validation.rs` | `crates/nostream-core/src/lib.rs:24` | moved |
 | `src/utils/wot-pow-policy.ts` | `crates/nostream-core/src/lib.rs` | `crates/nostream-core/src/lib.rs:24` | moved |
 
-## Added after the capture (61 rows)
+## Added after the capture (62 rows)
 
 These files did not exist at `242a3001`; each
 row has the same shape as the group above, and a disposition that postdates the capture
@@ -448,6 +447,7 @@ says so.
 | `src/utils/moderation-rate-limit-stats.ts` | — | `crates/nostream-admin/src/utils/mod.rs:1-4` | not moved (#867) — added-after-capture: the Redis-sorted-set stats panel has no Rust counterpart |
 | `src/utils/negentropy-sessions.ts` | `crates/nostream-core/src/negentropy.rs` | `crates/nostream-core/src/lib.rs:48` | moved — added after the capture |
 | `src/utils/nip05-reverification.ts` | `crates/nostream-admin/src/utils/nip05.rs` | `crates/nostream-admin/src/utils/nip05.rs:2` | moved — added after the capture |
+| `src/utils/nip43-membership.ts` | `crates/nostream-relay/src/nip43_membership.rs` | `crates/nostream-relay/src/lib.rs:58` | moved — added after the capture |
 | `src/utils/nip77.ts` | — | `crates/nostream-core/src/nip77.rs:19` | not moved (#1036) — added-after-capture: the session constants are unmodelled; the frame encoder is a Phase 1 stub |
 | `src/utils/ops-trust-notifications.ts` | — | `crates/nostream-config/src/notifications.rs:70-76` | not moved (#1036) — added-after-capture: dropped, the three toggles are modelled and the emitter is not |
 | `src/utils/peering-auth.ts` | — | `crates/nostream-config/src/settings.rs:805` | not moved (#1036) — added-after-capture: the settings model exists; the peer authenticator is #1036's |

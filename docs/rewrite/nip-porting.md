@@ -76,9 +76,10 @@ red, in the same shape as a `build.md` row's `inversion:`.
 status reads `ported`, out of 25. Nothing else is aggregated — a percentage over `partial` rows
 would mix a missing branch with a missing feature.
 
-**Measured on `rewrite/main` at `f01cb5f3`: 16 of 25 `ported`, 7 `partial`, 2 `open`.** Every
-Rust citation above was checked to exist at that commit, and the two `open` rows were read in
-the code rather than inferred from a missing file.
+**Measured on this branch's head (`factory/053-nip43-membership-list`, based on `f01cb5f3`):
+16 of 25 `ported`, 7 `partial`, 2 `open`.** Every Rust citation above was checked to exist
+at that head, and the citations job 053 added were checked there; the two `open` rows were
+read in the code rather than inferred from a missing file.
 
 | status | nips |
 |---|---|

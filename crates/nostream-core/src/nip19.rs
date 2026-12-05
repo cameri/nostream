@@ -83,7 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hex_pubkey_encodes_to_its_npub() {
+    fn an_npub_encodes_and_decodes() {
         assert_eq!(encode_npub(HEX).expect("the fixture encodes"), NPUB);
         assert!(encode_npub("not-hex").is_err());
     }
