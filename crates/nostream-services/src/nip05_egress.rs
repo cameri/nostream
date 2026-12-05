@@ -53,7 +53,8 @@ pub(crate) struct Egress {
 }
 
 /// Whether a verification's requests go through the proxy: only `pin` with a non-empty
-/// `HTTPS_PROXY` (then `https_proxy`) does (`nip05.ts:45-55`). `NO_PROXY` is never read.
+/// `HTTPS_PROXY` (then `https_proxy`) does (`origin/main:src/utils/nip05.ts:45-55`, read at
+/// `943fd7a2`). `NO_PROXY` is never read.
 pub fn resolve_proxy(
     nip05: Option<&Nip05Settings>,
     env: &dyn Fn(&str) -> Option<String>,
@@ -84,7 +85,7 @@ pub(crate) fn client_config(
 }
 
 /// The authority a CONNECT names: the checked address and the target's port, an IPv6 address in
-/// brackets (`hostForAuthority`, `pinned-proxy-agent.ts:41`).
+/// brackets (`hostForAuthority`, `origin/main:src/utils/pinned-proxy-agent.ts:41`).
 pub(crate) fn authority(address: IpAddr, port: u16) -> String {
     match address {
         IpAddr::V4(address) => format!("{address}:{port}"),
@@ -92,8 +93,8 @@ pub(crate) fn authority(address: IpAddr, port: u16) -> String {
     }
 }
 
-/// The port a URL's tunnel is asked for: the URL's own, or 443 (`pinned-proxy-agent.ts:12`,
-/// `:118`).
+/// The port a URL's tunnel is asked for: the URL's own, or 443
+/// (`origin/main:src/utils/pinned-proxy-agent.ts:12`, `:118`).
 pub(crate) fn target_port(url: &reqwest::Url) -> u16 {
     url.port_or_known_default().unwrap_or(443)
 }
@@ -118,7 +119,7 @@ impl ProxyEndpoint {
     }
 
     /// The CONNECT head, exactly: the request line, `Host`, and the credentials when the URL
-    /// carries them (`pinned-proxy-agent.ts:179-184`).
+    /// carries them (`origin/main:src/utils/pinned-proxy-agent.ts:179-184`).
     pub(crate) fn connect_request(&self, authority: &str) -> Vec<u8> {
         let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
         if let Some(credentials) = &self.credentials {
@@ -131,7 +132,8 @@ impl ProxyEndpoint {
     }
 }
 
-/// Parses a proxy URL, refusing a scheme the capture refuses (`pinned-proxy-agent.ts:65-67`).
+/// Parses a proxy URL, refusing a scheme v3 refuses
+/// (`origin/main:src/utils/pinned-proxy-agent.ts:65-67`).
 pub(crate) fn parse_proxy(url: &str) -> Result<ProxyEndpoint, CoreError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|error| CoreError::Fetch(format!("NIP-05 proxy url: {error}")))?;
@@ -185,7 +187,7 @@ struct Hop {
 }
 
 /// Fetches `url` through the proxy, following at most `max_redirects` redirects, each hop as a
-/// new tunnel resolved and pinned afresh (`nip05.ts:197`, `:206-211`).
+/// new tunnel resolved and pinned afresh (`origin/main:src/utils/nip05.ts:197`, `:206-211`).
 pub(crate) async fn fetch(
     egress: &Egress,
     resolver: &Arc<dyn Resolve>,
@@ -257,8 +259,9 @@ async fn hop(
         for address in addresses {
             match open_tunnel(egress, proxy, &host, address, port).await {
                 Ok(tunnel) => return Ok(tunnel),
-                // The capture fails the whole tunnel when the proxy cannot be reached; only a
-                // refused CONNECT moves on to the next checked address (`:113-150`).
+                // v3 fails the whole tunnel when the proxy cannot be reached; only a refused
+                // CONNECT moves on to the next checked address
+                // (`origin/main:src/utils/pinned-proxy-agent.ts:113-150`).
                 Err(TunnelFailure::Unreachable(reason)) => return Err(CoreError::Fetch(reason)),
                 Err(TunnelFailure::Refused(reason)) => last_refusal = Some(reason),
             }
@@ -305,8 +308,9 @@ enum TunnelFailure {
     Refused(String),
 }
 
-/// Resolves `host` and refuses the hop when **any** address is private (`safe-lookup.ts:61-63`),
-/// unlike [`crate::http::GuardedResolver`]'s filter-then-connect.
+/// Resolves `host` and refuses the hop when **any** address is private
+/// (`origin/main:src/utils/safe-lookup.ts:61-63`), unlike
+/// [`crate::http::GuardedResolver`]'s filter-then-connect.
 async fn resolve_checked(
     resolver: &Arc<dyn Resolve>,
     host: &str,
@@ -459,7 +463,8 @@ fn parse_status(status_line: &str) -> Option<u16> {
     code.parse().ok()
 }
 
-/// One `GET <path?query>` inside the tunnel: `Host` and `Accept`, nothing else (`nip05.ts:193-202`).
+/// One `GET <path?query>` inside the tunnel: `Host` and `Accept`, nothing else
+/// (`origin/main:src/utils/nip05.ts:193-202`).
 async fn request<T>(stream: T, url: &reqwest::Url, max_bytes: usize) -> Result<Hop, CoreError>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,

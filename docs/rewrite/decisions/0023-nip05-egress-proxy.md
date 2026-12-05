@@ -149,6 +149,6 @@ and the CONNECT reply (v3's two 10 s deadlines, `CONNECT_TIMEOUT_MS` and
 terminator; and one `timeout_ms` around TLS, request and body. An `https:` proxy URL wraps the
 proxy socket in the same TLS configuration with `ServerName` = the proxy host.
 
-Out of scope: SOCKS proxies, `NO_PROXY`, proxy client certificates and HTTP/2 CONNECT (the
-capture supports none of them), and the shared `HttpClient`'s environment-proxy behaviour,
+Out of scope: SOCKS proxies, `NO_PROXY`, proxy client certificates and HTTP/2 CONNECT (v3
+supports none of them), and the shared `HttpClient`'s environment-proxy behaviour,
 which is not NIP-05's.
