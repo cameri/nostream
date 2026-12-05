@@ -38,6 +38,7 @@ pub mod error;
 pub mod http;
 pub mod invoice;
 pub mod monitor;
+pub mod nip05_egress;
 pub mod payments;
 pub mod process;
 pub mod scheduler;

@@ -84,9 +84,16 @@ pub async fn serve(
     })
     .await?;
     let stores = Arc::new(nostream_services::ServiceStores::from(&repositories));
+    let nip05_proxy =
+        nostream_services::nip05_egress::resolve_proxy(settings.nip05.as_ref(), &|key| {
+            std::env::var(key).ok()
+        });
     let client = Arc::new(
-        nostream_services::ReqwestClient::new()
-            .map_err(|error| DaemonError::Setup(error.to_string()))?,
+        nostream_services::ReqwestClient::with_nip05_proxy(
+            Arc::new(nostream_services::http::SystemResolver),
+            nip05_proxy,
+        )
+        .map_err(|error| DaemonError::Setup(error.to_string()))?,
     );
     let http: Arc<dyn HttpClient> = client.clone();
     let fetch: Arc<dyn Nip05Fetch> = client;

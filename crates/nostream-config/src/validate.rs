@@ -267,6 +267,13 @@ pub fn validate_document(candidate: &Value, defaults: &Value) -> Vec<Issue> {
         );
     }
 
+    // Wrong types are the shape walk's to report; this rule is about the value.
+    if let Some(Value::String(proxy)) = key_path(candidate, &["nip05", "proxy"])
+        && !matches!(proxy.as_str(), "disabled" | "pin")
+    {
+        issues.push(Issue::new("nip05.proxy", "proxy must be disabled or pin"));
+    }
+
     // `nip66` retention, `nip77` caps, subscription plans and peering are modelled by the
     // typed settings above but were not validated: the document is shared with the
     // TypeScript app, which rejects these documents, so `config validate` blessing them
@@ -599,10 +606,14 @@ fn validate_shape(
         }
         _ => {
             if matches!(candidate, Value::Null) && !matches!(schema, Value::Null) {
-                issues.push(Issue::new(
-                    rendered,
-                    format!("Expected {}, got null", js_typeof(schema)),
-                ));
+                // `nip05.proxy: null` is unset, exactly as an absent key is (ADR 0023, D4):
+                // a v3 document may write it, and the typed field is `None`.
+                if rendered != "nip05.proxy" {
+                    issues.push(Issue::new(
+                        rendered,
+                        format!("Expected {}, got null", js_typeof(schema)),
+                    ));
+                }
                 return;
             }
             if !matches!(schema, Value::Null) && js_typeof(schema) != js_typeof(candidate) {

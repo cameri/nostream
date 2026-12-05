@@ -125,6 +125,12 @@ resolver 3:
   `reqwest` (`default-features = false` with `rustls-tls`, so no new TLS stack) behind the
   `HttpClient` seam, and tokio's `process`/`fs` for the DVM worker pipes, the onion key file
   and the operator CLI's spawn seam (ADR 0015, D11). Nothing else may take those features.
+  `nostream-services` also owns the NIP-05 egress tunnel: `hyper`'s `client` connection,
+  `hyper-util`'s `TokioIo`, `http-body-util`, `rustls` + `tokio-rustls` (`ring`, no
+  `aws-lc-rs`) and `webpki-roots` — the same TLS stack reqwest already uses, taken directly
+  because reqwest's tunnel writes the host name into the CONNECT line and the port must pin
+  the resolved address instead (ADR 0023); `percent-encoding` and `base64` decode the
+  proxy URL's credentials.
   The branch's other third-party additions are `aes` and `cbc`, in `nostream-core`, for the
   NIP-04 body NIP-47 encrypts (ADR 0010, A23); `bech32` in `nostream-core` for NIP-19 `npub`
   decoding; and `flate2` and `xz2` in `nostream-cli` for `export`'s two codecs (ADR 0015, D6).

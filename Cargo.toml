@@ -25,10 +25,11 @@ futures-util = "0.3"
 getrandom = "0.3"
 heed = { version = "0.20", features = ["read-txn-no-tls"] }
 hex = "0.4.3"
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio", "service"] }
 hkdf = "0.13.0"
 hmac = "0.13.0"
+http-body-util = "0.1.5"
+hyper = { version = "1", features = ["server", "http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 negentropy = "0.5.2"
 nostream-admin = { path = "crates/nostream-admin" }
 nostream-cli = { path = "crates/nostream-cli" }
@@ -43,8 +44,10 @@ nostreamd = { path = "crates/nostreamd" }
 opentelemetry = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "grpc-tonic"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace", "rt-tokio"] }
+percent-encoding = "2.3.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rmcp = { version = "3.11", features = ["server", "transport-io", "transport-async-rw"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 scrypt = "0.11"
 secp256k1 = "0.33.1"
 serde = { version = "1", features = ["derive"] }
@@ -55,12 +58,14 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 tokio-tungstenite = { version = "0.30", features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 tracing = "0.1"
 tracing-opentelemetry = "0.34"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"
 xz2 = "0.1"
 
 # Nothing reads debug info here. The 66 integration-test binaries this workspace links are
