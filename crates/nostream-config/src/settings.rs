@@ -645,6 +645,14 @@ pub enum Nip05Mode {
     Disabled,
 }
 
+/// `nip05.proxy` (`src/@types/settings.ts` `Nip05Proxy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Nip05Proxy {
+    Disabled,
+    Pin,
+}
+
 /// `nip45` (`src/@types/settings.ts` `Nip45Settings`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nip45Settings {
@@ -708,6 +716,9 @@ pub struct Nip05Settings {
     pub domain_whitelist: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_blacklist: Option<Vec<String>>,
+    /// How verification requests reach the internet; `None` is `disabled`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Nip05Proxy>,
 }
 
 /// `admin.nip98` (`src/@types/settings.ts` `AdminNip98Settings`).

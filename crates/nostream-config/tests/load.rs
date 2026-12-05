@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use nostream_config::load::{fit, load, load_user_settings, merge};
 use nostream_config::path::get_by_path;
 use nostream_config::{ConfigError, SettingsPaths, load_defaults, validate_document};
+use nostream_config::settings::Nip05Proxy;
 use serde_yaml::Value;
 use tempfile::TempDir;
 
@@ -496,6 +497,83 @@ fn a_legacy_json_directory_is_reported_the_same_way() {
 
     let error = load_user_settings(config_dir.path()).expect_err("a directory is reported");
     assert!(matches!(error, ConfigError::NotAFile { .. }));
+}
+
+#[test]
+fn nip05_proxy_pin_loads_and_validates() {
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "nip05:\n  mode: enabled\n  proxy: pin\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert_eq!(outcome.issues, Vec::new());
+    assert!(!outcome.used_defaults);
+    assert_eq!(
+        outcome.settings.nip05.and_then(|nip05| nip05.proxy),
+        Some(Nip05Proxy::Pin)
+    );
+}
+
+#[test]
+fn nip05_proxy_disabled_loads_and_validates() {
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "nip05:\n  mode: enabled\n  proxy: disabled\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert_eq!(outcome.issues, Vec::new());
+    assert!(!outcome.used_defaults);
+    assert_eq!(
+        outcome.settings.nip05.and_then(|nip05| nip05.proxy),
+        Some(Nip05Proxy::Disabled)
+    );
+}
+
+#[test]
+fn nip05_proxy_unknown_mode_discards_the_document() {
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "nip05:\n  mode: enabled\n  proxy: env\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert!(outcome.used_defaults);
+    assert_eq!(
+        outcome
+            .issues
+            .iter()
+            .map(|issue| issue.to_string())
+            .collect::<Vec<_>>(),
+        vec!["nip05.proxy: proxy must be disabled or pin"]
+    );
+    assert_eq!(
+        outcome.settings.nip05.and_then(|nip05| nip05.proxy),
+        Some(Nip05Proxy::Disabled),
+        "the fallback is the typed default"
+    );
+}
+
+#[test]
+fn nip05_proxy_null_is_unset() {
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "nip05:\n  mode: enabled\n  proxy: null\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert_eq!(outcome.issues, Vec::new());
+    assert!(!outcome.used_defaults);
+    assert_eq!(outcome.settings.nip05.expect("the section").proxy, None);
 }
 
 #[test]

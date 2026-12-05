@@ -775,6 +775,27 @@ fn accepts_a_well_formed_http_target() {
 }
 
 #[test]
+fn nip05_proxy_rules() {
+    for patch in [
+        "nip05:\n  mode: enabled\n  proxy: disabled\n",
+        "nip05:\n  mode: enabled\n  proxy: pin\n",
+        "nip05:\n  mode: enabled\n  proxy: null\n",
+        "nip05:\n  mode: enabled\n",
+    ] {
+        assert_eq!(issues(&patched(patch)), Vec::<String>::new(), "{patch}");
+    }
+
+    assert_eq!(
+        issues(&patched("nip05:\n  mode: enabled\n  proxy: env\n")),
+        vec!["nip05.proxy: proxy must be disabled or pin"]
+    );
+    assert_eq!(
+        issues(&patched("nip05:\n  mode: enabled\n  proxy: 5\n")),
+        vec!["nip05.proxy: Expected string, got number"]
+    );
+}
+
+#[test]
 fn merge_deep_right_replaces_arrays_and_null() {
     let defaults: Value =
         serde_yaml::from_str("a:\n  b: 1\n  list:\n    - 1\n    - 2\n  keep: x\n").expect("doc");

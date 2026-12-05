@@ -719,6 +719,7 @@ async fn nip05_gates_publication() {
         max_consecutive_failures: None,
         domain_whitelist: Some(vec!["allowed.example".to_owned()]),
         domain_blacklist: None,
+        proxy: None,
     });
 
     let server = start(Fixture::new(settings)).await;
@@ -864,6 +865,7 @@ async fn a_nip05_store_error_is_reported_as_a_failure_and_not_as_a_refusal() {
         max_consecutive_failures: None,
         domain_whitelist: None,
         domain_blacklist: None,
+        proxy: None,
     });
 
     let fixture = Fixture::new(enabled);

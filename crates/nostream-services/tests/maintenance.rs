@@ -682,6 +682,7 @@ async fn the_nip05_batch_is_skipped_when_disabled_and_read_with_the_captures_def
         max_consecutive_failures: None,
         domain_whitelist: None,
         domain_blacklist: None,
+        proxy: None,
     });
     let (runner, repository, _) = self::runner(settings, Arc::clone(&fetch));
     runner.reverify_nip05().await.expect("the pass");
@@ -695,6 +696,7 @@ async fn the_nip05_batch_is_skipped_when_disabled_and_read_with_the_captures_def
         max_consecutive_failures: None,
         domain_whitelist: None,
         domain_blacklist: None,
+        proxy: None,
     });
     let (runner, repository, _) = self::runner(settings, Arc::clone(&fetch));
 
@@ -736,6 +738,7 @@ async fn the_nip05_batch_is_skipped_when_disabled_and_read_with_the_captures_def
             max_consecutive_failures: None,
             domain_whitelist: None,
             domain_blacklist: None,
+            proxy: None,
         });
         let (runner, repository, _) = self::runner(settings, Arc::clone(&fetch));
         repository.set_pending(vec![verified]);
