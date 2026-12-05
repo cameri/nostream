@@ -2006,11 +2006,60 @@ mod tests {
 
     // --- AC16: HTTPS_PROXY is seen and ignored unless the mode is pin ------------------
 
-    #[tokio::test]
-    async fn nip05_egress_disabled_ignores_https_proxy() {
+    /// The proof runs in a child process, so `cargo test --workspace` — which cannot export a
+    /// variable for one test — still runs it. The child is this binary with `--exact` and the
+    /// one test name, a real `HTTPS_PROXY`, and a marker; the marker is a recursion guard only,
+    /// and the branch that sees it runs the assertions (it never spawns). The parent asserts the
+    /// child's stdio names that test as `ok` and reports `1 passed`, because a child whose
+    /// filter matched nothing would exit 0 having proved nothing.
+    #[test]
+    fn nip05_egress_disabled_ignores_https_proxy() {
+        if std::env::var("NIP05_EGRESS_CHILD").is_ok() {
+            prove_disabled_ignores_https_proxy();
+        } else {
+            let binary = std::env::current_exe().expect("the test binary");
+            let output = std::process::Command::new(binary)
+                .args([
+                    "--exact",
+                    "http::tests::nip05_egress_disabled_ignores_https_proxy",
+                ])
+                .env("NIP05_EGRESS_CHILD", "1")
+                .env("HTTPS_PROXY", "http://192.0.2.1:3128")
+                .env("RUST_BACKTRACE", "1")
+                .env_remove("https_proxy")
+                .output()
+                .expect("spawn the child proof");
+
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let printed = || format!("--- stdout\n{stdout}\n--- stderr\n{stderr}");
+
+            assert!(
+                output.status.success(),
+                "the child proof failed ({}):\n{}",
+                output.status,
+                printed()
+            );
+            assert!(
+                stdout
+                    .contains("test http::tests::nip05_egress_disabled_ignores_https_proxy ... ok"),
+                "the child ran the wrong test ({}):\n{}",
+                output.status,
+                printed()
+            );
+            assert!(
+                stdout.contains("1 passed; 0 failed"),
+                "the child proved nothing ({}):\n{}",
+                output.status,
+                printed()
+            );
+        }
+    }
+
+    fn prove_disabled_ignores_https_proxy() {
         assert!(
             std::env::var("HTTPS_PROXY").is_ok_and(|value| !value.is_empty()),
-            "run with HTTPS_PROXY=<dead URL> — see AC16's command"
+            "the child runs with HTTPS_PROXY set by its parent"
         );
         let configured = std::env::var("HTTPS_PROXY").expect("the variable is set");
         let proxy_host = reqwest::Url::parse(&configured)
@@ -2031,30 +2080,36 @@ mod tests {
         let selection = resolve_proxy(Some(&settings), &|key| std::env::var(key).ok());
         assert_eq!(selection, None);
 
-        let resolver = FakeResolver::new(&[("intranet.test", &["127.0.0.1"])]);
-        let client = ReqwestClient::with_nip05_proxy(resolver as Arc<dyn Resolve>, selection)
-            .expect("client");
-        let started = Instant::now();
-        let error = Nip05Fetch::get(
-            &client,
-            "https://intranet.test/.well-known/nostr.json?name=alice",
-            300,
-            4_096,
-            1,
-        )
-        .await
-        .expect_err("a private address is refused");
-        let reason = error.to_string();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the child runtime");
+        runtime.block_on(async {
+            let resolver = FakeResolver::new(&[("intranet.test", &["127.0.0.1"])]);
+            let client = ReqwestClient::with_nip05_proxy(resolver as Arc<dyn Resolve>, selection)
+                .expect("client");
+            let started = Instant::now();
+            let error = Nip05Fetch::get(
+                &client,
+                "https://intranet.test/.well-known/nostr.json?name=alice",
+                300,
+                4_096,
+                1,
+            )
+            .await
+            .expect_err("a private address is refused");
+            let reason = error.to_string();
 
-        assert!(
-            reason.contains("refusing to resolve intranet.test"),
-            "{reason}"
-        );
-        assert!(
-            !reason.contains(&proxy_host),
-            "the direct path went through {proxy_host}: {reason}"
-        );
-        assert!(started.elapsed() < Duration::from_secs(2), "{reason}");
+            assert!(
+                reason.contains("refusing to resolve intranet.test"),
+                "{reason}"
+            );
+            assert!(
+                !reason.contains(&proxy_host),
+                "the direct path went through {proxy_host}: {reason}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(2), "{reason}");
+        });
     }
 
     // --- AC17: an https proxy is reached over TLS -------------------------------------
