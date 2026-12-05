@@ -1,9 +1,11 @@
-import { expect } from 'chai'
+import chai, { expect } from 'chai'
+import chaiAsPromised from 'chai-as-promised'
 
 import fs from 'fs'
 import os from 'os'
 import { join } from 'path'
 import { Readable } from 'stream'
+import zlib from 'zlib'
 import { Tag } from '../../../src/@types/base'
 import { Event } from '../../../src/@types/event'
 import { EventDeduplicationMetadataKey, EventKinds, EventTags } from '../../../src/constants/base'
@@ -13,9 +15,12 @@ import {
   EventImportService,
   EventImportStats,
   MAX_IMPORTED_DELETION_TARGETS,
+  MAX_IMPORTED_RECORD_LENGTH,
 } from '../../../src/services/event-import-service'
 import { getPublicKey, identifyEvent, signEvent } from '../../../src/utils/event'
 import { getEvents } from '../data/events'
+
+chai.use(chaiAsPromised)
 
 describe('EventImportService', () => {
   const tmpDirs: string[] = []
@@ -711,6 +716,99 @@ describe('EventImportService', () => {
 
       expect(stats).to.deep.equal({ errors: 0, inserted: 1, processed: 1, skipped: 0 })
       expect(inserted.map(({ id }) => id)).to.deep.equal([note.id])
+    })
+  })
+
+  describe('the lines of a JSONL input', () => {
+    const importLines = async (chunks: (string | Buffer)[], options = {}) => {
+      const lineErrors: EventImportLineError[] = []
+      const importer = new EventImportService(async (events) => events.length)
+      const stats = await importer.importFromReadable(Readable.from(chunks), {
+        ...options,
+        onLineError: (lineError) => lineErrors.push(lineError),
+      })
+      return { stats, lineNumbers: lineErrors.map(({ lineNumber }) => lineNumber) }
+    }
+
+    it('numbers the lines as before, empty ones and any line break included', async () => {
+      const { lineNumbers } = await importLines(['a\n\nb\r\nc\rd\r\n\r\ne'])
+
+      expect(lineNumbers).to.deep.equal([1, 3, 4, 5, 7])
+    })
+
+    it('reads a line break split between two chunks as one', async () => {
+      const { lineNumbers } = await importLines(['a\r', '\nb\r', '\n', 'c'])
+
+      expect(lineNumbers).to.deep.equal([1, 2, 3])
+    })
+
+    it('reads a last line with no line break, and a trailing line break as no line', async () => {
+      expect((await importLines(['a\nb'])).lineNumbers).to.deep.equal([1, 2])
+      expect((await importLines(['a\nb\n'])).lineNumbers).to.deep.equal([1, 2])
+    })
+
+    it('reads a character split between two chunks', async () => {
+      const [event] = getEvents()
+      const line = Buffer.from(`${JSON.stringify({ ...event, content: 'héllo wörld ✓' })}\n`)
+      const cut = line.indexOf(0xc3) + 1
+
+      const { stats } = await importLines([line.subarray(0, cut), line.subarray(cut)])
+
+      expect(stats.processed).to.equal(1)
+      expect(stats.errors).to.equal(1)
+    })
+
+    it('stops the import at a line that is too long, and says which', async () => {
+      const [event] = getEvents()
+      const first = JSON.stringify(event)
+      const importer = new EventImportService(async (events) => events.length)
+
+      await expect(
+        importer.importFromReadable(Readable.from([`${first}\n`, `${'x'.repeat(first.length + 1)}\n`]), {
+          maxRecordLength: first.length,
+        }),
+      ).to.be.rejectedWith(`invalid: line 2 is longer than ${first.length} characters`)
+    })
+
+    it('accepts a line of exactly the limit', async () => {
+      const { stats } = await importLines(['x'.repeat(100), '\n'], { maxRecordLength: 100 })
+
+      expect(stats.processed).to.equal(1)
+    })
+
+    it('stops reading a line that never ends once it is past the limit, and destroys the input', async () => {
+      let chunksRead = 0
+      const input = Readable.from(
+        (async function* () {
+          // 1,000 chunks end the stream, so a reader with no limit finishes instead of running on.
+          while (chunksRead < 1000) {
+            chunksRead += 1
+            yield 'x'.repeat(1000)
+          }
+        })(),
+      )
+
+      const importer = new EventImportService(async (events) => events.length)
+      await expect(importer.importFromReadable(input, { maxRecordLength: 10_000 })).to.be.rejectedWith(
+        'longer than 10000 characters',
+      )
+
+      expect(chunksRead).to.be.lessThan(40)
+      expect(input.destroyed).to.equal(true)
+    })
+
+    it('refuses a small gzip file that decodes to one line of many megabytes', async () => {
+      const bomb = zlib.gzipSync(Buffer.alloc(64 * 1024 * 1024, 'x'))
+      expect(bomb.length).to.be.lessThan(256 * 1024)
+      const decompressor = zlib.createGunzip()
+      Readable.from([bomb]).pipe(decompressor)
+      const importer = new EventImportService(async (events) => events.length)
+
+      await expect(importer.importFromReadable(decompressor)).to.be.rejectedWith(
+        `longer than ${MAX_IMPORTED_RECORD_LENGTH} characters`,
+      )
+
+      expect(decompressor.destroyed).to.equal(true)
     })
   })
 })

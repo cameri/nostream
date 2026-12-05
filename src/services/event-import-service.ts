@@ -1,5 +1,5 @@
 import fs from 'fs'
-import readline from 'readline'
+import { StringDecoder } from 'string_decoder'
 
 const streamArrayModule = require('stream-json/streamers/stream-array.js') as {
   default: { withParserAsStream: () => NodeJS.ReadWriteStream }
@@ -94,8 +94,63 @@ export interface EventImportLineError {
   reason: string
 }
 
+/**
+ * The most characters one line of a JSONL file may have. A deletion request naming MAX_IMPORTED_DELETION_TARGETS events
+ * is about 4.8 million characters, so this leaves room for it. A line is held whole before it is parsed, and a small
+ * compressed file can decode to a single line of any length, so a longer one stops the import instead of being read.
+ */
+export const MAX_IMPORTED_RECORD_LENGTH = 8_388_608
+
+const LINE_BREAK = /\r\n|\n|\r/
+
+/**
+ * Reads the lines of a stream the way `readline` does, a line break being `\n`, `\r\n` or `\r`, but refuses a line longer
+ * than `maxLength` before it grows any further: at most `maxLength` characters and one chunk are held at a time.
+ */
+async function* readBoundedLines(input: NodeJS.ReadableStream, maxLength: number): AsyncGenerator<string> {
+  const decoder = new StringDecoder('utf8')
+  let pending = ''
+  let lineNumber = 0
+
+  const refuse = (): never => {
+    throw new Error(`invalid: line ${lineNumber + 1} is longer than ${maxLength} characters`)
+  }
+
+  for await (const chunk of input) {
+    pending += typeof chunk === 'string' ? chunk : decoder.write(chunk)
+
+    // A \r at the end may be the first half of a \r\n that the next chunk completes.
+    const held = pending.endsWith('\r') ? '\r' : ''
+    const lines = (held ? pending.slice(0, -1) : pending).split(LINE_BREAK)
+    pending = (lines.pop() as string) + held
+
+    for (const line of lines) {
+      if (line.length > maxLength) {
+        refuse()
+      }
+      lineNumber += 1
+      yield line
+    }
+
+    if (pending.length > maxLength) {
+      refuse()
+    }
+  }
+
+  pending += decoder.end()
+  const last = pending.endsWith('\r') ? pending.slice(0, -1) : pending
+  if (last.length > maxLength) {
+    refuse()
+  }
+  if (last.length > 0) {
+    yield last
+  }
+}
+
 export interface EventImportOptions {
   batchSize?: number
+  /** Characters allowed in one line of a JSONL file. Defaults to MAX_IMPORTED_RECORD_LENGTH. */
+  maxRecordLength?: number
   onLineError?: (lineError: EventImportLineError) => void
   onProgress?: (stats: EventImportStats) => void
 }
@@ -223,7 +278,10 @@ export class EventImportService {
     input: NodeJS.ReadableStream,
     options: EventImportOptions = {},
   ): Promise<EventImportStats> {
-    return this.importFromCandidates(this.readJsonlCandidatesFromStream(input), options)
+    return this.importFromCandidates(
+      this.readJsonlCandidatesFromStream(input, options.maxRecordLength ?? MAX_IMPORTED_RECORD_LENGTH),
+      options,
+    )
   }
 
   public async importFromJsonl(filePath: string, options: EventImportOptions = {}): Promise<EventImportStats> {
@@ -238,16 +296,14 @@ export class EventImportService {
     return this.importFromCandidates(this.readJsonArrayCandidates(filePath), options)
   }
 
-  private async *readJsonlCandidatesFromStream(input: NodeJS.ReadableStream): AsyncGenerator<EventImportCandidate> {
-    const lineReader = readline.createInterface({
-      crlfDelay: Infinity,
-      input,
-    })
-
+  private async *readJsonlCandidatesFromStream(
+    input: NodeJS.ReadableStream,
+    maxRecordLength: number,
+  ): AsyncGenerator<EventImportCandidate> {
     let lineNumber = 0
 
     try {
-      for await (const line of lineReader) {
+      for await (const line of readBoundedLines(input, maxRecordLength)) {
         lineNumber += 1
 
         const trimmedLine = line.trim()
@@ -268,7 +324,6 @@ export class EventImportService {
         }
       }
     } finally {
-      lineReader.close()
       if (isDestroyableStream(input)) {
         input.destroy()
       }
