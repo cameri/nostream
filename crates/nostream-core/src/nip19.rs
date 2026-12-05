@@ -84,7 +84,13 @@ mod tests {
 
     #[test]
     fn an_npub_encodes_and_decodes() {
-        assert_eq!(encode_npub(HEX).expect("the fixture encodes"), NPUB);
+        let npub = encode_npub(HEX).expect("the fixture encodes");
+        assert_eq!(npub, NPUB);
+        assert_eq!(
+            decode_npub_hex(&npub).expect("the npub decodes"),
+            HEX,
+            "the encoded form decodes back to the original hex"
+        );
         assert!(encode_npub("not-hex").is_err());
     }
 

@@ -23,11 +23,14 @@ $ git diff --name-status 242a3001..9c25d743 -- src | cut -f1 | sort | uniq -c
      62 M
 ```
 
-So of the capture's 298 modules, **296 are still in the tree and 2 were deleted**, and **61
-files were added** after the capture. 296 + 61 = 357 rows. The two deleted modules are named
-below rather than given rows, because a row's left column must resolve in this tree.
+So of the capture's 298 modules, **296 are still in the tree and 2 were deleted**, and **62
+files were added** after the capture. 296 + 62 = 358 rows. One of the 62 is a v3-`main`
+addition the capture-to-head window diff cannot produce — `src/utils/nip43-membership.ts`,
+which landed on `main` after the capture and is ported here by job 053. The two deleted
+modules are named below rather than given rows, because a row's left column must resolve in
+this tree.
 
-The 61 additions are not one wave: 20 under `src/utils/`, 13 controller factories, 12 admin
+The 62 additions are not one wave: 21 under `src/utils/`, 13 controller factories, 12 admin
 controllers, 4 `@types`, 3 NIP-77 handlers, and the rest single files (`src/utils/nip77.ts`,
 `src/utils/negentropy-sessions.ts`, `src/scripts/bench-gate.ts` and others). They are rows
 because a reader of the port meets them; they are a separate group because they were not
@@ -52,8 +55,8 @@ eight `crates/*/src/lib.rs` files whose crates have a TypeScript ancestor; brace
 directory tokens were expanded to their files. 305 of the 357 head files are named by a `lib.rs`
 block; the others are named here from a call site, an ADR, or a recorded reason.
 
-**Totals over the 357 rows**, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 39, `nostream-relay` 37, `nostream-cli` 22, `nostream-storage` 22, `nostream-config` 9; 85 rows
-name no crate because nothing replaced them. By class: `moved` 214, `split` 28,
+**Totals over the 358 rows**, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 39, `nostream-relay` 38, `nostream-cli` 22, `nostream-storage` 22, `nostream-config` 9; 85 rows
+name no crate because nothing replaced them. By class: `moved` 213, `split` 30,
 `type-only` 30, and 85 rows that are `not moved`, naming `#865` 19, `#867` 41, `#868` 1, `#1036` 15, `#1336` 9.
 
 ## How to read a row
@@ -341,8 +344,8 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/nip25.ts` | `crates/nostream-core/src/nip25.rs` | `crates/nostream-core/src/lib.rs:16` | moved |
 | `src/utils/nip42-session.ts` | `crates/nostream-core/src/nip42.rs` | `crates/nostream-core/src/lib.rs:17` | moved |
 | `src/utils/nip42.ts` | `crates/nostream-core/src/nip42.rs` | `crates/nostream-core/src/lib.rs:16` | moved |
-| `src/utils/nip43-invites.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | split — `relay_self` is v3's `isRelaySelfConsistent`/`parseRelayPubkey`; the pure code parsing stays in core |
-| `src/utils/nip43.ts` | `crates/nostream-core/src/nip43.rs` | `crates/nostream-core/src/lib.rs:17` | split — `relay_self` is v3's `isRelaySelfConsistent`/`parseRelayPubkey`; the builder and parsing stay in core |
+| `src/utils/nip43-invites.ts` | `crates/nostream-core/src/nip43.rs` (`crates/nostream-relay/src/nip43_membership.rs`) | `crates/nostream-core/src/lib.rs:17`, `crates/nostream-relay/src/nip43_membership.rs:144-167` | split — `relay_self` is v3's `isRelaySelfConsistent`/`parseRelayPubkey`; the pure code parsing stays in core |
+| `src/utils/nip43.ts` | `crates/nostream-core/src/nip43.rs` (`crates/nostream-relay/src/nip43_membership.rs`) | `crates/nostream-core/src/lib.rs:17`, `crates/nostream-relay/src/nip43_membership.rs:144-167` | split — `relay_self` is v3's `isRelaySelfConsistent`/`parseRelayPubkey`; the builder and parsing stay in core |
 | `src/utils/nip44.ts` | `crates/nostream-core/src/nip44.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
 | `src/utils/nip56.ts` | `crates/nostream-core/src/nip56.rs` | `crates/nostream-core/src/lib.rs:18` | moved |
 | `src/utils/nip65.ts` | — | `crates/nostream-core/src/nip65.rs:16` | not moved (#867) — dropped: the entry is a modelled type; the reader is a Phase 1 stub |

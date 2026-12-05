@@ -158,7 +158,7 @@ should have caught it.
 passes while skipping every directory-pin test. A green run anywhere else is not evidence for
 this KPI, and the release record must name the host it ran on.
 
-**Order of work.** The parity ledger is built and reports 15/25; the migration campaign still
+**Order of work.** The parity ledger is built and reports 16/25 (at `b9ba0923`); the migration campaign still
 needs a committed harness before it can run per release; the rest are read from records that
 already exist.
 
