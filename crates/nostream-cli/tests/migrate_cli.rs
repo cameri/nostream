@@ -827,6 +827,9 @@ async fn a_resumed_invite_code_table_redacts_its_resumed_cursor() {
     // Mark the tables the interrupted run never reached as the completed empty tables it would
     // have recorded, so the resumed run visits invite_codes alone — the state the criterion is
     // about. Their rows stay zero, so the migration's total is events' 3 plus invite_codes' 3.
+    // shortcut: the manifest is staged here rather than reached by real runs, because
+    // `invite_codes` is copied third, so no interruption inside it leaves the later tables
+    // complete; upgrade when a resume fixture can build the state through copies alone.
     let mut staged = interrupted;
     for table in MigratedTable::ALL {
         if table != MigratedTable::InviteCodes {
