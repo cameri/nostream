@@ -52,16 +52,17 @@ pub trait HttpClient: Send + Sync {
 ///
 /// One client serves the payment processors and the notification channels, whose URLs are the
 /// operator's to choose, including a self-hosted processor on a private address. The NIP-05
-/// fetch is the exception: its URL comes from a stored identifier, so it is built on its own
-/// client per request with [`GuardedResolver`] underneath.
+/// fetch has two paths: the direct one builds a per-request client over [`GuardedResolver`];
+/// with `nip05.proxy: pin`, [`nip05_egress`] opens a pinned CONNECT tunnel over the undecorated
+/// resolver and applies the any-private rule itself (ADR 0023, D2).
 #[derive(Clone)]
 pub struct ReqwestClient {
     client: reqwest::Client,
     /// The direct NIP-05 path's resolver: vetted addresses only.
-    nip05_resolver: Arc<GuardedResolver>,
-    /// The same resolver undecorated: the tunnel applies the capture's "refuse when any
-    /// address is private" rule itself (ADR 0023, R6).
-    nip05_resolve: Arc<dyn Resolve>,
+    nip05_guarded_resolver: Arc<GuardedResolver>,
+    /// The tunnel's resolver, undecorated: [`nip05_egress`] applies the v3 "refuse when any
+    /// address is private" rule itself (ADR 0023, D2).
+    nip05_tunnel_resolver: Arc<dyn Resolve>,
     /// `Some` when `nip05.proxy: pin` and a proxy URL was resolved at composition.
     nip05_egress: Option<nip05_egress::Egress>,
 }
@@ -130,8 +131,8 @@ impl ReqwestClient {
 
         Ok(Self {
             client,
-            nip05_resolver: Arc::new(GuardedResolver::new(Arc::clone(&resolver))),
-            nip05_resolve: resolver,
+            nip05_guarded_resolver: Arc::new(GuardedResolver::new(Arc::clone(&resolver))),
+            nip05_tunnel_resolver: resolver,
             nip05_egress,
         })
     }
@@ -219,9 +220,11 @@ impl Resolve for GuardedResolver {
 
 /// Whether `address` may be dialled: public unicast space only.
 ///
-/// The capture cannot make this check (`src/utils/nip05.ts:59-105` has no resolver either), so
-/// this is a deliberate divergence: a stored NIP-05 domain must not reach the host's own
-/// network.
+/// v3 refuses a name when **any** resolved address is private
+/// (`origin/main:src/utils/safe-lookup.ts:34-47`, `:55-67`, read at `943fd7a2`). The direct
+/// path here drops private addresses and refuses only when none is left, so a stored NIP-05
+/// domain must not reach the host's own network; the tunnel applies v3's any-private rule
+/// instead (AC11).
 pub fn is_public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_v4(address),
@@ -338,10 +341,10 @@ impl HttpClient for ReqwestClient {
 /// A target the NIP-05 fetch may dial: `https` on a host that is not `localhost`, not a
 /// private literal, and not an IPv6 literal.
 ///
-/// The capture's `isRedirectTargetSafe` (`src/utils/nip05.ts:59-105`) is the same predicate
-/// applied to redirect hops. It is applied to the initial URL here as well, and the host's
-/// resolved addresses are filtered by [`GuardedResolver`] — a check the capture cannot make,
-/// because it has no resolver.
+/// v3's `isRedirectTargetSafe` (`origin/main:src/utils/nip05.ts:139-163`, read at `943fd7a2`)
+/// is the same predicate applied to redirect hops. It is applied to the initial URL here as
+/// well; the direct path's host names are then decided by [`GuardedResolver`], and the
+/// tunnel's by its own any-private check.
 pub(crate) fn is_redirect_target_safe(url: &reqwest::Url) -> bool {
     if url.scheme() != "https" {
         return false;
@@ -367,17 +370,61 @@ pub(crate) fn is_redirect_target_safe(url: &reqwest::Url) -> bool {
     }
 }
 
-/// The capture's `beforeRedirect` over `maxRedirects`: each hop is checked before it is
+#[derive(Debug)]
+pub(crate) enum RedirectDecision {
+    /// Not a redirect: the response is the answer, whatever the budget.
+    Answer,
+    /// A redirect inside the budget: follow it once [`is_redirect_target_safe`] allows.
+    Follow,
+}
+
+/// The NIP-05 redirect rule — the statuses followed and the hop budget — in one place, shared
+/// by the direct policy and the tunnel (ADR 0023, D5). `previous` is the number of requests
+/// already made in this fetch, the initial one included, which is what reqwest's
+/// `Attempt::previous()` counts; a fetch that has followed `max_redirects` hops has made
+/// `max_redirects + 1` requests, so the next redirect is refused.
+pub(crate) fn redirect_decision(
+    status: u16,
+    previous: usize,
+    max_redirects: usize,
+) -> Result<RedirectDecision, String> {
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Ok(RedirectDecision::Answer);
+    }
+
+    if previous > max_redirects {
+        return Err("too many redirects".to_owned());
+    }
+
+    Ok(RedirectDecision::Follow)
+}
+
+/// The refusal text for a redirect target [`is_redirect_target_safe`] rejects.
+pub(crate) fn refused_redirect(target: &reqwest::Url) -> String {
+    format!("refused redirect to unsafe target: {target}")
+}
+
+/// The error text for a response body over the caller's cap.
+pub(crate) fn body_over_cap(max_bytes: usize) -> String {
+    format!("response body exceeds {max_bytes} bytes")
+}
+
+/// v3's `beforeRedirect` over `maxRedirects`: each hop is checked before it is
 /// followed, and a refused target aborts the fetch.
 fn nip05_redirect_policy(max_redirects: usize) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() > max_redirects {
-            return attempt.error("too many redirects");
+        match redirect_decision(
+            attempt.status().as_u16(),
+            attempt.previous().len(),
+            max_redirects,
+        ) {
+            Ok(RedirectDecision::Follow) => {}
+            Ok(RedirectDecision::Answer) => return attempt.stop(),
+            Err(reason) => return attempt.error(reason),
         }
-
         if !is_redirect_target_safe(attempt.url()) {
-            let target = attempt.url().to_string();
-            return attempt.error(format!("refused redirect to unsafe target: {target}"));
+            let refusal = refused_redirect(attempt.url());
+            return attempt.error(refusal);
         }
 
         attempt.follow()
@@ -412,7 +459,7 @@ impl Nip05Fetch for ReqwestClient {
             if let Some(egress) = &self.nip05_egress {
                 return nip05_egress::fetch(
                     egress,
-                    &self.nip05_resolve,
+                    &self.nip05_tunnel_resolver,
                     url,
                     timeout_ms,
                     max_bytes,
@@ -426,7 +473,7 @@ impl Nip05Fetch for ReqwestClient {
                 .timeout(Duration::from_millis(timeout_ms))
                 // This client serves only the NIP-05 path; the shared client's processors may
                 // legitimately point at a private address.
-                .dns_resolver(Arc::clone(&self.nip05_resolver))
+                .dns_resolver(Arc::clone(&self.nip05_guarded_resolver))
                 // The proxy is the operator's choice and is honoured only for `nip05.proxy:
                 // pin`; without this reqwest's `auto_sys_proxy` would route every direct
                 // verification through `HTTPS_PROXY`.
@@ -447,9 +494,7 @@ impl Nip05Fetch for ReqwestClient {
                 .map_err(|error| nostream_core::CoreError::Fetch(error.to_string()))?
             {
                 if body.len() + chunk.len() > max_bytes {
-                    return Err(nostream_core::CoreError::Fetch(format!(
-                        "response body exceeds {max_bytes} bytes"
-                    )));
+                    return Err(nostream_core::CoreError::Fetch(body_over_cap(max_bytes)));
                 }
 
                 body.extend_from_slice(&chunk);
@@ -527,7 +572,8 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     use super::{
-        GuardedResolver, HttpClient, ReqwestClient, is_public_address, is_redirect_target_safe,
+        GuardedResolver, HttpClient, RedirectDecision, ReqwestClient, is_public_address,
+        is_redirect_target_safe, redirect_decision,
     };
     use crate::nip05_egress::{authority, parse_proxy, resolve_proxy, target_port};
 
@@ -613,6 +659,41 @@ mod tests {
         assert_eq!(safe("https://169.254.169.254/nostr.json"), Some(false));
         assert_eq!(safe("https://224.0.0.1/nostr.json"), Some(false));
         assert_eq!(safe("https://[::1]/nostr.json"), Some(false));
+    }
+
+    /// One owner for the redirect budget. `previous` counts the initial request (reqwest's
+    /// `Attempt::previous()`), so `max_redirects` hops are followed and the next is refused.
+    #[test]
+    fn nip05_redirect_decision() {
+        use RedirectDecision::{Answer, Follow};
+
+        // max = 1: the first redirect (one request made) is followed; the second (two) is not.
+        assert!(matches!(redirect_decision(302, 1, 1), Ok(Follow)));
+        assert_eq!(
+            redirect_decision(302, 2, 1).unwrap_err(),
+            "too many redirects"
+        );
+
+        // max = 2: two hops; the third redirect refuses.
+        assert!(matches!(redirect_decision(307, 2, 2), Ok(Follow)));
+        assert_eq!(
+            redirect_decision(307, 3, 2).unwrap_err(),
+            "too many redirects"
+        );
+
+        // max = 0: a fetch may not redirect at all.
+        assert_eq!(
+            redirect_decision(301, 1, 0).unwrap_err(),
+            "too many redirects"
+        );
+
+        // The five followed statuses, and the statuses that are answers whatever the budget.
+        for status in [301, 302, 303, 307, 308] {
+            assert!(matches!(redirect_decision(status, 1, 1), Ok(Follow)));
+        }
+        for status in [200, 204, 300, 304, 400, 500] {
+            assert!(matches!(redirect_decision(status, 9, 1), Ok(Answer)));
+        }
     }
 
     /// A stored NIP-05 domain must not reach the host's own network. The name passes the URL

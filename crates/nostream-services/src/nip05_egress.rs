@@ -1,6 +1,7 @@
 //! NIP-05 egress through an operator's HTTP or HTTPS proxy with a pinned address.
 //!
-//! This is the capture's `PinnedProxyAgent` (`src/utils/pinned-proxy-agent.ts`): the host is
+//! This is v3's `PinnedProxyAgent` (`origin/main:src/utils/pinned-proxy-agent.ts:51`, read at
+//! `943fd7a2` — the rewrite's v3 basis, `origin/main`, not the capture commit): the host is
 //! resolved here, every address is checked, and the proxy is asked for `CONNECT <address>:443`
 //! with the address that was checked, so the proxy can only connect where this relay validated.
 //! TLS then runs through the tunnel with the host name as `servername`, so the certificate is
@@ -32,12 +33,12 @@ use tokio_rustls::TlsConnector;
 
 use crate::error::ServicesError;
 
-/// The capture's `DEFAULT_SETUP_TIMEOUT_MS`: one deadline around resolving the host, reaching
-/// the proxy and the CONNECT (`pinned-proxy-agent.ts:10`). Its separate `CONNECT_TIMEOUT_MS` of
-/// the same 10 s is subsumed (ADR 0023, A4).
+/// v3's `DEFAULT_SETUP_TIMEOUT_MS`: one deadline around resolving the host, reaching
+/// the proxy and the CONNECT (`origin/main:src/utils/pinned-proxy-agent.ts:8-10`, read at
+/// `943fd7a2`). Its separate `CONNECT_TIMEOUT_MS` of the same 10 s is subsumed (ADR 0023, A4).
 pub(crate) const SETUP_TIMEOUT_MS: u64 = 10_000;
 
-/// The capture's `MAX_RESPONSE_HEAD_BYTES` (`pinned-proxy-agent.ts:11`).
+/// v3's `MAX_RESPONSE_HEAD_BYTES` (`origin/main:src/utils/pinned-proxy-agent.ts:11`).
 const MAX_RESPONSE_HEAD_BYTES: usize = 8 * 1024;
 
 const HEAD_TERMINATOR: &[u8] = b"\r\n\r\n";
@@ -108,7 +109,7 @@ pub(crate) struct ProxyEndpoint {
 }
 
 impl ProxyEndpoint {
-    /// `host:port` as the capture's `proxy.host` renders it, IPv6 in brackets.
+    /// `host:port` as v3's `proxy.host` renders it, IPv6 in brackets.
     pub(crate) fn host_port(&self) -> String {
         match self.host.parse::<IpAddr>() {
             Ok(IpAddr::V6(_)) => format!("[{}]:{}", self.host, self.port),
@@ -200,6 +201,20 @@ pub(crate) async fn fetch(
 
     loop {
         let hop = hop(egress, &proxy, resolver, &current, timeout_ms, max_bytes).await?;
+
+        match crate::http::redirect_decision(hop.status, redirects + 1, max_redirects)
+            .map_err(CoreError::Fetch)?
+        {
+            // The status set lives with the shared rule; a non-redirect status is the answer.
+            crate::http::RedirectDecision::Answer => {
+                return Ok(FetchOutcome {
+                    status: hop.status,
+                    body: hop.body,
+                });
+            }
+            crate::http::RedirectDecision::Follow => {}
+        }
+
         let Some(location) = hop.location else {
             return Ok(FetchOutcome {
                 status: hop.status,
@@ -207,18 +222,12 @@ pub(crate) async fn fetch(
             });
         };
 
-        if redirects >= max_redirects {
-            return Err(CoreError::Fetch("too many redirects".to_owned()));
-        }
-
         let target = current
             .join(&location)
             .map_err(|error| CoreError::Fetch(format!("redirect location: {error}")))?;
 
         if !crate::http::is_redirect_target_safe(&target) {
-            return Err(CoreError::Fetch(format!(
-                "refused redirect to unsafe target: {target}"
-            )));
+            return Err(CoreError::Fetch(crate::http::refused_redirect(&target)));
         }
 
         redirects += 1;
@@ -479,7 +488,11 @@ where
         .await
         .map_err(|error| CoreError::Fetch(format!("NIP-05 tunnel request: {error}")))?;
     let status = response.status().as_u16();
-    let location = redirect_location(status, response.headers());
+    let location = response
+        .headers()
+        .get(hyper::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
 
     let mut body = response.into_body();
     let mut bytes = Vec::new();
@@ -490,9 +503,7 @@ where
 
         if let Some(chunk) = frame.data_ref() {
             if bytes.len() + chunk.len() > max_bytes {
-                return Err(CoreError::Fetch(format!(
-                    "response body exceeds {max_bytes} bytes"
-                )));
+                return Err(CoreError::Fetch(crate::http::body_over_cap(max_bytes)));
             }
 
             bytes.extend_from_slice(chunk);
@@ -506,17 +517,6 @@ where
         location,
         body: bytes,
     })
-}
-
-fn redirect_location(status: u16, headers: &hyper::HeaderMap) -> Option<String> {
-    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-        return None;
-    }
-
-    headers
-        .get(hyper::header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
 }
 
 fn host_header(url: &reqwest::Url) -> String {

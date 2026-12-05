@@ -143,6 +143,9 @@ async fn get_settings_answers_the_settings() {
     assert_eq!(response.status, 200);
     assert_json(&response);
     assert_keys(&response, &["settings"]);
+    // Value 52 keeps a key only when the shipped defaults carry it; `nip05.proxy` is now one
+    // of them (job 052), so the admin view exposes it.
+    assert_eq!(response.json()["settings"]["nip05"]["proxy"], "disabled");
 }
 
 #[tokio::test]
