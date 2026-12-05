@@ -901,11 +901,7 @@
   }
 
   const getReloadBehavior = (path) => {
-    return path.startsWith('workers.') ||
-      path.startsWith('payments') ||
-      path.startsWith('network.') ||
-      path === 'dvm' ||
-      path.startsWith('dvm.')
+    return path.startsWith('workers.') || path.startsWith('payments') || path.startsWith('network.')
       ? 'restart required'
       : 'hot reload'
   }
