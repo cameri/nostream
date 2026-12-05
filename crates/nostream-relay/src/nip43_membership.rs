@@ -13,8 +13,8 @@ use nostream_core::nip19;
 use nostream_core::nip43::{MAX_MEMBERSHIP_LIST_ENTRIES, build_membership_list_event};
 use nostream_storage::repositories::EventRecord;
 
-use tracing::{info, warn};
 use crate::handlers::HandlerContext;
+use tracing::{info, warn};
 
 /// The kind of the membership list (`NIP43_MEMBERSHIP_LIST`, `src/constants/base.ts:64`).
 const MEMBERSHIP_LIST_KIND: Kind = Kind(13_534);

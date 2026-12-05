@@ -249,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn the_builder_keeps_the_member_order_it_is_given() {
+    fn the_membership_list_builder_keeps_the_member_order_it_is_given() {
         let first = member(0xaa);
         let second = member(0xbb);
 
