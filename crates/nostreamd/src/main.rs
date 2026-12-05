@@ -270,8 +270,19 @@ async fn serve(
         relay_config,
     );
 
-    let client =
-        Arc::new(ReqwestClient::new().map_err(|error| DaemonError::Setup(error.to_string()))?);
+    // The NIP-05 proxy mode is read once, with the same environment lookup the stores use:
+    // `pin` is the only mode that honours `HTTPS_PROXY` (ADR 0023, D3).
+    let nip05_proxy =
+        nostream_services::nip05_egress::resolve_proxy(settings.nip05.as_ref(), &|key| {
+            std::env::var(key).ok()
+        });
+    let client = Arc::new(
+        ReqwestClient::with_nip05_proxy(
+            Arc::new(nostream_services::http::SystemResolver),
+            nip05_proxy,
+        )
+        .map_err(|error| DaemonError::Setup(error.to_string()))?,
+    );
     let http: Arc<dyn HttpClient> = client.clone();
     let fetch: Arc<dyn Nip05Fetch> = client;
     let context = ServiceContext {

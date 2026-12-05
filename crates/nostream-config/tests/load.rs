@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use nostream_config::load::{fit, load, load_user_settings, merge};
 use nostream_config::path::get_by_path;
-use nostream_config::{ConfigError, SettingsPaths, load_defaults, validate_document};
 use nostream_config::settings::Nip05Proxy;
+use nostream_config::{ConfigError, SettingsPaths, load_defaults, validate_document};
 use serde_yaml::Value;
 use tempfile::TempDir;
 

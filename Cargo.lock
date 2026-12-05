@@ -1576,26 +1576,34 @@ version = "0.1.0"
 name = "nostream-services"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "futures-util",
  "hex",
  "hmac 0.13.0",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "nostream-config",
  "nostream-core",
  "nostream-relay",
  "nostream-scan",
  "nostream-storage",
+ "percent-encoding",
  "reqwest",
+ "rustls",
  "serde_json",
  "serde_yaml",
  "sha2 0.11.1",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "url",
+ "webpki-roots 1.0.10",
 ]
 
 [[package]]
@@ -2267,6 +2275,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",

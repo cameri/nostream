@@ -15,6 +15,7 @@ use nostream_core::nip05::{FetchOutcome, Nip05Fetch};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use crate::error::ServicesError;
+use crate::nip05_egress;
 
 /// What one request answered: the status and the body as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +57,13 @@ pub trait HttpClient: Send + Sync {
 #[derive(Clone)]
 pub struct ReqwestClient {
     client: reqwest::Client,
+    /// The direct NIP-05 path's resolver: vetted addresses only.
     nip05_resolver: Arc<GuardedResolver>,
+    /// The same resolver undecorated: the tunnel applies the capture's "refuse when any
+    /// address is private" rule itself (ADR 0023, R6).
+    nip05_resolve: Arc<dyn Resolve>,
+    /// `Some` when `nip05.proxy: pin` and a proxy URL was resolved at composition.
+    nip05_egress: Option<nip05_egress::Egress>,
 }
 
 impl std::fmt::Debug for ReqwestClient {
@@ -80,17 +87,64 @@ impl ReqwestClient {
     }
 
     /// A client whose NIP-05 fetch resolves names through `resolver`, guarded by
-    /// [`GuardedResolver`].
+    /// [`GuardedResolver`], and connects directly.
     pub fn with_nip05_resolver(resolver: Arc<dyn Resolve>) -> Result<Self, ServicesError> {
+        Self::with_nip05_proxy(resolver, None)
+    }
+
+    /// A client whose NIP-05 fetch resolves names through `resolver` and, when `proxy` is set,
+    /// reaches them through that proxy with the address it checks.
+    pub fn with_nip05_proxy(
+        resolver: Arc<dyn Resolve>,
+        proxy: Option<String>,
+    ) -> Result<Self, ServicesError> {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        Self::with_nip05_proxy_config(
+            resolver,
+            proxy,
+            Duration::from_millis(nip05_egress::SETUP_TIMEOUT_MS),
+            roots,
+        )
+    }
+
+    fn with_nip05_proxy_config(
+        resolver: Arc<dyn Resolve>,
+        proxy: Option<String>,
+        setup_timeout: Duration,
+        roots: rustls::RootCertStore,
+    ) -> Result<Self, ServicesError> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
             .build()
             .map_err(|error| ServicesError::Configuration(format!("http client: {error}")))?;
+        let nip05_egress = match proxy {
+            Some(proxy_url) => Some(nip05_egress::Egress {
+                proxy_url,
+                tls: nip05_egress::client_config(roots)?,
+                setup_timeout,
+            }),
+            None => None,
+        };
 
         Ok(Self {
             client,
-            nip05_resolver: Arc::new(GuardedResolver::new(resolver)),
+            nip05_resolver: Arc::new(GuardedResolver::new(Arc::clone(&resolver))),
+            nip05_resolve: resolver,
+            nip05_egress,
         })
+    }
+
+    /// The test seam: the same construction with a short setup deadline and the test's roots.
+    #[cfg(test)]
+    pub(crate) fn with_nip05_proxy_test(
+        resolver: Arc<dyn Resolve>,
+        proxy: Option<String>,
+        setup_timeout: Duration,
+        roots: rustls::RootCertStore,
+    ) -> Result<Self, ServicesError> {
+        Self::with_nip05_proxy_config(resolver, proxy, setup_timeout, roots)
     }
 }
 
@@ -288,7 +342,7 @@ impl HttpClient for ReqwestClient {
 /// applied to redirect hops. It is applied to the initial URL here as well, and the host's
 /// resolved addresses are filtered by [`GuardedResolver`] — a check the capture cannot make,
 /// because it has no resolver.
-fn is_redirect_target_safe(url: &reqwest::Url) -> bool {
+pub(crate) fn is_redirect_target_safe(url: &reqwest::Url) -> bool {
     if url.scheme() != "https" {
         return false;
     }
@@ -317,7 +371,7 @@ fn is_redirect_target_safe(url: &reqwest::Url) -> bool {
 /// followed, and a refused target aborts the fetch.
 fn nip05_redirect_policy(max_redirects: usize) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= max_redirects {
+        if attempt.previous().len() > max_redirects {
             return attempt.error("too many redirects");
         }
 
@@ -353,12 +407,30 @@ impl Nip05Fetch for ReqwestClient {
                 )));
             }
 
+            // With a proxy configured, every hop is a tunnel opened below reqwest: reqwest's
+            // own tunnel would write the host name into the CONNECT line (ADR 0023, D1).
+            if let Some(egress) = &self.nip05_egress {
+                return nip05_egress::fetch(
+                    egress,
+                    &self.nip05_resolve,
+                    url,
+                    timeout_ms,
+                    max_bytes,
+                    max_redirects,
+                )
+                .await;
+            }
+
             let client = reqwest::Client::builder()
                 .redirect(nip05_redirect_policy(max_redirects))
                 .timeout(Duration::from_millis(timeout_ms))
                 // This client serves only the NIP-05 path; the shared client's processors may
                 // legitimately point at a private address.
                 .dns_resolver(Arc::clone(&self.nip05_resolver))
+                // The proxy is the operator's choice and is honoured only for `nip05.proxy:
+                // pin`; without this reqwest's `auto_sys_proxy` would route every direct
+                // verification through `HTTPS_PROXY`.
+                .no_proxy()
                 .build()
                 .map_err(|error| nostream_core::CoreError::Fetch(error.to_string()))?;
 
@@ -439,18 +511,25 @@ pub fn join_url(base: &str, path: &str) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-    use std::sync::Arc;
-    use std::sync::Mutex;
-    use std::time::Duration;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
-    use nostream_core::nip05::Nip05Fetch;
+    use nostream_config::settings::{Nip05Mode, Nip05Proxy, Nip05Settings};
+    use nostream_core::nip05::{FetchOutcome, Nip05Fetch, VerificationOutcome};
     use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio_rustls::TlsAcceptor;
 
     use super::{
         GuardedResolver, HttpClient, ReqwestClient, is_public_address, is_redirect_target_safe,
     };
+    use crate::nip05_egress::{authority, parse_proxy, resolve_proxy, target_port};
 
     /// A resolver that answers from a table, so no test needs DNS.
     #[derive(Debug, Default)]
@@ -698,5 +777,1400 @@ mod tests {
             !error.to_string().contains("SECRETTOKEN"),
             "the URL is the credential: {error}"
         );
+    }
+
+    // --- the NIP-05 egress harness ------------------------------------------------------
+
+    /// Anything the tunnel wraps: a socket, a TLS stream, a boxed either.
+    trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
+    impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncStream for T {}
+    type BoxStream = Box<dyn AsyncStream>;
+
+    type RelayHandler =
+        dyn Fn(BoxStream, usize) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync;
+
+    type Lookup = Box<dyn Fn(&str) -> Option<String>>;
+
+    /// A certificate generated with the `openssl` binary at test time (A5), DER-encoded.
+    struct TestCertificate {
+        cert: Vec<u8>,
+        key: Vec<u8>,
+    }
+
+    fn openssl(args: &[&str]) -> Vec<u8> {
+        let output = std::process::Command::new("openssl")
+            .args(args)
+            .output()
+            .expect("openssl runs (A5)");
+        assert!(
+            output.status.success(),
+            "openssl {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        output.stdout
+    }
+
+    /// `CA:FALSE` is mandatory: a default `req -x509` writes `CA:TRUE`, which rustls-webpki
+    /// refuses as an end entity (`CaUsedAsEndEntity`).
+    fn certificate(name: &str, san: &str) -> TestCertificate {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let cert_pem = dir.path().join("cert.pem");
+        let key_pem = dir.path().join("key.pem");
+        let cert = cert_pem.to_str().expect("a utf-8 path");
+        let key = key_pem.to_str().expect("a utf-8 path");
+        openssl(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-subj",
+            &format!("/CN={name}"),
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-addext",
+            &format!("subjectAltName={san}"),
+            "-keyout",
+            key,
+            "-out",
+            cert,
+        ]);
+
+        TestCertificate {
+            cert: openssl(&["x509", "-in", cert, "-outform", "der"]),
+            key: openssl(&["pkcs8", "-topk8", "-nocrypt", "-in", key, "-outform", "der"]),
+        }
+    }
+
+    fn server_config(certificate: &TestCertificate) -> Arc<rustls::ServerConfig> {
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(certificate.cert.clone())],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certificate.key.clone())),
+        )
+        .expect("the test certificate");
+
+        Arc::new(config)
+    }
+
+    /// The test root store: the certificates served, and nothing else.
+    fn roots(certificates: &[&TestCertificate]) -> rustls::RootCertStore {
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in certificates {
+            roots
+                .add(CertificateDer::from(certificate.cert.clone()))
+                .expect("a test root");
+        }
+
+        roots
+    }
+
+    /// The head as read, terminator included.
+    async fn read_http_head(stream: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, ()> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+
+        loop {
+            if head.ends_with(b"\r\n\r\n") {
+                return Ok(head);
+            }
+            if head.len() > 64 * 1024 {
+                return Err(());
+            }
+            if stream.read(&mut byte).await.map_err(|_| ())? == 0 {
+                return Err(());
+            }
+            head.push(byte[0]);
+        }
+    }
+
+    fn parse_request(head: &[u8]) -> (String, Option<String>) {
+        let text = String::from_utf8_lossy(head);
+        let mut lines = text.split("\r\n");
+        let request_line = lines.next().unwrap_or_default().to_owned();
+        let mut host = None;
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("host")
+            {
+                host = Some(value.trim().to_owned());
+            }
+        }
+
+        (request_line, host)
+    }
+
+    fn response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+        let mut bytes = format!("HTTP/1.1 {status}\r\n");
+        for (name, value) in headers {
+            bytes.push_str(&format!("{name}: {value}\r\n"));
+        }
+        bytes.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+        let mut bytes = bytes.into_bytes();
+        bytes.extend_from_slice(body);
+
+        bytes
+    }
+
+    fn pubkey() -> String {
+        "ab".repeat(32)
+    }
+
+    fn document(name: &str, pubkey: &str) -> Vec<u8> {
+        format!(r#"{{"names":{{"{name}":"{pubkey}"}}}}"#).into_bytes()
+    }
+
+    fn nip05_settings(proxy: Option<Nip05Proxy>) -> Nip05Settings {
+        Nip05Settings {
+            mode: Nip05Mode::Enabled,
+            verify_expiration: None,
+            verify_update_frequency: None,
+            max_consecutive_failures: None,
+            domain_whitelist: None,
+            domain_blacklist: None,
+            proxy,
+        }
+    }
+
+    fn lookup(pairs: &[(&str, &str)]) -> Lookup {
+        let pairs: HashMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+
+        Box::new(move |key: &str| pairs.get(key).cloned())
+    }
+
+    fn connect_authorities(heads: &[Vec<u8>]) -> Vec<String> {
+        heads
+            .iter()
+            .map(|head| {
+                String::from_utf8_lossy(head)
+                    .split("\r\n")
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start_matches("CONNECT ")
+                    .trim_end_matches(" HTTP/1.1")
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    async fn tunnel_head(stream: &mut BoxStream, heads: &Arc<Mutex<Vec<Vec<u8>>>>) -> Vec<u8> {
+        let head = read_http_head(stream).await.expect("a CONNECT head");
+        heads.lock().unwrap().push(head.clone());
+
+        head
+    }
+
+    /// Answers the CONNECT and pipes the tunnel to the origin, as an operator's proxy does.
+    async fn accept_tunnel(stream: &mut BoxStream, origin: SocketAddr) {
+        stream
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await
+            .expect("the CONNECT reply");
+        let mut upstream = TcpStream::connect(origin)
+            .await
+            .expect("the origin answers");
+        let _ = tokio::io::copy_bidirectional(stream, &mut upstream).await;
+    }
+
+    fn bind_listener() -> (std::net::TcpListener, SocketAddr) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("an address");
+
+        (listener, addr)
+    }
+
+    struct Relay {
+        addr: SocketAddr,
+        connections: Arc<AtomicUsize>,
+    }
+
+    impl Relay {
+        fn port(&self) -> u16 {
+            self.addr.port()
+        }
+
+        fn proxy_url(&self) -> String {
+            format!("http://127.0.0.1:{}", self.addr.port())
+        }
+    }
+
+    /// What the relay handler recorded, in connection order.
+    fn recorded(heads: &Arc<Mutex<Vec<Vec<u8>>>>) -> Vec<Vec<u8>> {
+        heads.lock().unwrap().clone()
+    }
+
+    fn spawn_relay(handler: Arc<RelayHandler>) -> Relay {
+        let (listener, addr) = bind_listener();
+        let connections = Arc::new(AtomicUsize::new(0));
+
+        {
+            let connections = Arc::clone(&connections);
+            tokio::spawn(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let index = connections.fetch_add(1, Ordering::SeqCst);
+                    let handler = Arc::clone(&handler);
+                    tokio::spawn(async move { handler(Box::new(stream), index).await });
+                }
+            });
+        }
+
+        Relay { addr, connections }
+    }
+
+    /// A relay reached over TLS, so an `https:` proxy URL has somewhere to land.
+    fn spawn_tls_relay(certificate: &TestCertificate, handler: Arc<RelayHandler>) -> Relay {
+        let (listener, addr) = bind_listener();
+        let acceptor = TlsAcceptor::from(server_config(certificate));
+        let connections = Arc::new(AtomicUsize::new(0));
+
+        {
+            let connections = Arc::clone(&connections);
+            tokio::spawn(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let index = connections.fetch_add(1, Ordering::SeqCst);
+                    let acceptor = acceptor.clone();
+                    let handler = Arc::clone(&handler);
+                    tokio::spawn(async move {
+                        if let Ok(tls) = acceptor.accept(stream).await {
+                            handler(Box::new(tls), index).await;
+                        }
+                    });
+                }
+            });
+        }
+
+        Relay { addr, connections }
+    }
+
+    #[derive(Clone, Debug)]
+    struct OriginRequest {
+        sni: Option<String>,
+        request_line: String,
+        host: Option<String>,
+    }
+
+    #[derive(Clone)]
+    enum OriginReply {
+        Bytes(Vec<u8>),
+        /// Complete the handshake, read the request and never write.
+        Hold,
+    }
+
+    struct Origin {
+        addr: SocketAddr,
+        requests: Arc<Mutex<Vec<OriginRequest>>>,
+        connections: Arc<AtomicUsize>,
+    }
+
+    fn spawn_origin<F>(certificate: &TestCertificate, respond: F) -> Origin
+    where
+        F: Fn(&OriginRequest) -> OriginReply + Send + Sync + 'static,
+    {
+        let (listener, addr) = bind_listener();
+        let acceptor = TlsAcceptor::from(server_config(certificate));
+        let respond = Arc::new(respond);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let connections = Arc::new(AtomicUsize::new(0));
+
+        {
+            let requests = Arc::clone(&requests);
+            let connections = Arc::clone(&connections);
+            tokio::spawn(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    connections.fetch_add(1, Ordering::SeqCst);
+                    let acceptor = acceptor.clone();
+                    let respond = Arc::clone(&respond);
+                    let requests = Arc::clone(&requests);
+                    tokio::spawn(async move {
+                        let Ok(mut tls) = acceptor.accept(stream).await else {
+                            return;
+                        };
+                        let sni = tls.get_ref().1.server_name().map(str::to_owned);
+                        let Ok(head) = read_http_head(&mut tls).await else {
+                            return;
+                        };
+                        let (request_line, host) = parse_request(&head);
+                        let request = OriginRequest {
+                            sni,
+                            request_line,
+                            host,
+                        };
+                        let reply = respond(&request);
+                        requests.lock().unwrap().push(request);
+
+                        match reply {
+                            OriginReply::Bytes(bytes) => {
+                                let _ = tls.write_all(&bytes).await;
+                            }
+                            OriginReply::Hold => {
+                                tokio::time::sleep(Duration::from_secs(5)).await;
+                            }
+                        }
+                    });
+                }
+            });
+        }
+
+        Origin {
+            addr,
+            requests,
+            connections,
+        }
+    }
+
+    async fn verify_reason(client: &ReqwestClient, identifier: &str) -> String {
+        let outcome = nostream_core::nip05::verify(client, identifier, &pubkey()).await;
+        assert!(
+            matches!(outcome, VerificationOutcome::Error { .. }),
+            "expected an error, got {outcome:?}"
+        );
+        let VerificationOutcome::Error { reason } = outcome else {
+            unreachable!()
+        };
+
+        reason
+    }
+
+    fn tunnel_client(
+        resolver: Arc<FakeResolver>,
+        proxy: Option<String>,
+        setup_timeout: Duration,
+        certificates: &[&TestCertificate],
+    ) -> ReqwestClient {
+        ReqwestClient::with_nip05_proxy_test(
+            resolver as Arc<dyn Resolve>,
+            proxy,
+            setup_timeout,
+            roots(certificates),
+        )
+        .expect("client")
+    }
+
+    // --- AC4: selection ----------------------------------------------------------------
+
+    #[test]
+    fn nip05_egress_proxy_selection() {
+        let pin = nip05_settings(Some(Nip05Proxy::Pin));
+        let disabled = nip05_settings(Some(Nip05Proxy::Disabled));
+
+        assert_eq!(
+            resolve_proxy(Some(&pin), &lookup(&[("HTTPS_PROXY", "http://p:1")])),
+            Some("http://p:1".to_owned())
+        );
+        assert_eq!(
+            resolve_proxy(
+                Some(&pin),
+                &lookup(&[
+                    ("HTTPS_PROXY", "http://up:1"),
+                    ("https_proxy", "http://low:1")
+                ])
+            ),
+            Some("http://up:1".to_owned()),
+            "the uppercase name wins"
+        );
+        assert_eq!(
+            resolve_proxy(
+                Some(&pin),
+                &lookup(&[("HTTPS_PROXY", ""), ("https_proxy", "http://low:1")])
+            ),
+            Some("http://low:1".to_owned()),
+            "an empty value falls through"
+        );
+        assert_eq!(resolve_proxy(Some(&pin), &lookup(&[])), None);
+        assert_eq!(
+            resolve_proxy(Some(&disabled), &lookup(&[("HTTPS_PROXY", "http://p:1")])),
+            None
+        );
+        assert_eq!(
+            resolve_proxy(None, &lookup(&[("HTTPS_PROXY", "http://p:1")])),
+            None
+        );
+        assert_eq!(
+            resolve_proxy(
+                Some(&pin),
+                &lookup(&[("HTTPS_PROXY", "http://p:1"), ("NO_PROXY", "*")])
+            ),
+            Some("http://p:1".to_owned()),
+            "NO_PROXY is never read"
+        );
+    }
+
+    // --- AC5: the CONNECT request ------------------------------------------------------
+
+    #[test]
+    fn nip05_egress_connect_request() {
+        let proxy = parse_proxy("http://127.0.0.1:3128").expect("an http proxy");
+        let v4: IpAddr = "93.184.216.34".parse().expect("an address");
+        let v6: IpAddr = "2606:4700::1".parse().expect("an address");
+
+        assert_eq!(
+            proxy.connect_request(&authority(v4, 443)),
+            b"CONNECT 93.184.216.34:443 HTTP/1.1\r\nHost: 93.184.216.34:443\r\n\r\n".to_vec()
+        );
+        assert_eq!(
+            proxy.connect_request(&authority(v6, 443)),
+            b"CONNECT [2606:4700::1]:443 HTTP/1.1\r\nHost: [2606:4700::1]:443\r\n\r\n".to_vec()
+        );
+
+        let url =
+            reqwest::Url::parse("https://good.example:8443/.well-known/nostr.json?name=alice")
+                .expect("a url");
+        assert_eq!(target_port(&url), 8443);
+        assert_eq!(
+            proxy.connect_request(&authority(v4, target_port(&url))),
+            b"CONNECT 93.184.216.34:8443 HTTP/1.1\r\nHost: 93.184.216.34:8443\r\n\r\n".to_vec()
+        );
+
+        let credentials = parse_proxy("http://relay:p%40ss@127.0.0.1:3128").expect("an http proxy");
+        assert_eq!(
+            credentials.connect_request(&authority(v4, 443)),
+            b"CONNECT 93.184.216.34:443 HTTP/1.1\r\nHost: 93.184.216.34:443\r\nProxy-Authorization: Basic cmVsYXk6cEBzcw==\r\n\r\n".to_vec()
+        );
+
+        let error = parse_proxy("socks5://127.0.0.1:1080").expect_err("socks is refused");
+        assert_eq!(
+            error.to_string(),
+            "unsupported proxy protocol socks5: for NIP-05"
+        );
+    }
+
+    // --- AC6: the pin is used ----------------------------------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_pin_reaches_the_origin_by_its_address() {
+        let origin_certificate = certificate("good.example", "DNS:good.example");
+        let public_key = pubkey();
+        let body = document("alice", &public_key);
+        let origin = spawn_origin(&origin_certificate, {
+            let body = body.clone();
+            move |_| OriginReply::Bytes(response("200 OK", &[], &body))
+        });
+        let origin_addr = origin.addr;
+
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let relay = spawn_relay(Arc::new({
+            let heads = Arc::clone(&heads);
+            move |mut stream: BoxStream, _: usize| {
+                let heads = Arc::clone(&heads);
+                Box::pin(async move {
+                    tunnel_head(&mut stream, &heads).await;
+                    accept_tunnel(&mut stream, origin_addr).await;
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }
+        }));
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let settings = nip05_settings(Some(Nip05Proxy::Pin));
+        let proxy_url = relay.proxy_url();
+        let proxy = resolve_proxy(Some(&settings), &lookup(&[("HTTPS_PROXY", &proxy_url)]));
+        assert_eq!(proxy, Some(proxy_url));
+
+        let client = tunnel_client(
+            Arc::clone(&resolver),
+            proxy,
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+        let outcome =
+            nostream_core::nip05::verify(&client, "alice@good.example", &public_key).await;
+        assert_eq!(outcome, VerificationOutcome::Verified);
+
+        assert_eq!(relay.connections.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            recorded(&heads),
+            vec![b"CONNECT 203.0.113.7:443 HTTP/1.1\r\nHost: 203.0.113.7:443\r\n\r\n".to_vec()],
+            "the proxy is told the checked address, and nothing else"
+        );
+
+        let requests = origin.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].sni.as_deref(), Some("good.example"));
+        assert_eq!(
+            requests[0].request_line,
+            "GET /.well-known/nostr.json?name=alice HTTP/1.1"
+        );
+        assert_eq!(requests[0].host.as_deref(), Some("good.example"));
+    }
+
+    // --- AC7: the authority carries the address, and an alien name is refused ----------
+
+    #[tokio::test]
+    async fn nip05_egress_a_misrouted_tunnel_is_refused() {
+        let origin_certificate = certificate("other.example", "DNS:other.example");
+        let origin = spawn_origin(&origin_certificate, |_| {
+            OriginReply::Bytes(response("200 OK", &[], b"{}"))
+        });
+        let origin_addr = origin.addr;
+
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let relay = spawn_relay(Arc::new({
+            let heads = Arc::clone(&heads);
+            move |mut stream: BoxStream, _: usize| {
+                let heads = Arc::clone(&heads);
+                Box::pin(async move {
+                    let head = tunnel_head(&mut stream, &heads).await;
+                    let authority = String::from_utf8_lossy(&head)
+                        .split("\r\n")
+                        .next()
+                        .unwrap_or_default()
+                        .trim_start_matches("CONNECT ")
+                        .trim_end_matches(" HTTP/1.1")
+                        .to_owned();
+                    if authority == "203.0.113.7:443" {
+                        accept_tunnel(&mut stream, origin_addr).await;
+                    } else {
+                        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+                    }
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }
+        }));
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(
+            resolver,
+            Some(relay.proxy_url()),
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+
+        let reason = verify_reason(&client, "alice@good.example").await;
+        assert!(
+            reason.contains("NotValidForName") || reason.contains("not valid for name"),
+            "{reason}"
+        );
+
+        assert_eq!(recorded(&heads).len(), 1);
+        assert_eq!(
+            recorded(&heads),
+            vec![b"CONNECT 203.0.113.7:443 HTTP/1.1\r\nHost: 203.0.113.7:443\r\n\r\n".to_vec()]
+        );
+        assert!(
+            origin.requests.lock().unwrap().is_empty(),
+            "no request byte may follow a name mismatch"
+        );
+    }
+
+    // --- AC8: a certificate for another name is refused --------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_a_certificate_for_another_name_is_refused() {
+        let origin_certificate = certificate("good.example", "DNS:good.example");
+        let origin = spawn_origin(&origin_certificate, |_| {
+            OriginReply::Bytes(response("200 OK", &[], b"{}"))
+        });
+        let origin_addr = origin.addr;
+
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let relay = spawn_relay(Arc::new({
+            let heads = Arc::clone(&heads);
+            move |mut stream: BoxStream, _: usize| {
+                let heads = Arc::clone(&heads);
+                Box::pin(async move {
+                    tunnel_head(&mut stream, &heads).await;
+                    accept_tunnel(&mut stream, origin_addr).await;
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }
+        }));
+
+        let resolver = FakeResolver::new(&[("other.example", &["203.0.113.8"])]);
+        let client = tunnel_client(
+            resolver,
+            Some(relay.proxy_url()),
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+
+        let reason = verify_reason(&client, "alice@other.example").await;
+        assert!(
+            reason.contains("NotValidForName") || reason.contains("not valid for name"),
+            "{reason}"
+        );
+
+        assert_eq!(
+            recorded(&heads),
+            vec![b"CONNECT 203.0.113.8:443 HTTP/1.1\r\nHost: 203.0.113.8:443\r\n\r\n".to_vec()]
+        );
+        assert!(origin.requests.lock().unwrap().is_empty());
+    }
+
+    // --- AC9: a refused or unreachable proxy fails closed ------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_a_refused_or_unreachable_proxy_fails_closed() {
+        let origin_certificate = certificate("good.example", "DNS:good.example");
+        let origin = spawn_origin(&origin_certificate, |_| {
+            OriginReply::Bytes(response("200 OK", &[], b"{}"))
+        });
+
+        let relay = spawn_relay(Arc::new(|mut stream: BoxStream, _: usize| {
+            Box::pin(async move {
+                let _ = read_http_head(&mut stream).await;
+                let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
+            }) as Pin<Box<dyn Future<Output = ()> + Send>>
+        }));
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(
+            Arc::clone(&resolver),
+            Some(relay.proxy_url()),
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+        let reason = verify_reason(&client, "alice@good.example").await;
+        assert!(
+            reason.contains(&format!(
+                "proxy 127.0.0.1:{} refused CONNECT to good.example: HTTP/1.1 403 Forbidden",
+                relay.port()
+            )),
+            "{reason}"
+        );
+        assert_eq!(relay.connections.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.asked(), vec!["good.example".to_owned()]);
+        assert!(origin.requests.lock().unwrap().is_empty());
+        assert_eq!(origin.connections.load(Ordering::SeqCst), 0);
+
+        // (b) no listener at the proxy's address
+        let (listener, addr) = bind_listener();
+        drop(listener);
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(
+            resolver,
+            Some(format!("http://{addr}")),
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+        let reason = verify_reason(&client, "alice@good.example").await;
+        assert!(
+            reason.contains(&format!(
+                "could not reach proxy 127.0.0.1:{} for good.example",
+                addr.port()
+            )),
+            "{reason}"
+        );
+        assert!(origin.requests.lock().unwrap().is_empty());
+        assert_eq!(origin.connections.load(Ordering::SeqCst), 0);
+    }
+
+    // --- AC10: a refused address moves on ---------------------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_a_refused_address_moves_on() {
+        let origin_certificate = certificate("good.example", "DNS:good.example");
+        let public_key = pubkey();
+        let body = document("alice", &public_key);
+        let origin = spawn_origin(&origin_certificate, {
+            let body = body.clone();
+            move |_| OriginReply::Bytes(response("200 OK", &[], &body))
+        });
+        let origin_addr = origin.addr;
+
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let relay = spawn_relay(Arc::new({
+            let heads = Arc::clone(&heads);
+            move |mut stream: BoxStream, index: usize| {
+                let heads = Arc::clone(&heads);
+                Box::pin(async move {
+                    tunnel_head(&mut stream, &heads).await;
+                    if index == 0 {
+                        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+                    } else {
+                        accept_tunnel(&mut stream, origin_addr).await;
+                    }
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }
+        }));
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7", "203.0.113.9"])]);
+        let client = tunnel_client(
+            resolver,
+            Some(relay.proxy_url()),
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+
+        let outcome =
+            nostream_core::nip05::verify(&client, "alice@good.example", &public_key).await;
+        assert_eq!(outcome, VerificationOutcome::Verified);
+        assert_eq!(
+            connect_authorities(&recorded(&heads)),
+            vec!["203.0.113.7:443".to_owned(), "203.0.113.9:443".to_owned()]
+        );
+        assert_eq!(relay.connections.load(Ordering::SeqCst), 2);
+    }
+
+    // --- AC11: one private address refuses the name before the proxy -------------------
+
+    #[tokio::test]
+    async fn nip05_egress_a_name_with_a_private_address_is_refused() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("an address");
+
+        let resolver = FakeResolver::new(&[("rebind.example", &["203.0.113.7", "127.0.0.1"])]);
+        let client = tunnel_client(
+            Arc::clone(&resolver),
+            Some(format!("http://{addr}")),
+            Duration::from_secs(1),
+            &[],
+        );
+
+        let reason = verify_reason(&client, "alice@rebind.example").await;
+        assert_eq!(
+            reason,
+            "refused NIP-05 target rebind.example resolving to a private address"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                .await
+                .is_err(),
+            "the proxy was contacted for a name with a private address"
+        );
+        assert_eq!(resolver.asked(), vec!["rebind.example".to_owned()]);
+    }
+
+    // --- AC12: the setup deadline closes the proxy socket -----------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_setup_deadline_closes_the_proxy_socket() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let relay = spawn_relay(Arc::new({
+            let closed = Arc::clone(&closed);
+            move |mut stream: BoxStream, _: usize| {
+                let closed = Arc::clone(&closed);
+                Box::pin(async move {
+                    let _ = read_http_head(&mut stream).await;
+                    let mut byte = [0u8; 1];
+                    if let Ok(Ok(0)) =
+                        tokio::time::timeout(Duration::from_secs(1), stream.read(&mut byte)).await
+                    {
+                        closed.store(true, Ordering::SeqCst);
+                    }
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }
+        }));
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(
+            resolver,
+            Some(relay.proxy_url()),
+            Duration::from_millis(200),
+            &[],
+        );
+
+        let reason = verify_reason(&client, "alice@good.example").await;
+        assert_eq!(
+            reason,
+            format!(
+                "timed out setting up a tunnel to good.example through proxy 127.0.0.1:{}",
+                relay.port()
+            )
+        );
+        assert_eq!(relay.connections.load(Ordering::SeqCst), 1);
+
+        for _ in 0..50 {
+            if closed.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(closed.load(Ordering::SeqCst), "the proxy saw no EOF");
+    }
+
+    // --- AC13: the CONNECT reply head is capped independently of chunking --------------
+
+    /// A reply whose head is exactly `head_len` bytes before its terminator: the last header
+    /// line's CRLF is the first two bytes of that terminator, as on the wire.
+    fn padded_head(head_len: usize) -> Vec<u8> {
+        let status = "HTTP/1.1 200 Connection established\r\n";
+        let prefix = "X-Pad: ";
+        let padding = head_len - status.len() - prefix.len();
+        let head = format!("{status}{prefix}{}", "a".repeat(padding));
+        assert_eq!(head.len(), head_len);
+
+        head.into_bytes()
+    }
+
+    #[tokio::test]
+    async fn nip05_egress_the_connect_reply_head_is_capped() {
+        let origin_certificate = certificate("good.example", "DNS:good.example");
+        let public_key = pubkey();
+        let body = document("alice", &public_key);
+        let origin = spawn_origin(&origin_certificate, {
+            let body = body.clone();
+            move |_| OriginReply::Bytes(response("200 OK", &[], &body))
+        });
+        let origin_addr = origin.addr;
+
+        let plans = Arc::new(Mutex::new(Vec::<(usize, usize)>::new()));
+        let tls_after_refusal = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let relay = spawn_relay(Arc::new({
+            let plans = Arc::clone(&plans);
+            let heads = Arc::clone(&heads);
+            let tls_after_refusal = Arc::clone(&tls_after_refusal);
+            move |mut stream: BoxStream, index: usize| {
+                let plans = Arc::clone(&plans);
+                let heads = Arc::clone(&heads);
+                let tls_after_refusal = Arc::clone(&tls_after_refusal);
+                Box::pin(async move {
+                    tunnel_head(&mut stream, &heads).await;
+                    let (head_len, at) = plans.lock().unwrap()[index];
+                    let mut reply = padded_head(head_len);
+                    reply.extend_from_slice(b"\r\n\r\n");
+                    let (first, second) = reply.split_at(at);
+                    let _ = stream.write_all(first).await;
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    let _ = stream.write_all(second).await;
+
+                    if head_len <= 8192 {
+                        let mut upstream = TcpStream::connect(origin_addr)
+                            .await
+                            .expect("the origin answers");
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+                    } else {
+                        let mut byte = [0u8; 1];
+                        let saw_tls = matches!(
+                            tokio::time::timeout(
+                                Duration::from_secs(1),
+                                stream.read(&mut byte)
+                            )
+                            .await,
+                            Ok(Ok(read)) if read > 0
+                        );
+                        tls_after_refusal.lock().unwrap().push(saw_tls);
+                    }
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }
+        }));
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(
+            resolver,
+            Some(relay.proxy_url()),
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+        let url = "https://good.example/.well-known/nostr.json?name=alice";
+
+        for offset in 0..=4 {
+            plans.lock().unwrap().push((8192, 8192 + offset));
+            let outcome = Nip05Fetch::get(&client, url, 2_000, 64 * 1024, 1)
+                .await
+                .map_err(|error| format!("offset {offset}: {error}"))
+                .expect("a head of 8192 is accepted");
+            assert_eq!(
+                outcome,
+                FetchOutcome {
+                    status: 200,
+                    body: body.clone()
+                },
+                "offset {offset}"
+            );
+        }
+
+        for offset in 0..=4 {
+            plans.lock().unwrap().push((8193, 8193 + offset));
+            let error = Nip05Fetch::get(&client, url, 2_000, 64 * 1024, 1)
+                .await
+                .expect_err("a head of 8193 is refused");
+            assert!(
+                error
+                    .to_string()
+                    .contains("refused CONNECT to good.example: response too large"),
+                "offset {offset}: {error}"
+            );
+        }
+
+        for _ in 0..100 {
+            if tls_after_refusal.lock().unwrap().len() == 5 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            tls_after_refusal.lock().unwrap().clone(),
+            vec![false; 5],
+            "no TLS byte may follow a refused head"
+        );
+    }
+
+    // --- AC14: redirects are checked and pinned again ---------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_a_redirect_is_checked_and_pinned_again() {
+        let origin_certificate = certificate("good.example", "DNS:good.example,DNS:second.example");
+        let public_key = pubkey();
+        let body = document("alice", &public_key);
+        let script = Arc::new(Mutex::new(VecDeque::<OriginReply>::new()));
+        let origin = spawn_origin(&origin_certificate, {
+            let script = Arc::clone(&script);
+            move |_| {
+                script
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("a scripted reply")
+            }
+        });
+        let origin_addr = origin.addr;
+
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let relay = spawn_relay(Arc::new({
+            let heads = Arc::clone(&heads);
+            move |mut stream: BoxStream, _: usize| {
+                let heads = Arc::clone(&heads);
+                Box::pin(async move {
+                    tunnel_head(&mut stream, &heads).await;
+                    accept_tunnel(&mut stream, origin_addr).await;
+                }) as Pin<Box<dyn Future<Output = ()> + Send>>
+            }
+        }));
+
+        let resolver = FakeResolver::new(&[
+            ("good.example", &["203.0.113.7"]),
+            ("second.example", &["203.0.113.9"]),
+            ("private.example", &["203.0.113.10", "127.0.0.1"]),
+        ]);
+        let client = tunnel_client(
+            resolver,
+            Some(relay.proxy_url()),
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+
+        let location = "https://second.example/.well-known/nostr.json?name=alice";
+        let redirect = |location: &str| {
+            OriginReply::Bytes(response("302 Found", &[("Location", location)], b""))
+        };
+
+        // (a) one hop, pinned to the target's own address and name
+        script.lock().unwrap().push_back(redirect(location));
+        script
+            .lock()
+            .unwrap()
+            .push_back(OriginReply::Bytes(response("200 OK", &[], &body)));
+        let before = recorded(&heads).len();
+        let outcome =
+            nostream_core::nip05::verify(&client, "alice@good.example", &public_key).await;
+        assert_eq!(outcome, VerificationOutcome::Verified);
+        assert_eq!(
+            connect_authorities(&recorded(&heads)[before..]),
+            vec!["203.0.113.7:443".to_owned(), "203.0.113.9:443".to_owned()]
+        );
+        let sni: Vec<_> = origin
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|request| request.sni.clone())
+            .collect();
+        assert_eq!(
+            sni,
+            vec!["good.example".to_owned(), "second.example".to_owned()]
+        );
+
+        // (b) a second hop is beyond the budget
+        script.lock().unwrap().push_back(redirect(location));
+        script
+            .lock()
+            .unwrap()
+            .push_back(redirect("https://good.example/again"));
+        let before = recorded(&heads).len();
+        let reason = verify_reason(&client, "alice@good.example").await;
+        assert_eq!(reason, "too many redirects");
+        assert_eq!(recorded(&heads).len() - before, 2);
+
+        // (c) an unsafe target is refused after one CONNECT
+        for target in [
+            "https://localhost/x",
+            "https://[::1]/x",
+            "http://insecure.example/x",
+        ] {
+            script.lock().unwrap().push_back(redirect(target));
+            let before = recorded(&heads).len();
+            let reason = verify_reason(&client, "alice@good.example").await;
+            assert_eq!(
+                reason,
+                format!("refused redirect to unsafe target: {target}")
+            );
+            assert_eq!(recorded(&heads).len() - before, 1, "{target}");
+        }
+
+        // (d) a target whose own addresses include a private one is refused before the proxy
+        script
+            .lock()
+            .unwrap()
+            .push_back(redirect("https://private.example/x"));
+        let before = recorded(&heads).len();
+        let reason = verify_reason(&client, "alice@good.example").await;
+        assert_eq!(
+            reason,
+            "refused NIP-05 target private.example resolving to a private address"
+        );
+        assert!(
+            !connect_authorities(&recorded(&heads)[before..])
+                .iter()
+                .any(|authority| authority.starts_with("203.0.113.10"))
+        );
+
+        // (e) a 3xx without `Location` is a status
+        script
+            .lock()
+            .unwrap()
+            .push_back(OriginReply::Bytes(response("302 Found", &[], b"")));
+        let reason = verify_reason(&client, "alice@good.example").await;
+        assert_eq!(reason, "HTTP status 302");
+    }
+
+    // --- AC15: disabled never opens the proxy, pin does --------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_disabled_never_opens_the_proxy() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("an address");
+        let proxy_url = format!("http://{addr}");
+        let env = lookup(&[("HTTPS_PROXY", &proxy_url)]);
+
+        let disabled = nip05_settings(Some(Nip05Proxy::Disabled));
+        let selection = resolve_proxy(Some(&disabled), &env);
+        assert_eq!(selection, None);
+
+        let resolver = FakeResolver::new(&[("intranet.test", &["127.0.0.1"])]);
+        let client = tunnel_client(resolver, selection, Duration::from_secs(1), &[]);
+        let error = Nip05Fetch::get(
+            &client,
+            "https://intranet.test/.well-known/nostr.json?name=alice",
+            300,
+            4_096,
+            1,
+        )
+        .await
+        .expect_err("a private address is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("refusing to resolve intranet.test"),
+            "{error}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                .await
+                .is_err(),
+            "the disabled client dialled the proxy"
+        );
+
+        // the control: same listener, same settings, `pin`
+        let pinned = nip05_settings(Some(Nip05Proxy::Pin));
+        let selection = resolve_proxy(Some(&pinned), &env);
+        assert_eq!(selection, Some(proxy_url));
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(resolver, selection, Duration::from_secs(1), &[]);
+        let fetch_client = client.clone();
+        let fetch = tokio::spawn(async move {
+            Nip05Fetch::get(
+                &fetch_client,
+                "https://good.example/.well-known/nostr.json?name=alice",
+                300,
+                4_096,
+                1,
+            )
+            .await
+        });
+
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .expect("the control reaches the proxy")
+            .expect("accept");
+        let head = read_http_head(&mut stream).await.expect("a CONNECT head");
+        assert!(
+            head.starts_with(b"CONNECT 203.0.113.7:443 HTTP/1.1\r\n"),
+            "{}",
+            String::from_utf8_lossy(&head)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                .await
+                .is_err(),
+            "exactly one connection"
+        );
+        let _ = fetch.await;
+    }
+
+    // --- AC16: HTTPS_PROXY is seen and ignored unless the mode is pin ------------------
+
+    #[tokio::test]
+    async fn nip05_egress_disabled_ignores_https_proxy() {
+        assert!(
+            std::env::var("HTTPS_PROXY").is_ok_and(|value| !value.is_empty()),
+            "run with HTTPS_PROXY=<dead URL> — see AC16's command"
+        );
+        let configured = std::env::var("HTTPS_PROXY").expect("the variable is set");
+        let proxy_host = reqwest::Url::parse(&configured)
+            .expect("a proxy URL")
+            .host_str()
+            .expect("a host")
+            .to_owned();
+
+        let settings = Nip05Settings {
+            mode: Nip05Mode::Disabled,
+            verify_expiration: None,
+            verify_update_frequency: None,
+            max_consecutive_failures: None,
+            domain_whitelist: None,
+            domain_blacklist: None,
+            proxy: None,
+        };
+        let selection = resolve_proxy(Some(&settings), &|key| std::env::var(key).ok());
+        assert_eq!(selection, None);
+
+        let resolver = FakeResolver::new(&[("intranet.test", &["127.0.0.1"])]);
+        let client = ReqwestClient::with_nip05_proxy(resolver as Arc<dyn Resolve>, selection)
+            .expect("client");
+        let started = Instant::now();
+        let error = Nip05Fetch::get(
+            &client,
+            "https://intranet.test/.well-known/nostr.json?name=alice",
+            300,
+            4_096,
+            1,
+        )
+        .await
+        .expect_err("a private address is refused");
+        let reason = error.to_string();
+
+        assert!(
+            reason.contains("refusing to resolve intranet.test"),
+            "{reason}"
+        );
+        assert!(
+            !reason.contains(&proxy_host),
+            "the direct path went through {proxy_host}: {reason}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2), "{reason}");
+    }
+
+    // --- AC17: an https proxy is reached over TLS -------------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_an_https_proxy_is_reached_over_tls() {
+        let proxy_certificate = certificate("127.0.0.1", "IP:127.0.0.1");
+        let origin_certificate = certificate("good.example", "DNS:good.example");
+        let public_key = pubkey();
+        let body = document("alice", &public_key);
+        let origin = spawn_origin(&origin_certificate, {
+            let body = body.clone();
+            move |_| OriginReply::Bytes(response("200 OK", &[], &body))
+        });
+        let origin_addr = origin.addr;
+
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let relay = spawn_tls_relay(
+            &proxy_certificate,
+            Arc::new({
+                let heads = Arc::clone(&heads);
+                move |mut stream: BoxStream, _: usize| {
+                    let heads = Arc::clone(&heads);
+                    Box::pin(async move {
+                        tunnel_head(&mut stream, &heads).await;
+                        accept_tunnel(&mut stream, origin_addr).await;
+                    }) as Pin<Box<dyn Future<Output = ()> + Send>>
+                }
+            }),
+        );
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(
+            resolver,
+            Some(format!("https://127.0.0.1:{}", relay.port())),
+            Duration::from_secs(5),
+            &[&proxy_certificate, &origin_certificate],
+        );
+
+        let outcome =
+            nostream_core::nip05::verify(&client, "alice@good.example", &public_key).await;
+        assert_eq!(outcome, VerificationOutcome::Verified);
+        assert_eq!(
+            recorded(&heads),
+            vec![b"CONNECT 203.0.113.7:443 HTTP/1.1\r\nHost: 203.0.113.7:443\r\n\r\n".to_vec()]
+        );
+        assert_eq!(
+            origin.requests.lock().unwrap()[0].sni.as_deref(),
+            Some("good.example")
+        );
+    }
+
+    // --- AC18: the body cap and the request deadline ----------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_the_body_cap_and_the_request_deadline() {
+        let origin_certificate = certificate("good.example", "DNS:good.example");
+        let oversized = response("200 OK", &[], &vec![b'x'; 4_097]);
+        let script = Arc::new(Mutex::new(VecDeque::from([
+            OriginReply::Bytes(oversized),
+            OriginReply::Hold,
+        ])));
+        let origin = spawn_origin(&origin_certificate, {
+            let script = Arc::clone(&script);
+            move |_| {
+                script
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("a scripted reply")
+            }
+        });
+        let origin_addr = origin.addr;
+
+        let relay = spawn_relay(Arc::new(move |mut stream: BoxStream, _: usize| {
+            Box::pin(async move {
+                let _ = read_http_head(&mut stream).await;
+                accept_tunnel(&mut stream, origin_addr).await;
+            }) as Pin<Box<dyn Future<Output = ()> + Send>>
+        }));
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(
+            resolver,
+            Some(relay.proxy_url()),
+            Duration::from_secs(5),
+            &[&origin_certificate],
+        );
+        let url = "https://good.example/.well-known/nostr.json?name=alice";
+
+        let error = Nip05Fetch::get(&client, url, 2_000, 4_096, 1)
+            .await
+            .expect_err("a body over the cap");
+        assert_eq!(error.to_string(), "response body exceeds 4096 bytes");
+
+        let started = Instant::now();
+        let error = Nip05Fetch::get(&client, url, 200, 64 * 1024, 1)
+            .await
+            .expect_err("a silent origin times out");
+        assert!(
+            error
+                .to_string()
+                .contains("timed out after 200 ms fetching"),
+            "{error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    // --- AC22: `proxy: null` loads and means disabled ---------------------------------
+
+    #[tokio::test]
+    async fn nip05_egress_null_proxy_never_opens_the_proxy() {
+        let config_dir = tempfile::TempDir::new().expect("tempdir");
+        let settings_file = config_dir.path().join("settings.yaml");
+        std::fs::write(&settings_file, "nip05:\n  mode: enabled\n  proxy: null\n")
+            .expect("the document");
+        let paths = nostream_config::SettingsPaths::from_config_dir(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")),
+            config_dir.path(),
+        );
+        let outcome = nostream_config::load(&paths).expect("the settings load");
+        assert_eq!(outcome.issues, Vec::new());
+        assert!(!outcome.used_defaults);
+        let settings = outcome.settings;
+        assert_eq!(settings.nip05.as_ref().and_then(|nip05| nip05.proxy), None);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("an address");
+        let env = lookup(&[("HTTPS_PROXY", &format!("http://{addr}"))]);
+        let selection = resolve_proxy(settings.nip05.as_ref(), &env);
+        assert_eq!(selection, None);
+
+        let resolver = FakeResolver::new(&[("intranet.test", &["127.0.0.1"])]);
+        let client = tunnel_client(resolver, selection, Duration::from_secs(1), &[]);
+        let error = Nip05Fetch::get(
+            &client,
+            "https://intranet.test/.well-known/nostr.json?name=alice",
+            300,
+            4_096,
+            1,
+        )
+        .await
+        .expect_err("a private address is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("refusing to resolve intranet.test"),
+            "{error}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                .await
+                .is_err(),
+            "the null proxy dialled the listener"
+        );
+
+        // the control: the same document with `proxy: pin`
+        std::fs::write(&settings_file, "nip05:\n  mode: enabled\n  proxy: pin\n")
+            .expect("the document");
+        let outcome = nostream_config::load(&paths).expect("the settings load");
+        let settings = outcome.settings;
+        let env = lookup(&[("HTTPS_PROXY", &format!("http://{addr}"))]);
+        let selection = resolve_proxy(settings.nip05.as_ref(), &env);
+        assert!(selection.is_some());
+
+        let resolver = FakeResolver::new(&[("good.example", &["203.0.113.7"])]);
+        let client = tunnel_client(resolver, selection, Duration::from_secs(1), &[]);
+        let fetch_client = client.clone();
+        let fetch = tokio::spawn(async move {
+            Nip05Fetch::get(
+                &fetch_client,
+                "https://good.example/.well-known/nostr.json?name=alice",
+                300,
+                4_096,
+                1,
+            )
+            .await
+        });
+
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .expect("the control reaches the proxy")
+            .expect("accept");
+        let head = read_http_head(&mut stream).await.expect("a CONNECT head");
+        assert!(
+            head.starts_with(b"CONNECT 203.0.113.7:443 HTTP/1.1\r\n"),
+            "{}",
+            String::from_utf8_lossy(&head)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                .await
+                .is_err(),
+            "exactly one connection"
+        );
+        let _ = fetch.await;
     }
 }
