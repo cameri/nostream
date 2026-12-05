@@ -778,6 +778,15 @@ describe('PeeringBillingService', () => {
       })
     })
 
+    it('stops after an empty page instead of re-reading it', async () => {
+      paymentRepository.findDueForRenewal.resolves([])
+      paymentRepository.findPeriodEnded.resolves([])
+      sandbox.stub(service, 'processLapses').resolves(0)
+
+      expect(await service.processLifecycle(now)).to.equal(0)
+      expect(paymentRepository.findDueForRenewal).to.have.been.calledOnce
+    })
+
     it('carries the cursor into the next pass when a pass runs out of pages', async () => {
       const peerAt = (index: number): string => index.toString(16).padStart(4, '0').repeat(16)
       const periodEnd = new Date(now.getTime() + 86_400_000)
