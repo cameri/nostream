@@ -81,7 +81,7 @@ fn can_count(query_id: &str, filters: &[Filter], context: &HandlerContext) -> Op
     }
 
     if let Some(max_id_length) = limits.and_then(|limits| limits.max_subscription_id_length)
-        && query_id.len() as u64 > max_id_length
+        && query_id.encode_utf16().count() as u64 > max_id_length
     {
         return Some(format!(
             "Query ID too long: Query ID must be less than or equal to {max_id_length}"

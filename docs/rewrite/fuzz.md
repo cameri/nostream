@@ -247,8 +247,8 @@ including PRs that change `crates/**`.
 
 ## The four targets, one line each
 
-- `client_frame`: `decode` never panics; an accepted REQ/COUNT carries a 1..=256-character
-  subscription id and 1..=10 filters.
+- `client_frame`: `decode` never panics; an accepted REQ/COUNT carries a subscription id of
+  1..=256 UTF-16 code units and 1..=10 filters.
 - `filter`: `validate_filter` never panics; an accepted filter's `ids`/`authors` are 4..=64
   lowercase-hex characters and its tag keys are `#` plus one ASCII letter; a refusal carries at
   least one issue.

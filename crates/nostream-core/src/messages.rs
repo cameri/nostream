@@ -467,7 +467,7 @@ fn decode_request(items: &[Value], verb: &str) -> Result<(String, Vec<Filter>), 
         return Err(invalid("Invalid input"));
     };
 
-    let length = subscription_id.chars().count();
+    let length = subscription_id.encode_utf16().count();
 
     if length == 0 {
         return Err(invalid("String must contain at least 1 character(s)"));
