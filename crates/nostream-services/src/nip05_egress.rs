@@ -407,6 +407,9 @@ enum HeadError {
     Io(std::io::Error),
 }
 
+// shortcut: one byte per socket read, so an over-read can never swallow the first TLS
+// byte; upgrade when a CONNECT reply's head has to be read on a hot path, where the
+// at-most-8-KiB of syscalls per reply matters.
 async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>, HeadError> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
