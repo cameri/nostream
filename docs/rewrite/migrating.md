@@ -177,6 +177,45 @@ no Postgres exists here: its sentence above is a code reading
 (`crates/nostream-cli/src/commands/migrate.rs:163-171`), not a transcript, and the resume path
 rests on the manifest's fields (`:7-10`, `:427-436`).
 
+## What a copy prints
+
+The copy prints as it goes, on stdout, and the closing lines come last. The formats below are
+ADR 0013's D13, taken from the in-process harness
+(`crates/nostream-cli/tests/migrate_cli.rs`), not from a terminal transcript: no Postgres
+exists in this sandbox to copy.
+
+For every table the manifest records progress for, before its first read:
+
+```
+Resuming {table} from {rows}/{source_rows} rows, after {cursor}
+```
+
+and for a table's first batch, each crossing of 100 000 rows, the read that completes it, and
+the one read of an empty table:
+
+```
+{table}: {rows}/{source_rows} rows, after {cursor}
+```
+
+`{cursor}` is the manifest's `after` in hex, `none` before a table's first batch, and
+`after redacted` for `invite_codes`, whose cursor is the invite code itself (ADR 0013, D5).
+
+The closing block is four lines, in this order:
+
+```
+Migrated {rows} rows in {ms} ms
+Events throughput: {rate} events/s
+Store: {path}
+Migration total: {rows} rows ({total} this run)
+```
+
+The first three are ADR 0013 D8's and D6's; the last is the migration's own total, the sum the
+manifest's entries carry, beside this run's count.
+
+A closed stdout (`… | head`) ends the copy at the first progress line that fails to write, with
+exit 1 and `Migration failed: unable to write the migration's output: …`; the manifest keeps
+every batch that was durable, so re-running the same command resumes.
+
 ## Verify
 
 `--verify` reads the store and compares it to the manifest, table by table, and to the source
