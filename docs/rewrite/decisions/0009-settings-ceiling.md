@@ -211,7 +211,8 @@ ceiling only.
 - **The 8 MiB divisor.** `FRAME_QUEUE_BYTES` is repeated in `nostream-config`
   (`crates/nostream-config/src/validate.rs:27`) rather than shared, because the alternative is a
   relay default with a second home or a dependency edge this job deletes. No test asserts 8 388 608
-  as a default, so nothing catches the two drifting; the constant's doc says where it comes from.
+  (Decided in ADR 0024: the constant is now the one shared definition in `nostream-config`,
+  which the relay's default reads — `docs/rewrite/decisions/0024-frame-queue-bytes.md`.)
 - **The TypeScript application.** `src/` knows neither key, so no parity case can encode either
   ceiling and this record is their only specification.
 - **The whole-document substitution.** That `load` discards the file for one issue is `load`'s rule

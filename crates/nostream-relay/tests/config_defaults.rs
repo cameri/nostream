@@ -59,6 +59,20 @@ fn the_compiled_bounds_equal_the_shipped_defaults() {
     );
 }
 
+/// The relay's queue bound and the validator's divisor are one value, not two copies that can
+/// drift: the default reads `nostream-config`'s constant, which is also what the cap's ceiling
+/// divides, so a divergence here would silently change what `MAX_CONNECTIONS_PER_IP` means
+/// (ADR 0024, #1049).
+#[test]
+fn the_frame_queue_bytes_default_reads_the_shared_constant() {
+    assert_eq!(
+        RelayConfig::default().frame_queue_bytes,
+        nostream_config::validate::FRAME_QUEUE_BYTES as usize,
+        "the relay's frame_queue_bytes default and nostream-config's FRAME_QUEUE_BYTES must \
+         stay one value"
+    );
+}
+
 /// A `Settings` whose two bounds are whatever the caller asks for — `None` for a key the operator
 /// did not write. Everything else is the shipped defaults, so a difference in the result can only
 /// come from the two leaves.
