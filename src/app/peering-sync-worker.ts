@@ -30,7 +30,9 @@ import {
   isExpiredEvent,
   isRequestToVanishEvent,
 } from '../utils/event'
+import { recordEvent as recordAdaptivePowEvent } from '../utils/adaptive-pow'
 import { admitEvent, EventAdmissionContext } from '../utils/event-admission'
+import { processNip05MetadataIfCurrent } from '../utils/nip05-metadata'
 import { delayMs } from '../utils/misc'
 import { FetchPeeringAdvertisementOptions, fetchPeeringAdvertisement } from '../utils/peering-advertisement'
 import {
@@ -111,7 +113,7 @@ export interface PeeringSyncWorkerOptions {
   stateStore?: PeeringSyncStateStore
   opsCache?: ICacheAdapter
   userRepository?: Pick<IUserRepository, 'findByPubkey' | 'isVanished' | 'setVanished'>
-  nip05VerificationRepository?: Pick<INip05VerificationRepository, 'findByPubkey'>
+  nip05VerificationRepository?: Pick<INip05VerificationRepository, 'findByPubkey' | 'upsert' | 'deleteByPubkey'>
   admissionCache?: ICacheAdapter
   wotGraphService?: Pick<IWotGraphService, 'getDistance'>
   userSubscriptionRepository?: Pick<IUserSubscriptionRepository, 'findByPubkey'>
@@ -870,9 +872,24 @@ class PeeringPeerSession {
           continue
         }
 
+        const powSettings = this.settings().limits?.event?.pow
+        if (powSettings?.enabled && event.kind !== EventKinds.PEERING_REQUEST) {
+          recordAdaptivePowEvent(powSettings.periodMs)
+        }
+
         const count = await this.persistEvents([event])
         stored += count
         admitted.push(event)
+
+        if (event.kind === EventKinds.SET_METADATA) {
+          void processNip05MetadataIfCurrent(event, {
+            settings: this.settings,
+            eventRepository: this.eventRepository,
+            nip05VerificationRepository: this.options.nip05VerificationRepository,
+          }).catch((error) => {
+            logger.error('failed to verify the NIP-05 metadata of %s: %o', event.id, error)
+          })
+        }
 
         if ((count > 0 || isEphemeralEvent(event)) && !isRequestToVanishEvent(event)) {
           void broadcastEvent(event).catch((error) => {
@@ -1020,6 +1037,10 @@ export class PeeringSyncWorker implements IRunnable {
       privateKey: this.options.privateKey ?? (() => getRelayPrivateKey(this.settings().info?.relay_url)),
       stateStore: this.options.stateStore,
       userRepository: this.options.userRepository,
+      nip05VerificationRepository: this.options.nip05VerificationRepository,
+      admissionCache: this.options.admissionCache,
+      wotGraphService: this.options.wotGraphService,
+      userSubscriptionRepository: this.options.userSubscriptionRepository,
       reconnectDelayMs: this.options.reconnectDelayMs,
       reconcileIntervalMs: this.options.reconcileIntervalMs,
       eventBatchSize: this.options.eventBatchSize,

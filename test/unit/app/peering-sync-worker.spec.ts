@@ -227,6 +227,11 @@ describe('PeeringSyncWorker', () => {
       isVanished: (pubkey: string) => Promise<boolean>
       setVanished: (pubkey: string) => Promise<number>
     }
+    nip05VerificationRepository?: {
+      findByPubkey: (pubkey: string) => Promise<any>
+      upsert: (verification: any) => Promise<number>
+      deleteByPubkey: (pubkey: string) => Promise<number>
+    }
   }
 
   const startWorker = (remoteEvents: Event[], options: StartWorkerOptions = {}): void => {
@@ -250,6 +255,7 @@ describe('PeeringSyncWorker', () => {
       stateHeartbeatMs: options.stateHeartbeatMs,
       reconnectDelayMs: 10,
       userRepository: options.userRepository,
+      nip05VerificationRepository: options.nip05VerificationRepository as any,
       buyerService: options.buyerService as any,
     })
 
@@ -493,6 +499,69 @@ describe('PeeringSyncWorker', () => {
 
     await waitFor(() => localEvents.some((local) => local.id === event.id))
     expect(localEvents).to.have.length(1)
+  })
+
+  it('forwards NIP-05 verification to the sessions that admit live events', async () => {
+    settingsState = {
+      ...settingsState,
+      nip05: { mode: 'enabled', verifyExpiration: 86_400_000, domainWhitelist: [], domainBlacklist: [] },
+    } as Settings
+
+    startWorker([], {
+      nip05VerificationRepository: {
+        findByPubkey: async () => ({
+          pubkey,
+          nip05: 'author@example.com',
+          domain: 'example.com',
+          isVerified: true,
+          lastVerifiedAt: new Date(),
+        }),
+        upsert: async () => 1,
+        deleteByPubkey: async () => 0,
+      },
+    })
+
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const event = await makeEvent('allowed by NIP-05', Math.floor(Date.now() / 1000))
+    connection.liveOnEvent?.(event)
+
+    await waitFor(() => localEvents.some((local) => local.id === event.id))
+  })
+
+  it('re-verifies NIP-05 metadata for a live peer profile', async () => {
+    settingsState = {
+      ...settingsState,
+      nip05: { mode: 'enabled', verifyExpiration: 86_400_000, domainWhitelist: [], domainBlacklist: [] },
+    } as Settings
+
+    const removed: string[] = []
+    startWorker([], {
+      scopes: [{ kinds: [0, 1] }],
+      nip05VerificationRepository: {
+        findByPubkey: async () => undefined,
+        upsert: async () => 1,
+        deleteByPubkey: async (pubkey) => {
+          removed.push(pubkey)
+          return 1
+        },
+      },
+    })
+
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const profile = await signEvent(privateKey)(
+      await identifyEvent({
+        pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        kind: 0,
+        tags: [],
+        content: '{}',
+      }),
+    )
+    connection.liveOnEvent?.(profile)
+
+    await waitFor(() => removed.includes(pubkey))
   })
 
   it('stops a session when its peer is disabled in reloaded settings', async () => {

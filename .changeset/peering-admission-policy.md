@@ -12,4 +12,6 @@ content, tag, `created_at`, PoW, blocklist, admission or NIP-05 policy.
 The admission decision is now shared with the normal `EVENT` path. Live peering
 events are checked before they are stored or broadcast, so a blocked pubkey,
 over-limit content, insufficient PoW or unverified author no longer reaches the
-relay through a feed. Historical backfill keeps the policy-free batch persister.
+relay through a feed. Accepted live events feed the adaptive PoW rate, and a
+live kind-0 profile starts the same NIP-05 verification as a local one.
+Historical backfill keeps the policy-free batch persister.
