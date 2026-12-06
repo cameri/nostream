@@ -169,6 +169,11 @@ nostream config set limits.event.content[0].maxLength 2048
 nostream config set nip05.domainWhitelist '["example.com","relay.io"]' --type json
 ```
 
+`config get` prints the value the relay serves, resolved through the loader's fallback: a
+document the validator discards answers from the shipped defaults, and when the file's value
+at the path differs from the served one an extra line names it (a `{value, file}` object
+under `--json`).
+
 ## Development
 
 The TypeScript development loop (`db:reset`, `seed:relay`, `docker:clean`, the `test:*`
