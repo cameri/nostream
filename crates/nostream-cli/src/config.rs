@@ -15,7 +15,7 @@ use chrono::Utc;
 use nostream_config::path::{get_by_path, parse_typed_json, parse_value, set_by_path};
 use nostream_config::store::save_with_backup;
 use nostream_config::{
-    Issue, SettingsPaths, fit, load_defaults, load_user_settings, merge, validate_document,
+    Issue, SettingsPaths, fit, load, load_defaults, load_user_settings, merge, validate_document,
 };
 use serde_yaml::Value;
 
@@ -163,13 +163,24 @@ pub fn list(paths: &SettingsPaths, json: bool) -> Result<CommandOutput, CliError
 
 /// `config get`: print the value at a dot-path from the effective settings.
 ///
-/// A missing path is the capture's `Path not found: <path>`, reported bare (`logError`) or as the
-/// JSON envelope when the caller asked for `--json`.
+/// The value is the one the relay would serve: resolved through [`nostream_config::load`], so a
+/// document the validator discards answers from the shipped defaults, and a discarded document
+/// that states the path also prints one line naming the file's value (#1048). A missing path is
+/// the capture's `Path not found: <path>`, reported bare (`logError`) or as the JSON envelope
+/// when the caller asked for `--json`.
 pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutput, CliError> {
+    let outcome = load(paths).map_err(settings_failure)?;
+
+    // `LoadOutcome` carries the typed settings, not a document, so the served value is the
+    // settings serialized back — the same round-trip `fit`'s projection uses
+    // (`nostream-config/src/load.rs:243-249`). `merged_documents` stays the first read so an
+    // unreadable user file still fails here rather than inside `load`.
     let (_, merged) = merged_documents(paths)?;
+    let served = serde_yaml::to_value(&outcome.settings)
+        .map_err(|error| CliError::Config(error.to_string()))?;
 
     let Some(value) =
-        get_by_path(&merged, path).map_err(|error| CliError::Config(error.to_string()))?
+        get_by_path(&served, path).map_err(|error| CliError::Config(error.to_string()))?
     else {
         return Err(if json {
             CliError::json(format!("Path not found: {path}"), 1)
@@ -178,13 +189,50 @@ pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutpu
         });
     };
 
-    let rendered = if json {
-        to_json(value)?
+    // Only a document `load` discarded needs the note: a clean document's served value is the
+    // file's, and its output stays exactly today's. The file's value exists only when the
+    // merged document reaches the path, so an unknown key in a discarded document is simply
+    // not found.
+    let note = if outcome.used_defaults
+        && let Some(file) =
+            get_by_path(&merged, path).map_err(|error| CliError::Config(error.to_string()))?
+    {
+        Some(file.clone())
     } else {
-        serialize(value)?
+        None
     };
 
-    Ok(CommandOutput::print(vec![rendered]))
+    match (json, note.as_ref()) {
+        (true, Some(file)) => {
+            // `serde_json`'s map is sorted, not insertion-ordered, and the object's shape is
+            // `{"value": …, "file": …}`: the served value first, so the differ object is
+            // rendered by hand with each value serialized the way `to_json` would.
+            let rendered = serde_json::to_string(
+                &serde_json::to_value(value)
+                    .map_err(|error| CliError::Config(error.to_string()))?,
+            )
+            .map_err(|error| CliError::Config(error.to_string()))?;
+            let file = serde_json::to_string(
+                &serde_json::to_value(file).map_err(|error| CliError::Config(error.to_string()))?,
+            )
+            .map_err(|error| CliError::Config(error.to_string()))?;
+            Ok(CommandOutput::print(vec![format!(
+                "{{\n  \"value\": {rendered},\n  \"file\": {file}\n}}"
+            )]))
+        }
+        (true, None) => Ok(CommandOutput::print(vec![to_json(value)?])),
+        (false, Some(file)) => {
+            let rendered = serialize(value)?;
+            let file = serialize(file)?;
+            Ok(CommandOutput::print(vec![
+                rendered,
+                format!(
+                    "note: the file states {file}; the served settings are the shipped defaults"
+                ),
+            ]))
+        }
+        (false, None) => Ok(CommandOutput::print(vec![serialize(value)?])),
+    }
 }
 
 /// The value type `config set --type` names.

@@ -187,3 +187,56 @@ fn config_validate_reports_a_ceiling_and_a_schema_fault_together() {
         ]
     );
 }
+
+/// An over-ceiling document is discarded by `load`, so the relay serves the shipped default:
+/// `config get` prints that served value and names the file's in one further line (#1048).
+#[test]
+fn config_get_prints_the_served_default_over_a_discarded_document() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "network:\n  frameMemoryBudgetBytes: 1099511627777\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "network.frameMemoryBudgetBytes",
+        false,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(
+        output.lines,
+        [
+            "268435456",
+            "note: the file states 1099511627777; the served settings are the shipped defaults",
+        ]
+    );
+    assert_eq!(output.exit_code, 0);
+}
+
+/// The same discarded document under `--json`: one success line carrying both values, so the
+/// envelope contract keeps a single JSON object on stdout (#1048).
+#[test]
+fn config_get_json_prints_both_values_over_a_discarded_document() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "network:\n  frameMemoryBudgetBytes: 1099511627777\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "network.frameMemoryBudgetBytes",
+        true,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(
+        output.lines,
+        ["{\n  \"value\": 268435456,\n  \"file\": 1099511627777\n}"]
+    );
+    assert_eq!(output.exit_code, 0);
+}
