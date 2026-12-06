@@ -4,8 +4,13 @@ import { ICacheAdapter } from '../@types/adapters'
 import { IRunnable } from '../@types/base'
 import { Event } from '../@types/event'
 import { PeeringAdvertisement, PeeringPeerSyncState } from '../@types/peering'
-import { IEventRepository, IUserRepository } from '../@types/repositories'
-import { IPeeringBuyerService } from '../@types/services'
+import {
+  IEventRepository,
+  INip05VerificationRepository,
+  IUserRepository,
+  IUserSubscriptionRepository,
+} from '../@types/repositories'
+import { IPeeringBuyerService, IWotGraphService } from '../@types/services'
 import { PeeringPeer, PeeringScope, Settings } from '../@types/settings'
 import { SubscriptionFilter } from '../@types/subscription'
 import { createLogger } from '../factories/logger-factory'
@@ -25,6 +30,9 @@ import {
   isExpiredEvent,
   isRequestToVanishEvent,
 } from '../utils/event'
+import { recordEvent as recordAdaptivePowEvent } from '../utils/adaptive-pow'
+import { admitEvent, EventAdmissionContext } from '../utils/event-admission'
+import { processNip05MetadataIfCurrent } from '../utils/nip05-metadata'
 import { delayMs } from '../utils/misc'
 import { FetchPeeringAdvertisementOptions, fetchPeeringAdvertisement } from '../utils/peering-advertisement'
 import {
@@ -104,7 +112,11 @@ export interface PeeringSyncWorkerOptions {
   createConnection?: (socket: AuthenticatedPeerConnection['socket']) => PeeringSyncConnection
   stateStore?: PeeringSyncStateStore
   opsCache?: ICacheAdapter
-  userRepository?: Pick<IUserRepository, 'isVanished' | 'setVanished'>
+  userRepository?: Pick<IUserRepository, 'findByPubkey' | 'isVanished' | 'setVanished'>
+  nip05VerificationRepository?: Pick<INip05VerificationRepository, 'findByPubkey' | 'upsert' | 'deleteByPubkey'>
+  admissionCache?: ICacheAdapter
+  wotGraphService?: Pick<IWotGraphService, 'getDistance'>
+  userSubscriptionRepository?: Pick<IUserSubscriptionRepository, 'findByPubkey'>
   privateKey?: () => string
   reconnectDelayMs?: number
   reconcileIntervalMs?: number
@@ -172,6 +184,10 @@ class PeeringPeerSession {
         | 'reconcileIntervalMs'
         | 'eventBatchSize'
         | 'userRepository'
+        | 'nip05VerificationRepository'
+        | 'admissionCache'
+        | 'wotGraphService'
+        | 'userSubscriptionRepository'
         | 'stateHeartbeatMs'
         | 'buyerService'
       >,
@@ -771,6 +787,26 @@ class PeeringPeerSession {
     }
   }
 
+  private admissionContext(): EventAdmissionContext {
+    return {
+      settings: this.settings,
+      relayPubkey: () => {
+        try {
+          return getPublicKey(getRelayPrivateKey(this.settings().info.relay_url))
+        } catch {
+          // Without SECRET the relay identity is unknown, so no event can claim
+          // the relay-author exemption. The rest of the policy still applies.
+          return ''
+        }
+      },
+      userRepository: this.options.userRepository,
+      nip05VerificationRepository: this.options.nip05VerificationRepository,
+      cache: this.options.admissionCache,
+      wotGraphService: this.options.wotGraphService,
+      userSubscriptionRepository: this.options.userSubscriptionRepository,
+    }
+  }
+
   /**
    * Accepts only events that were asked for and still match the scope, then
    * verifies the event id and signature. A peer cannot inject an arbitrary
@@ -817,12 +853,43 @@ class PeeringPeerSession {
     let stored = 0
 
     if (broadcast) {
+      // The live feed must not be a hole in the relay's write policy. The
+      // historical backfill below deliberately keeps the policy-free persister.
+      const admitted: Event[] = []
+
       // Live traffic is one event at a time, so we can tell which write
       // actually stored or changed something. Only those are rebroadcast:
       // an overlap replay of an event both relays already hold must not echo.
       for (const event of accepted) {
+        const reason = await admitEvent(event, this.admissionContext())
+        if (reason) {
+          logger.warn(
+            'peer %s sent a live event rejected by the admission policy: %s (%s)',
+            this.peer.relayUrl,
+            event.id,
+            reason,
+          )
+          continue
+        }
+
+        const powSettings = this.settings().limits?.event?.pow
+        if (powSettings?.enabled && event.kind !== EventKinds.PEERING_REQUEST) {
+          recordAdaptivePowEvent(powSettings.periodMs)
+        }
+
         const count = await this.persistEvents([event])
         stored += count
+        admitted.push(event)
+
+        if (event.kind === EventKinds.SET_METADATA) {
+          void processNip05MetadataIfCurrent(event, {
+            settings: this.settings,
+            eventRepository: this.eventRepository,
+            nip05VerificationRepository: this.options.nip05VerificationRepository,
+          }).catch((error) => {
+            logger.error('failed to verify the NIP-05 metadata of %s: %o', event.id, error)
+          })
+        }
 
         if ((count > 0 || isEphemeralEvent(event)) && !isRequestToVanishEvent(event)) {
           void broadcastEvent(event).catch((error) => {
@@ -831,7 +898,7 @@ class PeeringPeerSession {
         }
       }
 
-      return { events: accepted, stored }
+      return { events: admitted, stored }
     }
 
     // Backfill is deliberately not broadcast: those events predate any live
@@ -970,6 +1037,10 @@ export class PeeringSyncWorker implements IRunnable {
       privateKey: this.options.privateKey ?? (() => getRelayPrivateKey(this.settings().info?.relay_url)),
       stateStore: this.options.stateStore,
       userRepository: this.options.userRepository,
+      nip05VerificationRepository: this.options.nip05VerificationRepository,
+      admissionCache: this.options.admissionCache,
+      wotGraphService: this.options.wotGraphService,
+      userSubscriptionRepository: this.options.userSubscriptionRepository,
       reconnectDelayMs: this.options.reconnectDelayMs,
       reconcileIntervalMs: this.options.reconcileIntervalMs,
       eventBatchSize: this.options.eventBatchSize,
