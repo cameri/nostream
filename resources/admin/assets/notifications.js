@@ -30,6 +30,7 @@
   let notificationsConfig = null
   let notificationsLoaded = false
   let logLimit = 25
+  let targetFieldSequence = 0
 
   const eventInputs = () => document.querySelectorAll('#notifications-events-fieldset [data-event-key]')
 
@@ -168,6 +169,9 @@
   }
 
   const renderTargetCard = (target, { saved = true } = {}) => {
+    targetFieldSequence += 1
+    const fieldIdPrefix = `notifications-target-${targetFieldSequence}`
+
     const card = document.createElement('article')
     card.className = 'panel-card notifications-target-card mb-2'
     card.dataset.targetId = target.id
@@ -182,7 +186,12 @@
     badge.className = 'module-code'
     badge.textContent = 'TGT'
 
+    const typeLabel = document.createElement('label')
+    typeLabel.className = 'visually-hidden'
+    typeLabel.htmlFor = `${fieldIdPrefix}-type`
+    typeLabel.textContent = 'Target type'
     const typeSelect = document.createElement('select')
+    typeSelect.id = typeLabel.htmlFor
     typeSelect.dataset.targetField = 'type'
     typeSelect.className = 'form-select form-select-sm console-input notifications-target-type'
     appendOption(typeSelect, 'http', 'HTTP')
@@ -194,6 +203,7 @@
     const enabledWrap = document.createElement('div')
     enabledWrap.className = 'form-check form-switch mb-0'
     const enabledInput = document.createElement('input')
+    enabledInput.id = `${fieldIdPrefix}-enabled`
     enabledInput.type = 'checkbox'
     enabledInput.role = 'switch'
     enabledInput.className = 'form-check-input'
@@ -201,10 +211,11 @@
     enabledInput.checked = target.enabled !== false
     const enabledLabel = document.createElement('label')
     enabledLabel.className = 'form-check-label small'
+    enabledLabel.htmlFor = enabledInput.id
     enabledLabel.textContent = 'Enabled'
     enabledWrap.append(enabledInput, enabledLabel)
 
-    headerLeft.append(badge, typeSelect, enabledWrap)
+    headerLeft.append(badge, typeLabel, typeSelect, enabledWrap)
 
     const headerActions = document.createElement('div')
     headerActions.className = 'd-flex gap-2'
@@ -233,8 +244,10 @@
     urlCol.className = 'col-12 col-lg-6'
     const urlLabel = document.createElement('label')
     urlLabel.className = 'form-label field-label small mb-1'
+    urlLabel.htmlFor = `${fieldIdPrefix}-url`
     urlLabel.textContent = 'Webhook URL'
     const urlInput = document.createElement('input')
+    urlInput.id = urlLabel.htmlFor
     urlInput.type = 'url'
     urlInput.autocomplete = 'off'
     urlInput.className = 'form-control console-input form-control-sm'
@@ -246,8 +259,10 @@
     secretCol.className = 'col-12 col-md-6 col-lg-3'
     const secretLabel = document.createElement('label')
     secretLabel.className = 'form-label field-label small mb-1'
+    secretLabel.htmlFor = `${fieldIdPrefix}-secret`
     secretLabel.textContent = 'Signing secret'
     const secretInput = document.createElement('input')
+    secretInput.id = secretLabel.htmlFor
     secretInput.type = 'password'
     secretInput.autocomplete = 'off'
     secretInput.className = 'form-control console-input form-control-sm'
@@ -260,8 +275,10 @@
     botCol.className = 'col-12 col-md-6 col-lg-3'
     const botLabel = document.createElement('label')
     botLabel.className = 'form-label field-label small mb-1'
+    botLabel.htmlFor = `${fieldIdPrefix}-bot-token`
     botLabel.textContent = 'Bot token'
     const botInput = document.createElement('input')
+    botInput.id = botLabel.htmlFor
     botInput.type = 'password'
     botInput.autocomplete = 'off'
     botInput.className = 'form-control console-input form-control-sm'
@@ -273,8 +290,10 @@
     chatCol.className = 'col-12 col-md-6 col-lg-3'
     const chatLabel = document.createElement('label')
     chatLabel.className = 'form-label field-label small mb-1'
+    chatLabel.htmlFor = `${fieldIdPrefix}-chat-id`
     chatLabel.textContent = 'Chat ID'
     const chatInput = document.createElement('input')
+    chatInput.id = chatLabel.htmlFor
     chatInput.type = 'text'
     chatInput.autocomplete = 'off'
     chatInput.className = 'form-control console-input form-control-sm'
