@@ -344,6 +344,8 @@ async fn serve(
 
     tracing::info!(at = %acceptor.local_addr(), "the acceptor is listening");
     eprintln!("PROBE log-returned acceptor={}", acceptor.local_addr());
+    tracing::info!("PROBE plain info after acceptor");
+    tracing::info!(at = %acceptor.local_addr(), "PROBE repeated acceptor line");
 
     // R7: the status writer's handle on the cap is taken before the `Arc<Relay>` moves into
     // the accept task.
