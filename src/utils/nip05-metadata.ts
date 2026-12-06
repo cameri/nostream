@@ -92,6 +92,7 @@ export const processNip05Metadata = (event: Event, context: Nip05MetadataContext
     return
   }
 
+  const checkedAt = new Date()
   const nip05Identifier = extractNip05FromEvent(event)
   if (!nip05Identifier) {
     repo.deleteByPubkey(event.pubkey).catch((error) => {
@@ -124,7 +125,7 @@ export const processNip05Metadata = (event: Event, context: Nip05MetadataContext
         }
       }
 
-      const verification = buildMetadataVerification(event.pubkey, nip05Identifier, parsed.domain, existing, outcome)
+      const verification = buildMetadataVerification(event.pubkey, nip05Identifier, parsed.domain, existing, outcome, checkedAt)
       if (repo.upsertIfCurrentProfile) {
         return repo.upsertIfCurrentProfile(verification, event.id)
       }
@@ -157,8 +158,8 @@ export const buildMetadataVerification = (
   domain: string,
   existing: Nip05Verification | undefined,
   outcome: Nip05VerificationOutcome,
+  now: Date = new Date(),
 ): Nip05Verification => {
-  const now = new Date()
   const priorFailureCount = existing?.failureCount ?? 0
   const createdAt = existing?.createdAt ?? now
 

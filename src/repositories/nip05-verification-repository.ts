@@ -126,6 +126,10 @@ export class Nip05VerificationRepository implements INip05VerificationRepository
         failure_count: row.failure_count,
         updated_at: now,
       })
+      // Repeated checks of the same profile are ordered by when the check
+      // started, so a slow older lookup cannot write back a result that a newer
+      // one already replaced.
+      .whereRaw('"nip05_verifications"."last_checked_at" <= ?', [row.last_checked_at])
 
     return {
       then: <T1, T2>(
