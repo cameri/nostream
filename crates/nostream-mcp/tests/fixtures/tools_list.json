@@ -86,11 +86,18 @@
       "name": "invoices_list"
     },
     {
-      "description": "List stored events matching the given kinds, authors, ids, since and until. Rows come back oldest first, and `limit` is the page size — the first rows in that order, at most 500; `truncated` is true when the page is full, so more rows may match",
+      "description": "List stored events matching the given kinds, authors, ids, since, until and optional `after` cursor. Rows come back oldest first, and `limit` is the page size — the first rows in that order, at most 500; `truncated` is true when the page is full, and `next` carries the arguments for the next `list_events` call (`since` plus `after`) to resume strictly after the last returned row",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "after": {
+            "description": "Resume strictly after this 64-character hex event id at `since` (copied from `next.after` on a truncated reply).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "authors": {
             "description": "Author pubkey hex prefixes, 4 to 64 characters each in either case; at most 64 per\ncall. A criterion the wire would refuse is an error, not a narrower read.",
             "items": {
