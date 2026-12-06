@@ -470,3 +470,85 @@ fn a_missing_console_file_is_a_failure() {
     assert!(!assets_dir().join(missing).exists());
     let _ = ADMIN_BASE;
 }
+
+/// Every refusal from `POST /admin/network-health/run` (`409`, `400` + `invalid`, `502`, or a
+/// non-JSON fallback) renders its message in the probe panel's sync line and empty state, and
+/// the empty state never tells an operator to enable monitoring that may already be on (#1323).
+#[test]
+fn the_probe_panel_renders_each_refusal() {
+    let html = std::fs::read_to_string(dashboard_html()).expect("dashboard.html");
+    let empty_at = html
+        .find("id=\"network-health-empty\"")
+        .expect("network-health-empty element");
+    let empty_end = html[empty_at..].find("</div>").expect("closing </div>") + empty_at;
+    assert!(
+        !html[empty_at..empty_end].contains("Enable NIP-66"),
+        "empty state must not advise enabling monitoring: {}",
+        &html[empty_at..empty_end]
+    );
+
+    let script = r#"
+const fs = require('fs');
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.dataset = {};
+    this.listeners = {};
+    this.classList = { set: new Set(), add(c){this.set.add(c)}, remove(c){this.set.delete(c)}, contains(c){return this.set.has(c)}, toggle(){} };
+    this.id = ''; this.textContent = ''; this.disabled = false; this.value = ''; this.style = {};
+  }
+  set innerHTML(_) { throw new Error('innerHTML must not be used on network-health-sync'); }
+  replaceChildren(...nodes) { this.children = nodes; this.textContent = nodes.map((n) => n.textContent).join(''); }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  setAttribute() {} appendChild() {} querySelector() { return new El('div'); } querySelectorAll() { return []; }
+}
+const sync = new El('p');
+const empty = new El('div');
+const runBtn = new El('button');
+const byId = { 'network-health-sync': sync, 'network-health-empty': empty, 'network-health-run-button': runBtn };
+global.document = {
+  getElementById: (id) => (byId[id] ||= new El('div')),
+  createElement: (tag) => new El(tag),
+  createTextNode: (t) => ({ textContent: String(t) }),
+  querySelector: () => new El('div'), querySelectorAll: () => [], addEventListener() {}, body: new El('body'),
+};
+global.window = { __ADMIN_DASHBOARD__: { pathPrefix: '' }, addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }), location: { search: '', pathname: '/admin/' } };
+global.setInterval = () => 0; global.clearInterval = () => {}; global.EventSource = class { close() {} };
+let nextRunResponse;
+global.fetch = async (url) => String(url).endsWith('/session')
+  ? { status: 200, ok: true, json: async () => ({ authenticated: false }) }
+  : nextRunResponse();
+eval(fs.readFileSync(process.argv[1], 'utf8'));
+const flush = () => new Promise((r) => setTimeout(r, 15));
+const assertEq = (a, b) => { if (a !== b) throw new Error(`expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
+(async () => {
+  const cases = [
+    [() => ({ status: 409, ok: false, json: async () => ({ error: 'NIP-66 monitoring is disabled' }) }), 'NIP-66 monitoring is disabled'],
+    [() => ({ status: 400, ok: false, json: async () => ({ error: 'No valid probe targets configured', invalid: ['not-a-relay', 'http://bad'] }) }), 'No valid probe targets configured (not-a-relay, http://bad)'],
+    [() => ({ status: 400, ok: false, json: async () => ({ error: 'No valid probe targets configured', invalid: [] }) }), 'No valid probe targets configured'],
+    [() => ({ status: 502, ok: false, json: async () => ({ error: 'Probe run produced no results' }) }), 'Probe run produced no results'],
+    [() => ({ status: 500, ok: false, json: async () => { throw new SyntaxError('bad json'); } }), 'manual probe failed (500)'],
+  ];
+  for (const [resp, expected] of cases) {
+    nextRunResponse = resp;
+    runBtn.listeners.click[0]();
+    await flush();
+    assertEq(empty.textContent, expected);
+    assertEq(sync.textContent, `> probes: ${expected}`);
+  }
+})().catch((err) => { console.error(err); process.exit(1); });
+"#;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .arg(assets_dir().join("dashboard.js"))
+        .output()
+        .expect("run node probe panel harness");
+    assert!(
+        output.status.success(),
+        "node probe panel harness failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
