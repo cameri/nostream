@@ -15,6 +15,7 @@ import { PeeringPeer, PeeringScope, Settings } from '../@types/settings'
 import { SubscriptionFilter } from '../@types/subscription'
 import { createLogger } from '../factories/logger-factory'
 import { idSchema, pubkeySchema, signatureSchema, tagSchema } from '../schemas/base-schema'
+import { eventSchema } from '../schemas/event-schema'
 import { createEventBatchPersister } from '../services/event-import-service'
 import { EventKinds } from '../constants/base'
 import { PEERING_INVOICE_TAG } from '../utils/peering-billing'
@@ -27,6 +28,7 @@ import {
   isEventIdValid,
   isEventMatchingFilter,
   isEventSignatureValid,
+  getEventProofOfWork,
   isExpiredEvent,
   isRequestToVanishEvent,
 } from '../utils/event'
@@ -113,7 +115,10 @@ export interface PeeringSyncWorkerOptions {
   stateStore?: PeeringSyncStateStore
   opsCache?: ICacheAdapter
   userRepository?: Pick<IUserRepository, 'findByPubkey' | 'isVanished' | 'setVanished'>
-  nip05VerificationRepository?: Pick<INip05VerificationRepository, 'findByPubkey' | 'upsert' | 'deleteByPubkey'>
+  nip05VerificationRepository?: Pick<
+    INip05VerificationRepository,
+    'findByPubkey' | 'upsert' | 'upsertIfCurrentProfile' | 'deleteByPubkey'
+  >
   admissionCache?: ICacheAdapter
   wotGraphService?: Pick<IWotGraphService, 'getDistance'>
   userSubscriptionRepository?: Pick<IUserSubscriptionRepository, 'findByPubkey'>
@@ -787,6 +792,46 @@ class PeeringPeerSession {
     }
   }
 
+  /**
+   * The live path does not run the peering-request strategy, which owns this
+   * kind's PoW requirement on the local EVENT path. Apply the same minimum
+   * here; a peer feed is always a configured peer, so the configured waiver
+   * still applies.
+   */
+  private peeringRequestPowError(event: Event): string | undefined {
+    if (event.kind !== EventKinds.PEERING_REQUEST) {
+      return
+    }
+
+    const peering = this.settings().peering
+    const waived = peering?.waiveRequestPowForConfiguredPeers !== false
+    const required = waived ? 0 : Math.max(0, Math.floor(peering?.minRequestPowDifficulty ?? 0))
+    const pow = getEventProofOfWork(event.id)
+
+    if (pow < required) {
+      return `pow: peering request needs ${required} leading zero bits`
+    }
+  }
+
+  /**
+   * A kind-0 write can be a no-op: the persister drops it when a newer stored
+   * profile wins. Only process NIP-05 metadata when this event is the stored
+   * profile (a fresh write or a matching duplicate), never for a superseded one.
+   */
+  private async isStoredProfileEvent(event: Event, stored: number): Promise<boolean> {
+    if (stored > 0) {
+      return true
+    }
+
+    if (typeof this.eventRepository.findStoredReplaceable !== 'function') {
+      return false
+    }
+
+    const [current] = await this.eventRepository.findStoredReplaceable(event.pubkey, EventKinds.SET_METADATA)
+
+    return current !== undefined && Buffer.from(current.event_id).toString('hex') === event.id
+  }
+
   private admissionContext(): EventAdmissionContext {
     return {
       settings: this.settings,
@@ -861,7 +906,13 @@ class PeeringPeerSession {
       // actually stored or changed something. Only those are rebroadcast:
       // an overlap replay of an event both relays already hold must not echo.
       for (const event of accepted) {
-        const reason = await admitEvent(event, this.admissionContext())
+        if (!eventSchema.safeParse(event).success) {
+          logger.warn('peer %s sent a live event that fails the event schema: %s', this.peer.relayUrl, event.id)
+          continue
+        }
+
+        const reason =
+          (await admitEvent(event, this.admissionContext())) ?? this.peeringRequestPowError(event)
         if (reason) {
           logger.warn(
             'peer %s sent a live event rejected by the admission policy: %s (%s)',
@@ -881,7 +932,7 @@ class PeeringPeerSession {
         stored += count
         admitted.push(event)
 
-        if (event.kind === EventKinds.SET_METADATA) {
+        if (event.kind === EventKinds.SET_METADATA && (await this.isStoredProfileEvent(event, count))) {
           void processNip05MetadataIfCurrent(event, {
             settings: this.settings,
             eventRepository: this.eventRepository,

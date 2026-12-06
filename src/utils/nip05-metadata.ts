@@ -14,10 +14,25 @@ import {
 
 const logger = createLogger('nip05-metadata')
 
+// A background verification must not restore an identity a newer profile has
+// already replaced or removed. Each profile starts a sequence for its author;
+// only the newest sequence may write, and the stored profile is checked again
+// after the network round-trip.
+const verificationSequences = new Map<string, number>()
+
+const nextVerificationSequence = (pubkey: string): number => {
+  const sequence = (verificationSequences.get(pubkey) ?? 0) + 1
+  verificationSequences.set(pubkey, sequence)
+  return sequence
+}
+
 export interface Nip05MetadataContext {
   settings: () => Settings
   eventRepository?: Pick<IEventRepository, 'findStoredReplaceable'>
-  nip05VerificationRepository?: Pick<INip05VerificationRepository, 'findByPubkey' | 'upsert' | 'deleteByPubkey'>
+  nip05VerificationRepository?: Pick<
+    INip05VerificationRepository,
+    'findByPubkey' | 'upsert' | 'upsertIfCurrentProfile' | 'deleteByPubkey'
+  >
 }
 
 /**
@@ -89,6 +104,7 @@ export const processNip05Metadata = (event: Event, context: Nip05MetadataContext
     return
   }
 
+  const sequence = nextVerificationSequence(event.pubkey)
   const nip05Identifier = extractNip05FromEvent(event)
   if (!nip05Identifier) {
     repo.deleteByPubkey(event.pubkey).catch((error) => {
@@ -108,8 +124,29 @@ export const processNip05Metadata = (event: Event, context: Nip05MetadataContext
   }
 
   Promise.all([repo.findByPubkey(event.pubkey), verifyNip05Identifier(nip05Identifier, event.pubkey)])
-    .then(([existing, outcome]) => {
+    .then(async ([existing, outcome]) => {
+      if (verificationSequences.get(event.pubkey) !== sequence) {
+        logger('kind-0 %s from %s was superseded while verifying, NIP-05 left as is', event.id, event.pubkey)
+        return 0
+      }
+
+      if (context.eventRepository) {
+        try {
+          if (await isSupersededProfile(event, context.eventRepository)) {
+            logger('kind-0 %s from %s was replaced by a newer profile, NIP-05 left as is', event.id, event.pubkey)
+            return 0
+          }
+        } catch (error) {
+          // The sequence guard still prevents an older in-process check from winning.
+          logger('unable to re-check whether kind-0 %s is current: %o', event.id, error)
+        }
+      }
+
       const verification = buildMetadataVerification(event.pubkey, nip05Identifier, parsed.domain, existing, outcome)
+      if (repo.upsertIfCurrentProfile) {
+        return repo.upsertIfCurrentProfile(verification, event.id)
+      }
+
       return repo.upsert(verification)
     })
     .catch((error) => {

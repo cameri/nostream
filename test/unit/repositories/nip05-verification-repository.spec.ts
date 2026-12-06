@@ -139,6 +139,35 @@ describe('Nip05VerificationRepository', () => {
     })
   })
 
+  describe('.upsertIfCurrentProfile', () => {
+    it('writes only when the profile that started the lookup is still the stored kind-0', async () => {
+      respondWith(1)
+
+      await repository.upsertIfCurrentProfile(verification(), 'f'.repeat(64))
+
+      const { sql, bindings } = queries[0]
+      expect(sql).to.match(/^insert into "nip05_verifications" select /)
+      expect(sql).to.include(
+        '(select "event_id" from "events" where "event_pubkey" = $10 and "event_kind" = $11 order by "event_created_at" desc, "event_id" asc limit 1) = $12',
+      )
+      expect(sql).to.include('on conflict ("pubkey") do update set')
+      expect(bindings).to.deep.include(Buffer.from('f'.repeat(64), 'hex'))
+      expect(bindings).to.deep.include(Buffer.from(pubkeyHex, 'hex'))
+    })
+
+    it('resolves with the number of rows written', async () => {
+      respondWith(1)
+
+      expect(await repository.upsertIfCurrentProfile(verification(), 'f'.repeat(64))).to.equal(1)
+    })
+
+    it('writes nothing when the condition matches no profile', async () => {
+      respondWith(0)
+
+      expect(await repository.upsertIfCurrentProfile(verification(), 'f'.repeat(64))).to.equal(0)
+    })
+  })
+
   describe('.findPendingVerifications', () => {
     it('selects verifications not checked within the update frequency and not yet failing too often, least recently checked first', async () => {
       respondWith([row()])

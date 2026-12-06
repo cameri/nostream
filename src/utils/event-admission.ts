@@ -63,7 +63,7 @@ export interface EventAdmissionContext {
 
 /** The same decision `EventMessageHandler.handleMessage` applies to a local EVENT. */
 export const admitEvent = async (event: Event, context: EventAdmissionContext): Promise<string | undefined> => {
-  const reason = await getEventValidationError(event, context.settings().info.relay_url)
+  const reason = await getEventValidationError(event, () => context.settings().info.relay_url)
   if (reason) {
     return reason
   }
@@ -76,7 +76,10 @@ export const admitEvent = async (event: Event, context: EventAdmissionContext): 
   )
 }
 
-export const getEventValidationError = async (event: Event, relayUrl: string): Promise<string | undefined> => {
+export const getEventValidationError = async (
+  event: Event,
+  relayUrl: () => string,
+): Promise<string | undefined> => {
   if (!(await isEventIdValid(event))) {
     return 'invalid: event id does not match'
   }
@@ -84,7 +87,9 @@ export const getEventValidationError = async (event: Event, relayUrl: string): P
     return 'invalid: event signature verification failed'
   }
 
-  if (event.kind === EventKinds.REQUEST_TO_VANISH && !isRequestToVanishEvent(event, relayUrl)) {
+  // Read the relay URL at the check, not before the signature awaits: a settings
+  // reload during them must not validate a vanish request against the old URL.
+  if (event.kind === EventKinds.REQUEST_TO_VANISH && !isRequestToVanishEvent(event, relayUrl())) {
     return 'invalid: request to vanish relay tag invalid'
   }
 

@@ -2,6 +2,7 @@ import { applySpec, pipe, prop } from 'ramda'
 
 import { DatabaseClient, Pubkey } from '../@types/base'
 import { DBNip05Verification, Nip05Verification } from '../@types/nip05'
+import { EventKinds } from '../constants/base'
 import { fromBuffer, toBuffer } from '../utils/transform'
 import { createLogger } from '../factories/logger-factory'
 import { INip05VerificationRepository, Nip05VerificationAdminListQuery } from '../@types/repositories'
@@ -63,6 +64,68 @@ export class Nip05VerificationRepository implements INip05VerificationRepository
       failure_count: row.failure_count,
       updated_at: now,
     })
+
+    return {
+      then: <T1, T2>(
+        onfulfilled: (value: number) => T1 | PromiseLike<T1>,
+        onrejected: (reason: any) => T2 | PromiseLike<T2>,
+      ) => query.then(prop('rowCount') as () => number).then(onfulfilled, onrejected),
+      catch: <T>(onrejected: (reason: any) => T | PromiseLike<T>) => query.catch(onrejected),
+      toString: (): string => query.toString(),
+    } as Promise<number>
+  }
+
+  public async upsertIfCurrentProfile(verification: Nip05Verification, profileEventId: string): Promise<number> {
+    logger('upsert if profile %s is current: %s (%s)', profileEventId, verification.pubkey, verification.nip05)
+
+    const now = new Date()
+
+    const row: DBNip05Verification = {
+      pubkey: toBuffer(verification.pubkey),
+      nip05: verification.nip05,
+      domain: verification.domain,
+      is_verified: verification.isVerified,
+      last_verified_at: verification.lastVerifiedAt,
+      last_checked_at: verification.lastCheckedAt || now,
+      failure_count: verification.failureCount,
+      created_at: now,
+      updated_at: now,
+    }
+
+    const values: [string, any][] = [
+      ['pubkey', row.pubkey],
+      ['nip05', row.nip05],
+      ['domain', row.domain],
+      ['is_verified', row.is_verified],
+      ['last_verified_at', row.last_verified_at],
+      ['last_checked_at', row.last_checked_at],
+      ['failure_count', row.failure_count],
+      ['created_at', row.created_at],
+      ['updated_at', row.updated_at],
+    ]
+
+    // The condition and the write are one statement: if another profile has
+    // become the author's current kind-0, the select yields no row and the
+    // insert/update does nothing. A read-then-write would leave a window.
+    const currentProfile = this.dbClient
+      .select(values.map(([column, value]) => this.dbClient.raw('? as ??', [value, column])) as any)
+      .whereRaw(
+        '(select "event_id" from "events" where "event_pubkey" = ? and "event_kind" = ? order by "event_created_at" desc, "event_id" asc limit 1) = ?',
+        [row.pubkey, EventKinds.SET_METADATA, toBuffer(profileEventId)],
+      )
+
+    const query = this.dbClient<DBNip05Verification>('nip05_verifications')
+      .insert(currentProfile as any)
+      .onConflict('pubkey')
+      .merge({
+        nip05: row.nip05,
+        domain: row.domain,
+        is_verified: row.is_verified,
+        last_verified_at: row.last_verified_at,
+        last_checked_at: row.last_checked_at,
+        failure_count: row.failure_count,
+        updated_at: now,
+      })
 
     return {
       then: <T1, T2>(

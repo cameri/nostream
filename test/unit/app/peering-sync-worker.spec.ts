@@ -539,7 +539,13 @@ describe('PeeringSyncWorker', () => {
     startWorker([], {
       scopes: [{ kinds: [0, 1] }],
       nip05VerificationRepository: {
-        findByPubkey: async () => undefined,
+        findByPubkey: async () => ({
+          pubkey,
+          nip05: 'author@example.com',
+          domain: 'example.com',
+          isVerified: true,
+          lastVerifiedAt: new Date(),
+        }),
         upsert: async () => 1,
         deleteByPubkey: async (pubkey) => {
           removed.push(pubkey)
@@ -562,6 +568,110 @@ describe('PeeringSyncWorker', () => {
     connection.liveOnEvent?.(profile)
 
     await waitFor(() => removed.includes(pubkey))
+  })
+
+  it('does not change NIP-05 metadata when a peer profile write is superseded', async () => {
+    settingsState = {
+      ...settingsState,
+      nip05: { mode: 'enabled', verifyExpiration: 86_400_000, domainWhitelist: [], domainBlacklist: [] },
+    } as Settings
+
+    const removed: string[] = []
+    const newerProfileId = 'c'.repeat(64)
+    eventRepository.findStoredReplaceable = (async () => [
+      { event_created_at: now + 10, event_id: Buffer.from(newerProfileId, 'hex') },
+    ]) as any
+    eventRepository.upsertMany = async () => 0
+
+    startWorker([], {
+      scopes: [{ kinds: [0, 1] }],
+      nip05VerificationRepository: {
+        findByPubkey: async () => ({
+          pubkey,
+          nip05: 'author@example.com',
+          domain: 'example.com',
+          isVerified: true,
+          lastVerifiedAt: new Date(),
+        }),
+        upsert: async () => 1,
+        deleteByPubkey: async (pubkey) => {
+          removed.push(pubkey)
+          return 1
+        },
+      },
+    })
+
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const profile = await signEvent(privateKey)(
+      await identifyEvent({
+        pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        kind: 0,
+        tags: [],
+        content: '{}',
+      }),
+    )
+    const marker = await makeEvent('after the superseded profile', Math.floor(Date.now() / 1000))
+
+    connection.liveOnEvent?.(profile)
+    connection.liveOnEvent?.(marker)
+
+    // The marker proves the queue reached both events; the rejected profile
+    // must not have deleted the verification that belongs to the stored one.
+    await waitFor(() => localEvents.some((local) => local.id === marker.id))
+    expect(removed).to.deep.equal([])
+  })
+
+  it('refuses a live reaction that the local event schema rejects', async () => {
+    startWorker([], { scopes: [{ kinds: [7] }] })
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const current = Math.floor(Date.now() / 1000)
+    const invalid = await signEvent(privateKey)(
+      await identifyEvent({ pubkey, created_at: current, kind: 7, tags: [], content: '+' }),
+    )
+    const valid = await signEvent(privateKey)(
+      await identifyEvent({
+        pubkey,
+        created_at: current,
+        kind: 7,
+        tags: [['e', 'a'.repeat(64)]],
+        content: '+',
+      }),
+    )
+
+    connection.liveOnEvent?.(invalid)
+    connection.liveOnEvent?.(valid)
+
+    await waitFor(() => localEvents.some((event) => event.id === valid.id))
+    expect(localEvents.some((event) => event.id === invalid.id)).to.equal(false)
+  })
+
+  it('enforces the peering-request PoW floor when the configured waiver is off', async () => {
+    settingsState = {
+      ...settingsState,
+      peering: {
+        ...settingsState.peering,
+        waiveRequestPowForConfiguredPeers: false,
+        minRequestPowDifficulty: 32,
+      },
+    } as Settings
+
+    startWorker([], { scopes: [{ kinds: [1, 28937] }] })
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const current = Math.floor(Date.now() / 1000)
+    const request = await signEvent(privateKey)(
+      await identifyEvent({ pubkey, created_at: current, kind: 28937, tags: [], content: '{}' }),
+    )
+    const marker = await makeEvent('after the low-pow request', current)
+
+    connection.liveOnEvent?.(request)
+    connection.liveOnEvent?.(marker)
+
+    await waitFor(() => localEvents.some((event) => event.id === marker.id))
+    expect(localEvents.some((event) => event.id === request.id)).to.equal(false)
   })
 
   it('stops a session when its peer is disabled in reloaded settings', async () => {

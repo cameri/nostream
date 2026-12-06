@@ -272,7 +272,7 @@ export class EventMessageHandler implements IMessageHandler {
   }
 
   protected async isEventValid(event: Event): Promise<string | undefined> {
-    return getEventValidationError(event, this.settings().info.relay_url)
+    return getEventValidationError(event, () => this.settings().info.relay_url)
   }
 
   protected async isBlockedByRequestToVanish(event: Event): Promise<string | undefined> {
