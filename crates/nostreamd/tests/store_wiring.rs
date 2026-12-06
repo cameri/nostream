@@ -31,6 +31,23 @@ fn workspace_root() -> PathBuf {
         .expect("the workspace root exists")
 }
 
+/// Waits until the daemon accepts a connection on `port`.
+///
+/// The acceptor is bound before the daemon logs, and a startup log line is a brittle
+/// readiness proxy: it is one event on one callsite, and a subscriber can drop it (seen
+/// on 2026-12-06 with the `rmcp` cap installed, where the following event on the same
+/// thread was delivered). What the test needs is the door, so it knocks on the door.
+fn wait_ready(port: u16, deadline: Duration) -> bool {
+    let until = Instant::now() + deadline;
+    while Instant::now() < until {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .expect("an ephemeral port")
@@ -270,7 +287,7 @@ fn survives_a_restart(config_dir: &Path, data_dir: Option<&Path>, env: &[(&str, 
     let port = free_port();
     let mut first = Daemon::spawn(config_dir, data_dir, port, env);
     assert!(
-        first.wait_for("the acceptor is listening", Duration::from_secs(20)),
+        wait_ready(port, Duration::from_secs(20)),
         "the first daemon served: {}",
         first.logs()
     );
@@ -286,7 +303,7 @@ fn survives_a_restart(config_dir: &Path, data_dir: Option<&Path>, env: &[(&str, 
     let port = free_port();
     let mut second = Daemon::spawn(config_dir, data_dir, port, env);
     assert!(
-        second.wait_for("the acceptor is listening", Duration::from_secs(20)),
+        wait_ready(port, Duration::from_secs(20)),
         "the second daemon served: {}",
         second.logs()
     );
