@@ -264,6 +264,80 @@ fn config_get_stays_bare_for_an_untouched_key_in_a_discarded_document() {
     assert_eq!(output.exit_code, 0);
 }
 
+/// An `f64` field spelled as a float that equals the integral default is the same value:
+/// `serde_yaml` compares `Number` variants structurally, so `50.0` beside the served `50`
+/// must not read as a change the substitution made. The unrelated discard keeps
+/// `used_defaults` true, and the note stays off (#1048).
+#[test]
+fn config_get_stays_bare_for_a_float_spelling_of_the_integral_default() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n  event:\n    pow:\n      targetEventsPerSecond: 50.0\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "limits.event.pow.targetEventsPerSecond",
+        false,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(output.lines, ["50"]);
+    assert_eq!(output.exit_code, 0);
+}
+
+/// The same float spelling under `--json`: the scalar alone, not the `{value, file}` object —
+/// `50.0` is the served `50` written differently, not a change (#1048).
+#[test]
+fn config_get_json_stays_a_scalar_for_a_float_spelling_of_the_integral_default() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n  event:\n    pow:\n      targetEventsPerSecond: 50.0\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "limits.event.pow.targetEventsPerSecond",
+        true,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(output.lines, ["50"]);
+    assert_eq!(output.exit_code, 0);
+}
+
+/// A float spelling that genuinely changes the value still names the file's: `60.0` next to
+/// the served `50` is a difference the numeric comparison keeps (#1048).
+#[test]
+fn config_get_notes_a_float_spelling_that_changes_the_default() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n  event:\n    pow:\n      targetEventsPerSecond: 60.0\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "limits.event.pow.targetEventsPerSecond",
+        false,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(
+        output.lines,
+        [
+            "50",
+            "note: the file states 60.0; the served settings are the shipped defaults",
+        ]
+    );
+    assert_eq!(output.exit_code, 0);
+}
+
 /// The same untouched key under `--json`: the scalar alone, not the `{value, file}` object —
 /// that object appears only where the two values differ (#1048).
 #[test]

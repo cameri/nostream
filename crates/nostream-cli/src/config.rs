@@ -17,7 +17,7 @@ use nostream_config::store::save_with_backup;
 use nostream_config::{
     Issue, SettingsPaths, fit, load, load_defaults, load_user_settings, merge, validate_document,
 };
-use serde_yaml::Value;
+use serde_yaml::{Number, Value};
 
 use crate::env_file;
 use crate::env_file::Environment;
@@ -193,11 +193,12 @@ pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutpu
     // Only a difference needs the note: a clean document's served value is the file's, and a
     // discarded document still states an unstated key at the merged default, so the note
     // names only the paths the substitution actually changed. The file's value must exist
-    // for the comparison — a path the merged document never reaches is simply not found.
+    // for the comparison — a path the merged document never reaches leaves no note — and the
+    // comparison is the numeric [`same_value`], not `serde_yaml`'s structural `!=`.
     let note = if outcome.used_defaults
         && let Some(file) =
             get_by_path(&merged, path).map_err(|error| CliError::Config(error.to_string()))?
-        && file != value
+        && !same_value(file, value)
     {
         Some(file)
     } else {
@@ -234,6 +235,34 @@ pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutpu
         }
         (false, None) => Ok(CommandOutput::print(vec![serialize(value)?])),
     }
+}
+
+/// Two values are "the same" for the differ note when a reader cannot tell them apart.
+///
+/// `serde_yaml::Value`'s `PartialEq` compares `Number` variants structurally, so an integral
+/// `50` and a float `50.0` are unequal even though they name the same number. The note needs
+/// the numeric reading: the served side is a typed projection (`serialize_js_number` collapses
+/// an integral `f64` to an integer) while the file side keeps the document's spelling, so
+/// `targetEventsPerSecond: 50.0` beside an unrelated discard must not read as a change.
+/// Numbers compare as numbers; everything else compares structurally.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => same_number(x, y),
+        _ => a == b,
+    }
+}
+
+/// Two numbers are the same when they name the same value. Integers compare exactly through
+/// `u64`/`i64`, so a large integer is never rounded the way an `as f64` cast would; a float on
+/// either side falls back to the `f64` reading, where `50.0 == 50` holds.
+fn same_number(a: &Number, b: &Number) -> bool {
+    if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
+        return x == y;
+    }
+    if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
+        return x == y;
+    }
+    a.as_f64() == b.as_f64()
 }
 
 /// The value type `config set --type` names.
@@ -456,6 +485,21 @@ mod tests {
     fn a_number_serialises_as_yaml() {
         let value: Value = serde_yaml::from_str("2048").unwrap();
         assert_eq!(serialize(&value).unwrap(), "2048");
+    }
+
+    #[test]
+    fn numbers_compare_by_value_not_variant() {
+        let fifty: Value = serde_yaml::from_str("50").unwrap();
+        let fifty_float: Value = serde_yaml::from_str("50.0").unwrap();
+        assert!(same_value(&fifty, &fifty_float));
+        assert!(same_value(&fifty_float, &fifty));
+        let sixty: Value = serde_yaml::from_str("60.0").unwrap();
+        assert!(!same_value(&fifty, &sixty));
+        // A large integer compares exactly through `u64`, never rounded the way an `as f64`
+        // cast would: `2^53 + 1` and `2^53 + 2` both round to `9007199254740992.0` as f64.
+        let big: Value = serde_yaml::from_str("9007199254740993").unwrap();
+        let big_plus: Value = serde_yaml::from_str("9007199254740994").unwrap();
+        assert!(!same_value(&big, &big_plus));
     }
 
     #[test]
