@@ -59,9 +59,11 @@ fn the_compiled_bounds_equal_the_shipped_defaults() {
     );
 }
 
-/// The relay's queue bound and the validator's divisor are one value, not two copies that can
-/// drift: the default reads `nostream-config`'s constant, which is also what the cap's ceiling
-/// divides, so a divergence here would silently change what `MAX_CONNECTIONS_PER_IP` means
+/// The relay's queue bound and the validator's divisor are one value: the default reads
+/// `nostream-config`'s constant, which is also what the cap's ceiling divides. This
+/// assertion catches the two drifting — one side edited without the other, which would
+/// silently change what `MAX_CONNECTIONS_PER_IP` means — and an equal literal would pass
+/// it, so the single definition, not this test, is the guard against re-duplication
 /// (ADR 0024, #1049).
 #[test]
 fn the_frame_queue_bytes_default_reads_the_shared_constant() {

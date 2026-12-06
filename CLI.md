@@ -170,8 +170,8 @@ nostream config set nip05.domainWhitelist '["example.com","relay.io"]' --type js
 ```
 
 `config get` prints the value the relay serves, resolved through the loader's fallback: a
-document the validator discards answers from the shipped defaults, and a discarded document
-that states the path also prints one line naming the file's value (a `{value, file}` object
+document the validator discards answers from the shipped defaults, and when the file's value
+at the path differs from the served one an extra line names it (a `{value, file}` object
 under `--json`).
 
 ## Development

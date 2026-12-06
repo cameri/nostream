@@ -165,7 +165,8 @@ pub fn list(paths: &SettingsPaths, json: bool) -> Result<CommandOutput, CliError
 ///
 /// The value is the one the relay would serve: resolved through [`nostream_config::load`], so a
 /// document the validator discards answers from the shipped defaults, and a discarded document
-/// that states the path also prints one line naming the file's value (#1048). A missing path is
+/// whose file value at the path differs from the served one also prints one line naming the
+/// file's (#1048). A missing path is
 /// the capture's `Path not found: <path>`, reported bare (`logError`) or as the JSON envelope
 /// when the caller asked for `--json`.
 pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutput, CliError> {

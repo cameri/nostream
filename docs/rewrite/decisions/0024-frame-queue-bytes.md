@@ -41,7 +41,10 @@ vocabulary, not transport policy.
 No settings key, no `Settings` field, no `default-settings.yaml` entry: the default stays
 compile-time, exactly as before. A single-definition test
 (`crates/nostream-relay/tests/config_defaults.rs::the_frame_queue_bytes_default_reads_the_shared_constant`)
-asserts the two agree, so a restored literal fails the suite.
+asserts the two agree, so a copy that diverges from the constant — drift, one side edited
+without the other — fails the suite. An equal literal passes: no assertion can distinguish
+it from the read, which is why D1 (one definition) rather than the test is the guard
+against re-duplication.
 
 ### D3 — Parameterisation is rejected
 
