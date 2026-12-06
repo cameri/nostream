@@ -94,6 +94,7 @@ impl Daemon {
             match self.lines.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
                     let hit = line.contains(needle);
+                    eprintln!("PROBE recv: {line:?}");
                     self.seen.push(line);
                     if hit {
                         return true;
@@ -269,6 +270,10 @@ fn survives_a_restart(config_dir: &Path, data_dir: Option<&Path>, env: &[(&str, 
 
     let port = free_port();
     let mut first = Daemon::spawn(config_dir, data_dir, port, env);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let probe = std::net::TcpStream::connect(("127.0.0.1", port));
+    eprintln!("PROBE port: {:?}", probe.as_ref().map(|_| "open").map_err(|e| e.to_string()));
+    eprintln!("PROBE seen after 3s: {:?}", first.seen);
     assert!(
         first.wait_for("the acceptor is listening", Duration::from_secs(20)),
         "the first daemon served: {}",
