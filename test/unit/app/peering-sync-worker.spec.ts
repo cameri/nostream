@@ -682,6 +682,15 @@ describe('PeeringSyncWorker', () => {
   })
 
   it('broadcasts a peering request when the configured PoW waiver applies', async () => {
+    settingsState = {
+      ...settingsState,
+      peering: {
+        ...settingsState.peering,
+        waiveRequestPowForConfiguredPeers: true,
+        minRequestPowDifficulty: 32,
+      },
+    } as Settings
+
     const broadcast = sandbox.stub(eventUtils, 'broadcastEvent').resolves({} as any)
     startWorker([], { scopes: [{ kinds: [28937] }] })
     await waitFor(() => connection.liveOnEvent !== undefined)
