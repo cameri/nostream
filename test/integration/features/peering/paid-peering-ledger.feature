@@ -19,6 +19,10 @@ Feature: Paid peering billing ledger
     When the peer pays a 21000 msat peering invoice
     Then the lifecycle offers a renewal without moving the paid period
 
+  Scenario: A renewal backlog larger than one page renews every peer
+    When a peering renewal backlog of 12 peers is due
+    Then the lifecycle renews every peer in the backlog
+
   Scenario: A reconnect during a running period does not buy another period
     When the peer pays a 21000 msat peering invoice
     Then requesting an invoice during the running period creates nothing

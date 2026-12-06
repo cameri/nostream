@@ -95,6 +95,15 @@ export interface IInvoiceRepository {
   claimPeeringSettlementAlert(id: string, threshold: number, client?: DatabaseClient): Promise<boolean>
 }
 
+/**
+ * The last row a page of peering payments ended on. Pages are ordered by
+ * `(period_end, peer_pubkey)` and the next one starts strictly after this.
+ */
+export interface PeeringPaymentCursor {
+  periodEnd: Date
+  peerPubkey: Pubkey
+}
+
 export interface IPeeringPaymentRepository {
   findByPeer(pubkey: Pubkey, client?: DatabaseClient): Promise<PeeringPayment | undefined>
   /** Inserts an unpaid row when one does not exist, so the following lock always finds it. */
@@ -105,10 +114,16 @@ export interface IPeeringPaymentRepository {
   /** Updates only the processor-check diagnostics, so a concurrent settlement is not overwritten. */
   recordCheck(pubkey: Pubkey, checkedAt: Date, error: string | null, client?: DatabaseClient): Promise<void>
   list(): Promise<PeeringPayment[]>
-  /** Active or renewal-pending relationships whose period ends by `before`. */
-  findDueForRenewal(before: Date, limit: number, offset: number): Promise<PeeringPayment[]>
-  /** Active or renewal-pending relationships whose period has ended by `now`. */
-  findPeriodEnded(now: Date, limit: number, offset: number): Promise<PeeringPayment[]>
+  /**
+   * Active or renewal-pending relationships whose period ends by `before`, ordered by
+   * `(period_end, peer_pubkey)`. Pass the last row of a page as `after` to continue.
+   */
+  findDueForRenewal(before: Date, limit: number, after?: PeeringPaymentCursor): Promise<PeeringPayment[]>
+  /**
+   * Active or renewal-pending relationships whose period has ended by `now`, ordered by
+   * `(period_end, peer_pubkey)`. Pass the last row of a page as `after` to continue.
+   */
+  findPeriodEnded(now: Date, limit: number, after?: PeeringPaymentCursor): Promise<PeeringPayment[]>
 }
 
 export interface IPeeringAttestationRepository {
