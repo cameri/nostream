@@ -698,7 +698,43 @@ export class EventMessageHandler implements IMessageHandler {
       this.cacheSubscriptionPlan(event.pubkey, subscription?.planId, accessEndsAt, now)
     }
 
-    this.cacheSet(cacheKey, CacheAdmissionState.ADMITTED, admittedTtl)
+    return this.cacheAdmitted(event.pubkey, cacheKey, admittedTtl, notAdmittedReason)
+  }
+
+  /**
+   * Caches an admitted verdict, then reads the admission again.
+   *
+   * A leave request revokes the admission and then deletes the cached verdict. A verdict read before that and cached
+   * after it would outlive the leave by its whole ttl, so once the entry is written the admission is read once more:
+   * if it is gone, the entry is deleted and the sender is turned away. Whatever order the leave and this write fall in,
+   * the leave's delete or this check removes the entry.
+   */
+  private async cacheAdmitted(
+    pubkey: string,
+    cacheKey: string,
+    ttl: number,
+    notAdmittedReason: string,
+  ): Promise<string | undefined> {
+    try {
+      await this.cache.setKey(cacheKey, CacheAdmissionState.ADMITTED, ttl)
+    } catch (error) {
+      // Nothing was cached, so there is nothing that can outlive a leave.
+      logger('unable to cache %s: %o', cacheKey, error)
+      return
+    }
+
+    const user = await this.userRepository.findByPubkey(pubkey)
+    if (user?.isAdmitted) {
+      return
+    }
+
+    try {
+      await this.cache.deleteKey(cacheKey)
+    } catch (error) {
+      logger('unable to remove the admitted entry %s of a pubkey that left: %o', cacheKey, error)
+    }
+
+    return notAdmittedReason
   }
 
   private cacheSet(key: string, value: string, ttl: number): void {
