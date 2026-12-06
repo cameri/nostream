@@ -127,6 +127,11 @@ async fn the_required_parameters_are_typed() {
     let description = listing["description"].as_str().unwrap_or_default();
     assert!(description.contains("oldest first"), "{description}");
     assert!(description.contains("truncated"), "{description}");
+    assert!(description.contains("next"), "{description}");
+    assert!(
+        listing["inputSchema"]["properties"].get("after").is_some(),
+        "list_events declares `after`"
+    );
     assert_eq!(
         listing["inputSchema"]["properties"]["limit"]["minimum"],
         json!(1),
