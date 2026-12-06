@@ -104,30 +104,6 @@ impl Daemon {
         }
     }
 
-    /// Waits for a logged line containing `needle`, or for the process to exit.
-    fn wait_for(&mut self, needle: &str, deadline: Duration) -> bool {
-        let until = Instant::now() + deadline;
-        while Instant::now() < until {
-            match self.lines.recv_timeout(Duration::from_millis(100)) {
-                Ok(line) => {
-                    let hit = line.contains(needle);
-                    self.seen.push(line);
-                    if hit {
-                        return true;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if self.child.try_wait().expect("wait works").is_some() {
-                        self.drain();
-                        return self.seen.iter().any(|line| line.contains(needle));
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
-            }
-        }
-        false
-    }
-
     fn drain(&mut self) {
         while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(200)) {
             self.seen.push(line);
@@ -285,7 +261,7 @@ fn survives_a_restart(config_dir: &Path, data_dir: Option<&Path>, env: &[(&str, 
     let runtime = runtime();
 
     let port = free_port();
-    let mut first = Daemon::spawn(config_dir, data_dir, port, env);
+    let first = Daemon::spawn(config_dir, data_dir, port, env);
     assert!(
         wait_ready(port, Duration::from_secs(20)),
         "the first daemon served: {}",
@@ -301,7 +277,7 @@ fn survives_a_restart(config_dir: &Path, data_dir: Option<&Path>, env: &[(&str, 
     assert_eq!(code, Some(0), "the first daemon drained: {logs}");
 
     let port = free_port();
-    let mut second = Daemon::spawn(config_dir, data_dir, port, env);
+    let second = Daemon::spawn(config_dir, data_dir, port, env);
     assert!(
         wait_ready(port, Duration::from_secs(20)),
         "the second daemon served: {}",
