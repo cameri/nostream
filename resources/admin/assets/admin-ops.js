@@ -161,7 +161,8 @@
     if (typeof seconds !== 'number' || !Number.isFinite(seconds)) {
       return '—'
     }
-    return formatTime(new Date(seconds * 1000).toISOString())
+    const date = new Date(seconds * 1000)
+    return Number.isNaN(date.getTime()) ? String(seconds) : formatTime(date.toISOString())
   }
 
   const formatStorageWindow = (windowRange, { defaultedSince = false, defaultedUntil = false } = {}) => {

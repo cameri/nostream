@@ -550,6 +550,13 @@ const assertLacks = (hay, needle) => { if (hay.includes(needle)) throw new Error
   await flush();
   assertHas(body.innerHTML, '1970-01-01 00:00:00 UTC – 1970-01-01 01:00:00 UTC');
 
+  since.value = '10000000000000'; until.value = '10000000000001';
+  nextPayload = { since: 10000000000000, until: 10000000000001, counts: [{ kinds: [1], count: 5 }] };
+  runBtn.listeners.click[0]();
+  await flush();
+  assertHas(body.innerHTML, '5');
+  assertHas(body.innerHTML, '10000000000000 – 10000000000001');
+
   nextPayload = { since: 0, until: 3600, counts: [] };
   runBtn.listeners.click[0]();
   await flush();
