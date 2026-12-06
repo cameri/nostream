@@ -343,6 +343,7 @@ async fn serve(
     nostreamd::admin_http::warn_when_the_surface_has_no_secret(&admin_state);
 
     tracing::info!(at = %acceptor.local_addr(), "the acceptor is listening");
+    eprintln!("PROBE log-returned acceptor={}", acceptor.local_addr());
 
     // R7: the status writer's handle on the cap is taken before the `Arc<Relay>` moves into
     // the accept task.
