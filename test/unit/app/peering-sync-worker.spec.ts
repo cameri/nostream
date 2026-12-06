@@ -223,6 +223,7 @@ describe('PeeringSyncWorker', () => {
     stateHeartbeatMs?: number
     configureConnection?: (connection: FakeConnection) => void
     userRepository?: {
+      findByPubkey: (pubkey: string) => Promise<any>
       isVanished: (pubkey: string) => Promise<boolean>
       setVanished: (pubkey: string) => Promise<number>
     }
@@ -459,6 +460,41 @@ describe('PeeringSyncWorker', () => {
     expect(localEvents[0].id).to.equal(fresh.id)
   })
 
+  it('refuses a live peering event that the local admission policy rejects', async () => {
+    settingsState = {
+      ...settingsState,
+      limits: { event: { content: { maxLength: 10 } } },
+    } as Settings
+
+    startWorker([])
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const rejected = await makeEvent('this content is far too long', Math.floor(Date.now() / 1000))
+    const accepted = await makeEvent('short', Math.floor(Date.now() / 1000))
+
+    connection.liveOnEvent?.(rejected)
+    connection.liveOnEvent?.(accepted)
+
+    await waitFor(() => localEvents.some((event) => event.id === accepted.id))
+    expect(localEvents.some((event) => event.id === rejected.id)).to.equal(false)
+  })
+
+  it('stores a live peering event that is within the admission limits', async () => {
+    settingsState = {
+      ...settingsState,
+      limits: { event: { content: { maxLength: 64 } } },
+    } as Settings
+
+    startWorker([])
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const event = await makeEvent('within limits', Math.floor(Date.now() / 1000))
+    connection.liveOnEvent?.(event)
+
+    await waitFor(() => localEvents.some((local) => local.id === event.id))
+    expect(localEvents).to.have.length(1)
+  })
+
   it('stops a session when its peer is disabled in reloaded settings', async () => {
     startWorker([], { peerRefreshMs: 20 })
     await waitFor(() => connection.liveOnEvent !== undefined)
@@ -478,6 +514,7 @@ describe('PeeringSyncWorker', () => {
     const event = await makeEvent('from vanished author', now)
     startWorker([event], {
       userRepository: {
+        findByPubkey: async () => undefined,
         isVanished: async () => true,
         setVanished: async () => 1,
       },

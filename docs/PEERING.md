@@ -111,8 +111,14 @@ their relay tags target this relay. Ephemeral events are broadcast live but
 never stored. Authors under an active vanish request are skipped, with the
 vanish check cached once per author per batch. Live events are also broadcast to
 local subscribers, so a peer feed is indistinguishable from a locally published
-event to this relay's clients. Backfilled history is not broadcast, because it
-predates any live subscription.
+event to this relay's clients. Live events also clear the relay's admission
+policy first: content and tag limits, `created_at` bounds, PoW, pubkey and kind
+allow/block lists, active requests to vanish, NIP-43 or payment admission, and
+NIP-05 verification. A live event the relay would refuse from a local client is
+neither stored nor broadcast. Historical backfill keeps the policy-free batch
+persister, because it predates the live subscription and is fetched rather than
+pushed. Backfilled history is not broadcast, because it predates any live
+subscription.
 
 If the peer rejects a filter as too large, the worker splits it by kind and then
 by time range and retries. A fetch batch that exceeds the byte budget is split
