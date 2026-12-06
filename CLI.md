@@ -111,11 +111,11 @@ nostream invite create --uses 3 --expires-in 86400 --json
 docker compose exec nostream node src/cli/index.js invite create
 ```
 
-`--uses` defaults to `nip43.defaultMaxUses` (1). `--expires-in` defaults to `nip43.inviteCodeExpirySeconds` (600 = 10 minutes). `--expires-in` must be a positive integer; never-expiring codes are a yaml policy (`nip43.inviteCodeExpirySeconds: 0`), not a CLI flag. The printed code is the first line of human output so scripts can capture it. If `info.self` is a hex pubkey or `npub1…`, it is stored as `created_by`.
+`--uses` defaults to `nip43.defaultMaxUses` (1). `--expires-in` defaults to `nip43.inviteCodeExpirySeconds` (600 = 10 minutes). `--expires-in` must be a positive integer; never-expiring codes are a yaml policy (`nip43.inviteCodeExpirySeconds: 0`), not a CLI flag. The printed code is the first line of human output so scripts can capture it. `createdBy` is the relay's derived signing key (`RELAY_PRIVATE_KEY`, else `SECRET`) — the same key `nostream info` prints and the NIP-11 document advertises — and `null` when neither is set.
 
 The relay also answers `REQ`s for kind 28935 by minting a code on the fly and returning it as a relay-signed ephemeral event, so users can obtain a claim string without an operator handing one out. It is off by default and requires `nip43.enabled`, `nip43.allowInviteRequests` and a NIP-42 authenticated client — see [CONFIGURATION.md](CONFIGURATION.md). With `nip43.publishMembershipList` on, the relay publishes a relay-signed kind-13534 membership list after every successful join, leave or vanish.
 
-Invites minted over `REQ` record the requesting pubkey as `created_by`; `nostream invite create` records `info.self`.
+Invites minted over `REQ` record the requesting pubkey as `created_by`; `nostream invite create` records the relay's derived signing key (`RELAY_PRIVATE_KEY`, else `SECRET`, `null` when neither is set).
 
 ### Relay signing pubkey
 

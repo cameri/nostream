@@ -1888,66 +1888,88 @@ fn the_invite_json_failures_carry_the_envelope() {
 }
 
 #[test]
-fn ac32_info_self_is_hex_or_npub_and_a_bad_npub_is_refused() {
+fn ac32_invite_create_records_the_derived_signing_key() {
     let (work, config, data) = info_work();
-    let npub = "npub1yt5qf5nw694k3k6jt8ncgj0fdk4463jv3arshk37kxnsgeljc7fsmhwffw";
-    let hex = "22e804d26ed16b68db5259e78449e96dab5d464c8f470bda3eb1a70467f2c793";
+    let key = "01".repeat(32);
+    let other = "22e804d26ed16b68db5259e78449e96dab5d464c8f470bda3eb1a70467f2c793";
+    let expected = nostream_core::crypto::public_key(&[0x01; 32])
+        .expect("the public key derives")
+        .to_string();
 
-    for (value, expected) in [
-        (npub.to_owned(), Some(hex.to_owned())),
-        (hex.to_uppercase(), Some(hex.to_owned())),
-        ("replace-with-your-pubkey-in-hex".to_owned(), None),
-    ] {
-        fs::write(
-            config_path(Path::new(&config)),
-            format!("eventStore:\n  backend: lmdb\ninfo:\n  self: \"{value}\"\n"),
-        )
-        .expect("the settings write");
+    let settings = |self_| match self_ {
+        Some(value) => format!("eventStore:\n  backend: lmdb\ninfo:\n  self: \"{value}\"\n"),
+        None => "eventStore:\n  backend: lmdb\n".to_owned(),
+    };
+    let write = |self_| {
+        fs::write(config_path(Path::new(&config)), settings(self_)).expect("the settings write");
+    };
 
-        let output = run_env(
-            work.path(),
-            &["invite", "create", "--json", "--data-dir", &data],
-            &[("NOSTR_CONFIG_DIR", &config)],
-        );
-        assert_eq!(code(&output), 0, "{value}: {}", stderr(&output));
-        let payload: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
-        assert_eq!(
-            payload["createdBy"].as_str().map(str::to_owned),
-            expected,
-            "{value}"
-        );
-    }
-
-    fs::write(
-        config_path(Path::new(&config)),
-        "eventStore:\n  backend: lmdb\ninfo:\n  self: \"npub1invalid\"\n",
-    )
-    .expect("the settings write");
-
-    // AC32's bytes: the thrown failure, prefixed, at exit 1. The invocation names no `--json`,
-    // which is the class the criterion pins.
+    // C1: default settings, a key set, `--json` — the invite names the derived key.
+    write(None);
     let output = run_env(
         work.path(),
-        &["invite", "create", "--data-dir", &data],
-        &[("NOSTR_CONFIG_DIR", &config)],
+        &["invite", "create", "--json", "--data-dir", &data],
+        &[("NOSTR_CONFIG_DIR", &config), ("RELAY_PRIVATE_KEY", &key)],
     );
-    assert_eq!(code(&output), 1);
-    assert_eq!(
-        stderr(&output),
-        "Error: info.self npub did not decode to a 32-byte pubkey\n"
-    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let payload: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert_eq!(payload["createdBy"], expected, "{}", stdout(&output));
 
-    // The same failure under `--json` is the envelope, with the class's code (R3).
+    // C2: a valid `info.self` that differs from the key changes nothing.
+    write(Some(other));
+    let output = run_env(
+        work.path(),
+        &["invite", "create", "--json", "--data-dir", &data],
+        &[("NOSTR_CONFIG_DIR", &config), ("RELAY_PRIVATE_KEY", &key)],
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let payload: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert_eq!(payload["createdBy"], expected, "{}", stdout(&output));
+
+    // C3: no key source at all — the mint still succeeds and records no key.
+    write(None);
     let output = run_env(
         work.path(),
         &["invite", "create", "--json", "--data-dir", &data],
         &[("NOSTR_CONFIG_DIR", &config)],
     );
-    assert_eq!(code(&output), 1);
-    assert_eq!(
-        stderr(&output),
-        "{\"error\":{\"message\":\"info.self npub did not decode to a 32-byte pubkey\",\"code\":1}}\n"
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let payload: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert_eq!(payload["createdBy"], serde_json::Value::Null);
+
+    // C4: `info.self` alone is not a fallback — no key source, no identity.
+    write(Some(other));
+    let output = run_env(
+        work.path(),
+        &["invite", "create", "--json", "--data-dir", &data],
+        &[("NOSTR_CONFIG_DIR", &config)],
     );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let payload: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert_eq!(payload["createdBy"], serde_json::Value::Null);
+
+    // C5: an `info.self` the old path refused no longer fails the mint — it is not read
+    // here, and its enforcement stays daemon-side (`subscribe.rs`).
+    write(Some("npub1invalid"));
+    let output = run_env(
+        work.path(),
+        &["invite", "create", "--json", "--data-dir", &data],
+        &[("NOSTR_CONFIG_DIR", &config), ("RELAY_PRIVATE_KEY", &key)],
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let payload: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert_eq!(payload["createdBy"], expected, "{}", stdout(&output));
+
+    let output = run_env(
+        work.path(),
+        &["invite", "create", "--data-dir", &data],
+        &[("NOSTR_CONFIG_DIR", &config), ("RELAY_PRIVATE_KEY", &key)],
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    // The human form never prints the key (`invite.ts` printed the code, uses and
+    // expires only): the derivation is pinned by the JSON above, and this run proves the
+    // malformed `info.self` no longer refuses the plain path either.
+    assert_eq!(stdout(&output).lines().count(), 3, "{}", stdout(&output));
 }
 
 /// The `settings.yaml` a `NOSTR_CONFIG_DIR` holds.
