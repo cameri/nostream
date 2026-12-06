@@ -1484,7 +1484,8 @@
   background: var(--pink);
   border-color: var(--pink);
   box-shadow: 0 12px 32px -14px var(--pink-glow);
-  color: #fff;
+  /* dark text: white on --pink is 3.50:1, below WCAG AA (4.5:1) */
+  color: var(--bg);
 }
 
 .admin-dashboard.console-theme #login-button:hover,
@@ -1492,7 +1493,7 @@
 .admin-dashboard.console-theme #notifications-save-button:hover {
   background: var(--pink-hi);
   border-color: var(--pink-hi);
-  color: #fff;
+  color: var(--bg);
 }
 
 .admin-dashboard.console-theme #login-button {
