@@ -69,3 +69,9 @@ DEBUG/TRACE never reaches the writer, and no other target's level changes —
 - A future `rmcp` bump that changes `service.rs:1628`'s shape is visible in the lockfile diff,
   and the spawn test (`nostreamd/tests/mcp_stdio.rs`,
   `a_debug_log_never_leaks_a_settings_token`) re-proves the invariant over the real binary.
+- **Every emitting layer must carry the cap.** `telemetry::init` applies `cap_rmcp` per layer —
+  `.with(layer.with_filter(cap_rmcp(filter)))` — so the predicate protects the fmt layer only.
+  `init` returns early into `init_otlp()` when the `otlp` feature is on and
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and `init_otlp` is `NotImplemented` today, so nothing
+  leaks now — but the day Phase 5 wires it, a layer added beside the fmt one without the same
+  `.with_filter(cap_rmcp(..))` re-arms the leak to a remote collector.
