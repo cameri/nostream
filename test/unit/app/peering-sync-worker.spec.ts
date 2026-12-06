@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import EventEmitter from 'events'
+import Sinon from 'sinon'
 import { Event } from '../../../src/@types/event'
 import { PeeringPeerSyncState } from '../../../src/@types/peering'
 import { IEventRepository, ReconciliationItem } from '../../../src/@types/repositories'
@@ -9,6 +10,7 @@ import {
   PEERING_INVOICE_MAX_PENDING_EVENTS,
   PeeringSyncWorker,
 } from '../../../src/app/peering-sync-worker'
+import * as eventUtils from '../../../src/utils/event'
 import { getPublicKey, identifyEvent, isEventMatchingFilter, signEvent } from '../../../src/utils/event'
 import { PeeringFetchOverflowError } from '../../../src/utils/peering-connection'
 import { PeeringSyncStateStore } from '../../../src/utils/peering-sync-state'
@@ -133,6 +135,7 @@ describe('PeeringSyncWorker', () => {
   let eventRepository: IEventRepository
   let worker: PeeringSyncWorker
   let settingsState: Settings
+  const sandbox = Sinon.createSandbox()
 
   beforeEach(async () => {
     fakeProcess = Object.assign(new EventEmitter(), {
@@ -209,6 +212,7 @@ describe('PeeringSyncWorker', () => {
 
   afterEach(() => {
     worker?.close()
+    sandbox.restore()
   })
 
   interface StartWorkerOptions {
@@ -658,6 +662,7 @@ describe('PeeringSyncWorker', () => {
       },
     } as Settings
 
+    const broadcast = sandbox.stub(eventUtils, 'broadcastEvent').resolves({} as any)
     startWorker([], { scopes: [{ kinds: [1, 28937] }] })
     await waitFor(() => connection.liveOnEvent !== undefined)
 
@@ -670,8 +675,30 @@ describe('PeeringSyncWorker', () => {
     connection.liveOnEvent?.(request)
     connection.liveOnEvent?.(marker)
 
-    await waitFor(() => localEvents.some((event) => event.id === marker.id))
-    expect(localEvents.some((event) => event.id === request.id)).to.equal(false)
+    // A peering request is ephemeral, so storage cannot show the gate. The
+    // broadcast boundary can: an admitted request would be fanned out.
+    await waitFor(() => broadcast.getCalls().some((call) => call.args[0].id === marker.id))
+    expect(broadcast.getCalls().some((call) => call.args[0].id === request.id)).to.equal(false)
+  })
+
+  it('broadcasts a peering request when the configured PoW waiver applies', async () => {
+    const broadcast = sandbox.stub(eventUtils, 'broadcastEvent').resolves({} as any)
+    startWorker([], { scopes: [{ kinds: [28937] }] })
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const request = await signEvent(privateKey)(
+      await identifyEvent({
+        pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        kind: 28937,
+        tags: [],
+        content: '{}',
+      }),
+    )
+
+    connection.liveOnEvent?.(request)
+
+    await waitFor(() => broadcast.getCalls().some((call) => call.args[0].id === request.id))
   })
 
   it('stops a session when its peer is disabled in reloaded settings', async () => {

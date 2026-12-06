@@ -14,55 +14,6 @@ import {
 
 const logger = createLogger('nip05-metadata')
 
-// A background verification must not restore an identity a newer profile has
-// already replaced or removed. Each profile starts a sequence for its author;
-// only the newest sequence may write, and the stored profile is checked again
-// after the network round-trip. Bookkeeping lives only while a check is pending,
-// so a long-running relay does not retain an entry per author.
-interface VerificationSequence {
-  current: number
-  pending: number
-}
-
-interface VerificationToken {
-  entry: VerificationSequence
-  sequence: number
-}
-
-const verificationSequences = new Map<string, VerificationSequence>()
-
-const beginVerification = (pubkey: string): VerificationToken => {
-  let entry = verificationSequences.get(pubkey)
-  if (!entry) {
-    entry = { current: 0, pending: 0 }
-    verificationSequences.set(pubkey, entry)
-  }
-
-  entry.current += 1
-  entry.pending += 1
-
-  return { entry, sequence: entry.current }
-}
-
-const isCurrentVerification = (pubkey: string, token: VerificationToken): boolean => {
-  const entry = verificationSequences.get(pubkey)
-
-  return entry === token.entry && token.entry.current === token.sequence
-}
-
-/** Drop the bookkeeping once no check for this author is pending. */
-const finishVerification = (pubkey: string, token: VerificationToken): void => {
-  const entry = verificationSequences.get(pubkey)
-  if (entry !== token.entry) {
-    return
-  }
-
-  entry.pending -= 1
-  if (entry.pending <= 0) {
-    verificationSequences.delete(pubkey)
-  }
-}
-
 export interface Nip05MetadataContext {
   settings: () => Settings
   eventRepository?: Pick<IEventRepository, 'findStoredReplaceable'>
@@ -141,37 +92,26 @@ export const processNip05Metadata = (event: Event, context: Nip05MetadataContext
     return
   }
 
-  const token = beginVerification(event.pubkey)
-  const finish = () => finishVerification(event.pubkey, token)
-
   const nip05Identifier = extractNip05FromEvent(event)
   if (!nip05Identifier) {
     repo.deleteByPubkey(event.pubkey).catch((error) => {
       logger('failed to remove NIP-05 verification for %s: %o', event.pubkey, error)
     })
-    finish()
     return
   }
 
   const parsed = parseNip05Identifier(nip05Identifier)
   if (!parsed) {
-    finish()
     return
   }
 
   if (!isDomainAllowed(parsed.domain, nip05Settings.domainWhitelist, nip05Settings.domainBlacklist)) {
     logger('NIP-05 domain %s not allowed for %s', parsed.domain, event.pubkey)
-    finish()
     return
   }
 
   Promise.all([repo.findByPubkey(event.pubkey), verifyNip05Identifier(nip05Identifier, event.pubkey)])
     .then(async ([existing, outcome]) => {
-      if (!isCurrentVerification(event.pubkey, token)) {
-        logger('kind-0 %s from %s was superseded while verifying, NIP-05 left as is', event.id, event.pubkey)
-        return 0
-      }
-
       if (context.eventRepository) {
         try {
           if (await isSupersededProfile(event, context.eventRepository)) {
@@ -194,7 +134,6 @@ export const processNip05Metadata = (event: Event, context: Nip05MetadataContext
     .catch((error) => {
       logger('NIP-05 verification failed for %s: %o', event.pubkey, error)
     })
-    .finally(finish)
 }
 
 /**
