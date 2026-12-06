@@ -1928,14 +1928,48 @@ describe('EventMessageHandler', () => {
         expect(cacheStub.deleteKey).to.have.been.calledOnceWithExactly(`${event.pubkey}:is-admitted`)
       })
 
-      it('reads the admission again only after the admitted verdict was cached', async () => {
+      it('reads the admission again only once the admitted verdict is cached', async () => {
         userRepositoryFindByPubkeyStub.resolves({ isAdmitted: true, balance: 0n })
+        let finishCaching: (value: boolean) => void = () => undefined
+        cacheStub.setKey.returns(new Promise<boolean>((resolve) => (finishCaching = resolve)))
 
-        await (handler as any).isUserAdmitted(event)
+        const admission = (handler as any).isUserAdmitted(event)
+        await new Promise((resolve) => setImmediate(resolve))
+
+        expect(userRepositoryFindByPubkeyStub).to.have.been.calledOnce
+
+        finishCaching(true)
+        await expect(admission).to.eventually.be.undefined
 
         expect(userRepositoryFindByPubkeyStub).to.have.been.calledTwice
-        expect(cacheStub.setKey).to.have.been.calledBefore(userRepositoryFindByPubkeyStub.secondCall)
         expect(cacheStub.deleteKey).not.to.have.been.called
+      })
+
+      it('removes the admitted entry and asks the sender to retry when the second read fails', async () => {
+        userRepositoryFindByPubkeyStub
+          .onFirstCall()
+          .resolves({ isAdmitted: true, balance: 0n })
+          .onSecondCall()
+          .rejects(new Error('database unavailable'))
+
+        await expect((handler as any).isUserAdmitted(event)).to.eventually.equal(
+          'error: unable to check admission, please retry',
+        )
+
+        expect(cacheStub.deleteKey).to.have.been.calledOnceWithExactly(`${event.pubkey}:is-admitted`)
+      })
+
+      it('still asks the sender to retry when the entry could not be removed after a failed second read', async () => {
+        cacheStub.deleteKey.rejects(new Error('cache unavailable'))
+        userRepositoryFindByPubkeyStub
+          .onFirstCall()
+          .resolves({ isAdmitted: true, balance: 0n })
+          .onSecondCall()
+          .rejects(new Error('database unavailable'))
+
+        await expect((handler as any).isUserAdmitted(event)).to.eventually.equal(
+          'error: unable to check admission, please retry',
+        )
       })
 
       it('admits without a second read when the verdict could not be cached', async () => {

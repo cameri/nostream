@@ -707,7 +707,8 @@ export class EventMessageHandler implements IMessageHandler {
    * A leave request revokes the admission and then deletes the cached verdict. A verdict read before that and cached
    * after it would outlive the leave by its whole ttl, so once the entry is written the admission is read once more:
    * if it is gone, the entry is deleted and the sender is turned away. Whatever order the leave and this write fall in,
-   * the leave's delete or this check removes the entry.
+   * the leave's delete or this check removes the entry. When the second read fails the entry cannot be vouched for, so
+   * it is deleted too and the sender is told to retry.
    */
   private async cacheAdmitted(
     pubkey: string,
@@ -723,18 +724,30 @@ export class EventMessageHandler implements IMessageHandler {
       return
     }
 
-    const user = await this.userRepository.findByPubkey(pubkey)
-    if (user?.isAdmitted) {
+    let admitted: boolean
+    try {
+      admitted = Boolean((await this.userRepository.findByPubkey(pubkey))?.isAdmitted)
+    } catch (error) {
+      logger('unable to read the admission of %s again: %o', pubkey, error)
+      await this.removeAdmittedEntry(cacheKey)
+      return 'error: unable to check admission, please retry'
+    }
+
+    if (admitted) {
       return
     }
 
+    await this.removeAdmittedEntry(cacheKey)
+
+    return notAdmittedReason
+  }
+
+  private async removeAdmittedEntry(cacheKey: string): Promise<void> {
     try {
       await this.cache.deleteKey(cacheKey)
     } catch (error) {
-      logger('unable to remove the admitted entry %s of a pubkey that left: %o', cacheKey, error)
+      logger('unable to remove the admitted entry %s: %o', cacheKey, error)
     }
-
-    return notAdmittedReason
   }
 
   private cacheSet(key: string, value: string, ttl: number): void {
