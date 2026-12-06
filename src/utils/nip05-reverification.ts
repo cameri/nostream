@@ -7,6 +7,7 @@ export const reverifyNip05Verification = async (
   verification: Nip05Verification,
   repository: INip05VerificationRepository,
 ): Promise<Nip05Verification> => {
+  const checkedAt = new Date()
   const outcome = await verifyNip05Identifier(verification.nip05, verification.pubkey)
   const current = await repository.findByPubkey(verification.pubkey)
 
@@ -18,7 +19,11 @@ export const reverifyNip05Verification = async (
     return current
   }
 
-  const updated = applyReverificationOutcome(current, outcome)
-  await repository.upsert(updated)
+  const updated = applyReverificationOutcome(current, outcome, checkedAt)
+  if (repository.updateIfIdentityUnchanged) {
+    await repository.updateIfIdentityUnchanged(updated, current)
+  } else {
+    await repository.upsert(updated)
+  }
   return updated
 }

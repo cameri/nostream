@@ -162,8 +162,11 @@ describe('Nip05VerificationRepository', () => {
       await repository.upsertIfCurrentProfile(verification({ lastCheckedAt: checkedAt }), 'f'.repeat(64))
 
       const { sql, bindings } = queries[0]
-      expect(sql).to.include('where "nip05_verifications"."last_checked_at" <= $')
-      expect(bindings.at(-1)).to.deep.equal(checkedAt)
+      expect(sql).to.include(
+        'where ("nip05_verifications"."last_checked_at" <= $',
+      )
+      expect(sql).to.include('or "nip05_verifications"."nip05" <> $')
+      expect(bindings).to.deep.include(checkedAt)
     })
 
     it('resolves with the number of rows written', async () => {
@@ -176,6 +179,31 @@ describe('Nip05VerificationRepository', () => {
       respondWith(0)
 
       expect(await repository.upsertIfCurrentProfile(verification(), 'f'.repeat(64))).to.equal(0)
+    })
+  })
+
+  describe('.updateIfIdentityUnchanged', () => {
+    it('updates only the row re-checked, with the same identity, when no newer check has landed', async () => {
+      respondWith(1)
+
+      await repository.updateIfIdentityUnchanged(
+        verification({ failureCount: 2, lastCheckedAt: new Date('2026-06-10T00:00:00.000Z') }),
+        verification(),
+      )
+
+      const { sql, bindings } = queries[0]
+      expect(sql).to.match(/^update "nip05_verifications" set /)
+      expect(sql).to.include(
+        'where "pubkey" = $8 and "nip05" = $9 and "domain" = $10 and "last_checked_at" <= $11',
+      )
+      expect(bindings).to.deep.include(Buffer.from(pubkeyHex, 'hex'))
+      expect(bindings).to.include.members(['alice@example.com', 'example.com'])
+    })
+
+    it('resolves with the number of rows written', async () => {
+      respondWith(1)
+
+      expect(await repository.updateIfIdentityUnchanged(verification(), verification())).to.equal(1)
     })
   })
 

@@ -128,8 +128,12 @@ export class Nip05VerificationRepository implements INip05VerificationRepository
       })
       // Repeated checks of the same profile are ordered by when the check
       // started, so a slow older lookup cannot write back a result that a newer
-      // one already replaced.
-      .whereRaw('"nip05_verifications"."last_checked_at" <= ?', [row.last_checked_at])
+      // one already replaced. A different identity is a newer profile, which
+      // wins even if an old-identity re-check started later.
+      .whereRaw(
+        '("nip05_verifications"."last_checked_at" <= ? or "nip05_verifications"."nip05" <> ? or "nip05_verifications"."domain" <> ?)',
+        [row.last_checked_at, row.nip05, row.domain],
+      )
 
     return {
       then: <T1, T2>(
@@ -139,6 +143,31 @@ export class Nip05VerificationRepository implements INip05VerificationRepository
       catch: <T>(onrejected: (reason: any) => T | PromiseLike<T>) => query.catch(onrejected),
       toString: (): string => query.toString(),
     } as Promise<number>
+  }
+
+  public async updateIfIdentityUnchanged(verification: Nip05Verification, expected: Nip05Verification): Promise<number> {
+    logger('update if identity is unchanged: %s (%s)', verification.pubkey, verification.nip05)
+
+    const now = new Date()
+
+    const query = this.dbClient<DBNip05Verification>('nip05_verifications')
+      .where('pubkey', toBuffer(verification.pubkey))
+      .where('nip05', expected.nip05)
+      .where('domain', expected.domain)
+      .where('last_checked_at', '<=', verification.lastCheckedAt)
+      .update({
+        nip05: verification.nip05,
+        domain: verification.domain,
+        is_verified: verification.isVerified,
+        last_verified_at: verification.lastVerifiedAt,
+        last_checked_at: verification.lastCheckedAt,
+        failure_count: verification.failureCount,
+        updated_at: now,
+      })
+
+    const result = await query
+
+    return typeof result === 'number' ? result : Number((result as any)?.rowCount ?? 0)
   }
 
   public async findPendingVerifications(
