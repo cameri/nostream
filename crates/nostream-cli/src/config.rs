@@ -189,19 +189,19 @@ pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutpu
         });
     };
 
-    // Only a document `load` discarded needs the note: a clean document's served value is the
-    // file's, and its output stays exactly today's. The file's value exists only when the
-    // merged document reaches the path, so an unknown key in a discarded document is simply
-    // not found.
+    // Only a difference needs the note: a clean document's served value is the file's, and a
+    // discarded document still states an unstated key at the merged default, so the note
+    // names only the paths the substitution actually changed. The file's value must exist
+    // for the comparison — a path the merged document never reaches is simply not found.
     let note = if outcome.used_defaults
         && let Some(file) =
             get_by_path(&merged, path).map_err(|error| CliError::Config(error.to_string()))?
+        && file != value
     {
-        Some(file.clone())
+        Some(file)
     } else {
         None
     };
-
     match (json, note.as_ref()) {
         (true, Some(file)) => {
             // `serde_json`'s map is sorted, not insertion-ordered, and the object's shape is

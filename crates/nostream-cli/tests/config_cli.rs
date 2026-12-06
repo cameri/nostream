@@ -240,3 +240,48 @@ fn config_get_json_prints_both_values_over_a_discarded_document() {
     );
     assert_eq!(output.exit_code, 0);
 }
+
+/// A discarded document still states most keys exactly as the shipped defaults do — through
+/// the merge, an unstated key carries the default — so the note names only the path whose
+/// value the substitution actually changed: an untouched key prints bare (#1048).
+#[test]
+fn config_get_stays_bare_for_an_untouched_key_in_a_discarded_document() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "network.frameMemoryBudgetBytes",
+        false,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(output.lines, ["268435456"]);
+    assert_eq!(output.exit_code, 0);
+}
+
+/// The same untouched key under `--json`: the scalar alone, not the `{value, file}` object —
+/// that object appears only where the two values differ (#1048).
+#[test]
+fn config_get_json_stays_a_scalar_for_an_untouched_key_in_a_discarded_document() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "network.frameMemoryBudgetBytes",
+        true,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(output.lines, ["268435456"]);
+    assert_eq!(output.exit_code, 0);
+}
