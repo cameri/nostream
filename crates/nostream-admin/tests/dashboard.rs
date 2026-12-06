@@ -144,3 +144,38 @@ async fn the_unprefixed_surface_is_404() {
         response.text()
     );
 }
+
+#[tokio::test]
+async fn every_notification_target_card_label_binds_to_an_input_id() {
+    let server = prefixed_server().await;
+    let script = server
+        .get("/nostr/admin/assets/notifications.js")
+        .await
+        .text();
+
+    for (label_var, control_var, suffix) in [
+        ("typeLabel", "typeSelect", "type"),
+        ("enabledLabel", "enabledInput", "enabled"),
+        ("urlLabel", "urlInput", "url"),
+        ("secretLabel", "secretInput", "secret"),
+        ("botLabel", "botInput", "bot-token"),
+        ("chatLabel", "chatInput", "chat-id"),
+    ] {
+        let has_id = script.contains(&format!("{control_var}.id = `${{fieldIdPrefix}}-{suffix}`"))
+            || script.contains(&format!("{control_var}.id = {label_var}.htmlFor"));
+        assert!(has_id, "{control_var} assigns a per-card id for {suffix}");
+
+        let has_for = script.contains(&format!(
+            "{label_var}.htmlFor = `${{fieldIdPrefix}}-{suffix}`"
+        )) || script.contains(&format!("{label_var}.htmlFor = {control_var}.id"));
+        assert!(
+            has_for,
+            "{label_var} sets htmlFor resolving to {control_var}.id"
+        );
+    }
+
+    assert!(
+        script.contains("typeLabel.textContent = 'Target type'"),
+        "typeSelect has an accessible label text"
+    );
+}
