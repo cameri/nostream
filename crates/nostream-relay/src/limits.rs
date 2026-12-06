@@ -101,27 +101,29 @@ impl MessageClass {
             return Self::Other;
         }
 
-        let mut word = String::new();
+        let mut word = [0u8; 8];
+        let mut len = 0;
 
         loop {
             match chars.next() {
-                Some('"') if !word.is_empty() => break,
-                Some(c) if word.len() < 8 && (c.is_ascii_alphabetic() || c == '-') => {
-                    word.push(c.to_ascii_uppercase());
+                Some('"') if len > 0 => break,
+                Some(c) if len < word.len() && (c.is_ascii_alphabetic() || c == '-') => {
+                    word[len] = c.to_ascii_uppercase() as u8;
+                    len += 1;
                 }
                 _ => return Self::Other,
             }
         }
 
-        match word.as_str() {
-            "REQ" => Self::Req,
-            "EVENT" => Self::Event,
-            "COUNT" => Self::Count,
-            "CLOSE" => Self::Close,
-            "AUTH" => Self::Auth,
-            "NEG-OPEN" => Self::NegOpen,
-            "NEG-MSG" => Self::NegMsg,
-            "NEG-CLOSE" => Self::NegClose,
+        match &word[..len] {
+            b"REQ" => Self::Req,
+            b"EVENT" => Self::Event,
+            b"COUNT" => Self::Count,
+            b"CLOSE" => Self::Close,
+            b"AUTH" => Self::Auth,
+            b"NEG-OPEN" => Self::NegOpen,
+            b"NEG-MSG" => Self::NegMsg,
+            b"NEG-CLOSE" => Self::NegClose,
             _ => Self::Other,
         }
     }
