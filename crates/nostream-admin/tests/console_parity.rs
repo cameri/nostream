@@ -470,3 +470,55 @@ fn a_missing_console_file_is_a_failure() {
     assert!(!assets_dir().join(missing).exists());
     let _ = ADMIN_BASE;
 }
+
+/// Every refusal from `POST /admin/network-health/run` (`409`, `400` + `invalid`, `502`)
+/// reaches the probe panel's sync line and empty state instead of collapsing into one string
+/// (#1323), and the empty state never tells an operator to enable monitoring that may be on.
+#[test]
+fn the_probe_panel_renders_each_refusal() {
+    let html = std::fs::read_to_string(dashboard_html()).expect("dashboard.html");
+    let empty_at = html
+        .find("id=\"network-health-empty\"")
+        .expect("network-health-empty element");
+    let empty_end = html[empty_at..].find("</div>").expect("closing </div>") + empty_at;
+    let empty_block = &html[empty_at..empty_end];
+    assert!(
+        !empty_block.contains("Enable NIP-66"),
+        "empty state must not advise enabling monitoring: {empty_block}"
+    );
+
+    let js = std::fs::read_to_string(assets_dir().join("dashboard.js")).expect("dashboard.js");
+    let sync_at = js
+        .find("const setNetworkHealthSyncLine =")
+        .expect("setNetworkHealthSyncLine");
+    let sync_end = js[sync_at..]
+        .find("\n  }")
+        .expect("end of setNetworkHealthSyncLine")
+        + sync_at;
+    assert!(
+        !js[sync_at..sync_end].contains(".innerHTML"),
+        "setNetworkHealthSyncLine must not interpolate server errors via innerHTML"
+    );
+
+    let run_at = js
+        .find("const runNetworkHealthProbe =")
+        .expect("runNetworkHealthProbe");
+    let run_end = js[run_at..]
+        .find("const refreshNetworkHealth =")
+        .expect("end of runNetworkHealthProbe")
+        + run_at;
+    let body = &js[run_at..run_end];
+
+    for snippet in [
+        "response.json()",
+        "payload?.invalid",
+        "payload?.error",
+        "setNetworkHealthSyncLine(reason)",
+        "networkHealthEmpty.textContent = reason",
+    ] {
+        assert!(
+            body.contains(snippet),
+            "runNetworkHealthProbe missing `{snippet}`"
+        );
+    }
+}
