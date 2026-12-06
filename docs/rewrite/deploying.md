@@ -449,7 +449,7 @@ debug lines are suppressed: the SDK logs every inbound request's arguments verba
 `settings_set` call would put a target's bot token in the log, and in this mode the log is stderr.
 The suppression holds whatever sets the level — the flag, `LOG_LEVEL` or
 `RUST_LOG=rmcp::service=debug` — so an MCP session shows nothing from the SDK below INFO (the
-`received request`/`received result` lines are gone); nostream's own debug lines and the
+`received request`/`response message` lines are gone); nostream's own debug lines and the
 `mcp server on stdio` banner are unaffected. The decision is ADR 0025's (D20), in
 `docs/rewrite/decisions/0025-mcp-debug-log-redaction.md`. Its audit sink is the same
 `<config>/admin-audit.jsonl` the console appends to, and one config directory has one writer:

@@ -43,9 +43,9 @@ struct Cli {
 
     /// Override the log level (info, debug, warn, error).
     ///
-    /// In `--mcp-stdio` mode the MCP SDK's (`rmcp`) debug lines are suppressed, whatever set
-    /// the level, so a request's arguments never reach the log; nostream's own debug lines are
-    /// unaffected.
+    /// In `--mcp-stdio` mode the MCP SDK's (`rmcp`) debug/trace lines are suppressed, whatever
+    /// set the level, so a request's arguments never reach the log; nostream's own debug lines
+    /// are unaffected.
     #[arg(long)]
     log_level: Option<String>,
 
