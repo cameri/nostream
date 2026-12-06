@@ -157,18 +157,47 @@
     }
   }
 
-  const renderStorage = (counts) => {
+  const formatBound = (seconds) => {
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds)) {
+      return '—'
+    }
+    const date = new Date(seconds * 1000)
+    return Number.isNaN(date.getTime()) ? String(seconds) : formatTime(date.toISOString())
+  }
+
+  const formatStorageWindow = (windowRange, { defaultedSince = false, defaultedUntil = false } = {}) => {
+    const hasSince = typeof windowRange?.since === 'number' && Number.isFinite(windowRange.since)
+    const hasUntil = typeof windowRange?.until === 'number' && Number.isFinite(windowRange.until)
+    if (!hasSince || !hasUntil) {
+      return '—'
+    }
+    const range = `${formatBound(windowRange.since)} – ${formatBound(windowRange.until)}`
+    if (defaultedSince && defaultedUntil) {
+      return `last 24 h (${range})`
+    }
+    if (defaultedSince) {
+      return `default 24 h (${range})`
+    }
+    if (defaultedUntil) {
+      return `${range} (until defaulted to now)`
+    }
+    return range
+  }
+
+  const renderStorage = (counts, windowRange, options = {}) => {
     if (!Array.isArray(counts) || !counts.length) {
       elements.storageBody.innerHTML =
-        '<tr><td colspan="2" class="admin-muted small">No counts returned.</td></tr>'
+        '<tr><td colspan="3" class="admin-muted small">No counts returned.</td></tr>'
       return
     }
 
+    const windowLabel = formatStorageWindow(windowRange, options)
     elements.storageBody.innerHTML = counts
       .map(
         (row) => `<tr>
           <td><code class="small">${escapeHtml((row.kinds ?? []).join(', '))}</code></td>
           <td>${escapeHtml(row.count)}</td>
+          <td class="small">${escapeHtml(windowLabel)}</td>
         </tr>`,
       )
       .join('')
@@ -252,8 +281,8 @@
     }
 
     const params = new URLSearchParams({ kinds })
-    const since = elements.storageSince?.value
-    const until = elements.storageUntil?.value
+    const since = elements.storageSince?.value?.trim() ?? ''
+    const until = elements.storageUntil?.value?.trim() ?? ''
     if (since) {
       params.set('since', since)
     }
@@ -267,7 +296,10 @@
       showStorageError(payload.error ?? 'Storage count query failed')
       return
     }
-    renderStorage(payload.counts)
+    renderStorage(payload.counts, payload, {
+      defaultedSince: !since,
+      defaultedUntil: !until,
+    })
   }
 
   const reverify = async (pubkey) => {
