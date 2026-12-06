@@ -1733,6 +1733,7 @@ describe('EventMessageHandler', () => {
         hasKey: sandbox.stub().resolves(false),
         getKey: sandbox.stub().resolves(null),
         setKey: sandbox.stub().resolves(true),
+        deleteKey: sandbox.stub().resolves(1),
       }
       handler = new EventMessageHandler(
         webSocket,
@@ -1911,8 +1912,50 @@ describe('EventMessageHandler', () => {
 
         await expect((handler as any).isUserAdmitted(event)).to.eventually.be.undefined
 
-        expect(userRepositoryFindByPubkeyStub).to.have.been.calledOnceWithExactly(event.pubkey)
+        expect(userRepositoryFindByPubkeyStub).to.have.been.calledWithExactly(event.pubkey)
         expect(cacheStub.setKey).to.have.been.calledWith(`${event.pubkey}:is-admitted`, CacheAdmissionState.ADMITTED, 300)
+      })
+
+      it('turns away and uncaches a member who left while the admitted verdict was being cached', async () => {
+        userRepositoryFindByPubkeyStub
+          .onFirstCall()
+          .resolves({ isAdmitted: true, balance: 0n })
+          .onSecondCall()
+          .resolves({ isAdmitted: false, balance: 0n })
+
+        await expect((handler as any).isUserAdmitted(event)).to.eventually.equal('blocked: pubkey not admitted')
+
+        expect(cacheStub.deleteKey).to.have.been.calledOnceWithExactly(`${event.pubkey}:is-admitted`)
+      })
+
+      it('reads the admission again only after the admitted verdict was cached', async () => {
+        userRepositoryFindByPubkeyStub.resolves({ isAdmitted: true, balance: 0n })
+
+        await (handler as any).isUserAdmitted(event)
+
+        expect(userRepositoryFindByPubkeyStub).to.have.been.calledTwice
+        expect(cacheStub.setKey).to.have.been.calledBefore(userRepositoryFindByPubkeyStub.secondCall)
+        expect(cacheStub.deleteKey).not.to.have.been.called
+      })
+
+      it('admits without a second read when the verdict could not be cached', async () => {
+        cacheStub.setKey.rejects(new Error('cache unavailable'))
+        userRepositoryFindByPubkeyStub.resolves({ isAdmitted: true, balance: 0n })
+
+        await expect((handler as any).isUserAdmitted(event)).to.eventually.be.undefined
+
+        expect(userRepositoryFindByPubkeyStub).to.have.been.calledOnce
+      })
+
+      it('still turns the member away when the entry of a member who left could not be deleted', async () => {
+        cacheStub.deleteKey.rejects(new Error('cache unavailable'))
+        userRepositoryFindByPubkeyStub
+          .onFirstCall()
+          .resolves({ isAdmitted: true, balance: 0n })
+          .onSecondCall()
+          .resolves(undefined)
+
+        await expect((handler as any).isUserAdmitted(event)).to.eventually.equal('blocked: pubkey not admitted')
       })
 
       it('fulfills with undefined and uses cache hit for admitted user without hitting DB', async () => {
