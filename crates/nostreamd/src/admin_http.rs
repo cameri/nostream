@@ -76,6 +76,7 @@ pub fn compose(
         http,
         fetch,
         limiter: None,
+        login_verifier: None,
         clock: Arc::new(nostream_core::clock::SystemClock),
         grafana: grafana_from_env(),
         metrics_interval: metrics_interval_from_env(),
