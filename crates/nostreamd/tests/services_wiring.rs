@@ -264,9 +264,11 @@ fn wait_drainable(pid: u32, deadline: Duration) -> bool {
     false
 }
 
-/// No portable view of a child's caught set outside Linux; this suite runs on Linux in CI.
+/// No portable view of a child's caught set outside Linux, so fall back to the old short settle:
+/// enough for startup to install the handler in a local run, without claiming it did.
 #[cfg(not(target_os = "linux"))]
 fn wait_drainable(_pid: u32, _deadline: Duration) -> bool {
+    std::thread::sleep(Duration::from_millis(500));
     true
 }
 
