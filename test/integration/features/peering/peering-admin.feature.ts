@@ -94,15 +94,18 @@ Before({ tags: '@peering-admin' }, function (this: World<Record<string, any>>) {
 
 After({ tags: '@peering-admin' }, async function (this: World<Record<string, any>>) {
   const db = this.parameters.adminDb
-  if (db) {
-    await db('peering_invoices').whereIn('peer_pubkey', this.parameters.adminPeers.map((p: string) => Buffer.from(p, 'hex'))).delete()
-    await db('peering_budgets').whereIn('scope', this.parameters.adminPeers.map((p: string) => `peer:${p}`)).delete()
+  try {
+    if (db) {
+      await db('peering_invoices').whereIn('peer_pubkey', this.parameters.adminPeers.map((p: string) => Buffer.from(p, 'hex'))).delete()
+      await db('peering_budgets').whereIn('scope', this.parameters.adminPeers.map((p: string) => `peer:${p}`)).delete()
+    }
+  } finally {
+    this.parameters.adminSandbox?.restore()
+    this.parameters.adminDb = undefined
+    this.parameters.adminPeers = []
+    this.parameters.adminPeerPubkey = undefined
+    this.parameters.adminPayHash = undefined
   }
-  this.parameters.adminSandbox?.restore()
-  this.parameters.adminDb = undefined
-  this.parameters.adminPeers = []
-  this.parameters.adminPeerPubkey = undefined
-  this.parameters.adminPayHash = undefined
 })
 
 When('the admin rejects a held buyer invoice', async function (this: World<Record<string, any>>) {

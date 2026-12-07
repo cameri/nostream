@@ -308,6 +308,31 @@ describe('PeeringBuyerService', () => {
     expect(result.reason).to.equal(PeeringInvoiceReason.UNKNOWN_PEER)
   })
 
+  it('leaves an unresolved payment attempt alone instead of holding it', async () => {
+    invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.PAYING }))
+    paymentsService.getInvoiceFromPaymentsProcessor = sandbox.stub().resolves({ status: 'pending' })
+
+    await expect(service.approve(PAYMENT_HASH, now)).to.be.rejectedWith('not awaiting approval')
+
+    expect(invoiceRepository.update).not.to.have.been.called
+    expect(paymentsService.payInvoice).not.to.have.been.called
+  })
+
+  it('returns the current row when a validation hold loses the race', async () => {
+    invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.HELD }))
+    invoiceRepository.findByHash.onSecondCall().resolves(invoice({ status: PeeringInvoiceStatus.PAYING }))
+    fetchAdvertisement.resolves({
+      ...advertisement,
+      terms: [{ amount: 21_000, unit: 'sats', period: 2592000 }],
+    })
+
+    const result = await service.approve(PAYMENT_HASH, now)
+
+    expect(paymentsService.payInvoice).not.to.have.been.called
+    expect(invoiceRepository.update).not.to.have.been.called
+    expect(result.status).to.equal(PeeringInvoiceStatus.PAYING)
+  })
+
   it('rejects a held invoice', async () => {
     invoiceRepository.claim.resolves(invoice({ status: PeeringInvoiceStatus.REJECTED }))
 

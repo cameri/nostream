@@ -155,7 +155,7 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     return this.pay(invoice, peerBudget, expected.periodSeconds, expiresAt, true, now)
   }
 
-  public async approve(paymentHash: string, now = new Date()): Promise<PeeringInvoice> {
+  public async approve(paymentHash: string, now?: Date): Promise<PeeringInvoice> {
     let invoice = await this.invoiceRepository.findByHash(paymentHash)
     if (!invoice) {
       throw new Error(`peering invoice ${paymentHash} not found`)
@@ -166,21 +166,26 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     }
 
     if (invoice.status === PeeringInvoiceStatus.PAYING) {
-      invoice = await this.recoverInvoice(invoice, now)
+      invoice = await this.recoverInvoice(invoice, now ?? new Date())
     }
     if (invoice.status === PeeringInvoiceStatus.PAID) {
       return invoice
+    }
+    // A payment attempt that recovery could not resolve must keep running.
+    // Only a row awaiting a decision may be approved or marked held.
+    if (invoice.status !== PeeringInvoiceStatus.HELD && invoice.status !== PeeringInvoiceStatus.FAILED) {
+      throw new Error(`peering invoice ${paymentHash} is not awaiting approval`)
     }
 
     // A hold can sit for days. Re-check the trust envelope against the peer as
     // it is configured now, not as it was when the invoice first arrived.
     const peer = findConfiguredPeeringPeer(this.settings(), invoice.peerPubkey)
     if (!peer) {
-      return this.hold(invoice, PeeringInvoiceReason.UNKNOWN_PEER)
+      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.UNKNOWN_PEER)
     }
 
-    if (invoice.expiresAt && invoice.expiresAt.getTime() <= now.getTime()) {
-      return this.hold(invoice, PeeringInvoiceReason.EXPIRED)
+    if (invoice.expiresAt && invoice.expiresAt.getTime() <= (now ?? new Date()).getTime()) {
+      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.EXPIRED)
     }
 
     let advertisement
@@ -197,11 +202,18 @@ export class PeeringBuyerService implements IPeeringBuyerService {
       expected = resolvePeeringTerm(advertisement.terms)
     } catch (error) {
       logger('peer %s advertised an invalid term: %o', invoice.peerPubkey, error)
-      return this.hold(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH)
+      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH)
     }
 
     if (!expected || expected.amountMsats !== invoice.amountMsats) {
-      return this.hold(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH)
+      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH)
+    }
+
+    // The advertisement read can outlive the hold. Use a fresh clock here when
+    // the caller did not inject one for deterministic tests.
+    const approvedAt = now ?? new Date()
+    if (invoice.expiresAt && invoice.expiresAt.getTime() <= approvedAt.getTime()) {
+      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.EXPIRED)
     }
 
     const attemptId = randomUUID()
@@ -218,7 +230,7 @@ export class PeeringBuyerService implements IPeeringBuyerService {
 
     const peerBudget = resolvePeeringBudget(peer.budget)
 
-    return this.settle(claimed, peerBudget, expected.periodSeconds, false, now, undefined, attemptId)
+    return this.settle(claimed, peerBudget, expected.periodSeconds, false, approvedAt, undefined, attemptId)
   }
 
   public async reject(paymentHash: string): Promise<PeeringInvoice> {
@@ -462,6 +474,23 @@ export class PeeringBuyerService implements IPeeringBuyerService {
       createdAt: now,
       updatedAt: now,
     }
+  }
+
+  /**
+   * Holds a row only while it is still awaiting a decision. Approval validates
+   * the peer over the network, so another writer (usually a second approval)
+   * may have claimed the invoice in the meantime.
+   */
+  private async holdIfAwaitingDecision(invoice: PeeringInvoice, reason: PeeringInvoiceReason): Promise<PeeringInvoice> {
+    const current = await this.invoiceRepository.findByHash(invoice.paymentHash)
+    if (!current) {
+      return this.hold(invoice, reason)
+    }
+    if (current.status !== PeeringInvoiceStatus.HELD && current.status !== PeeringInvoiceStatus.FAILED) {
+      return current
+    }
+
+    return this.hold(current, reason)
   }
 
   private async hold(invoice: PeeringInvoice, reason: PeeringInvoiceReason): Promise<PeeringInvoice> {
