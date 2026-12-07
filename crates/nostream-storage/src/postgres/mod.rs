@@ -467,6 +467,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use crate::repositories::EventRepository;
 
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + Sync {
         let pairs: Vec<(String, String)> = pairs
@@ -618,6 +619,7 @@ mod tests {
         let gates = backend.gates();
         assert!(gates.nip50.is_none());
         assert!(!gates.nip56);
+        assert!(!backend.suppresses_rows());
     }
 
     #[tokio::test]
@@ -650,5 +652,6 @@ mod tests {
         assert_eq!(nip50.language, "english");
         assert_eq!(nip50.max_query_length, DEFAULT_MAX_SEARCH_QUERY_LENGTH);
         assert!(gates.nip56);
+        assert!(backend.suppresses_rows());
     }
 }

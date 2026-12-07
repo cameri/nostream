@@ -459,8 +459,8 @@ async fn fetch_and_send(
 
     // The rule, in one place, so the next reader does not have to re-derive it. `finish` claims
     // that every stored event matching the subscription's filters has been sent (`67.md`
-    // §"Specification"), and this read can fail to establish that six ways, so `finish` needs
-    // all six:
+    // §"Specification"), and this read can fail to establish that seven ways, so `finish` needs
+    // all seven:
     //
     // 1. the stream ended **cleanly** — after a storage error, how far the read got is unknown;
     // 2. the page was **not full** — a page that spent `min(probe, page_bound())` slots says
@@ -487,21 +487,31 @@ async fn fetch_and_send(
     //    matcher accepts a `["d", ""]` tag, an index of non-empty values selects nothing for
     //    the criterion `""`, and nothing is yielded to refuse, so like item 5 the enumeration
     //    could not answer a criterion the matcher accepts and no probe shows it. See
-    //    `EventRepository::empty_tag_rule`.
+    //    `EventRepository::empty_tag_rule`;
+    // 7. **the store does not withhold rows the relay's matcher would accept** — a row an
+    //    actionable report names under the NIP-56 gate is dropped inside the storage matcher
+    //    (`lmdb/events.rs`, `postgres/sql.rs`), which leaves no trace the read can see: neither
+    //    a refusal (the row was never yielded) nor a short page (the slot was never spent). The
+    //    backend declares the capability rather than the read probing for it. See
+    //    `EventRepository::suppresses_rows`.
     //
     // Items 4 and 5 are both needed and neither implies the other: a refusal is the direction a
     // probe can see (`study` yields `studies`, which the matcher refuses), while a row the
     // matcher would accept and the backend never yields leaves no trace at all.
     //
-    // Beyond the six, `more` needs one further **match** beyond the delivered window: that branch
+    // Beyond the seven, `more` needs one further **match** beyond the delivered window: that branch
     // ends the read with `more` set, so the code that can reach the hint is the code where none
     // was found. It is only meaningful once items 1 and 2 hold, because the loop keeps asking
     // past deleted, expired, withheld and non-matching rows until it sees a match, the genuine
     // end, or the page cap.
     //
-    // Where any of the six cannot be established the relay sends no completeness hint: an absent
+    // Where any of the seven cannot be established the relay sends no completeness hint: an absent
     // hint is honest and a wrong one is not. `auth` is unaffected, and `finish` is never sent
-    // beside `auth` because a withheld event falsifies it.
+    // beside `auth` because a withheld event falsifies it. The seventh term is deliberately
+    // conservative: when the gate is on, a limited read carries no `finish` hint even when
+    // nothing was actually hidden, because the relay cannot prove the enumeration withheld
+    // nothing — and an absent hint is honest while a wrong one is not. `more`, `auth` and the
+    // gate-off path are unaffected.
     let page_bound = context.stores.events.page_bound();
     let page_full = probe.is_some_and(|probe| rows >= probe.min(page_bound));
     let search_rule = context.stores.events.search_rule();
@@ -518,7 +528,14 @@ async fn fetch_and_send(
     let empty_tag_query = filters.iter().any(has_empty_tag_criterion);
     let tag_agrees = context.stores.events.empty_tag_rule() == EmptyTagRule::AnswersEmptyCriterion
         || !empty_tag_query;
-    let proven = !failed && !page_full && !vanished && !refused && search_agrees && tag_agrees;
+    let suppresses_rows = context.stores.events.suppresses_rows();
+    let proven = !failed
+        && !page_full
+        && !vanished
+        && !refused
+        && search_agrees
+        && tag_agrees
+        && !suppresses_rows;
 
     let mut hints = Vec::new();
 

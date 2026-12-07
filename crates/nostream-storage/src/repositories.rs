@@ -644,6 +644,18 @@ pub trait EventRepository: Send + Sync {
         EmptyTagRule::AnswersEmptyCriterion
     }
 
+    /// Whether this backend withholds rows the relay's [`nostream_core::Filter::matches`] would
+    /// accept, before they reach the caller.
+    ///
+    /// Defaults to `false`, which is what a backend that enumerates with the relay's own matcher
+    /// answers — its stream cannot drop a row the matcher accepted. A backend that drops rows
+    /// inside its own matcher (the NIP-56 gate's actionable-report hiding, in both shipped
+    /// backends) overrides this to its gate, and a caller that must claim completeness over such
+    /// a read reads it rather than assuming every matching row reached the stream.
+    fn suppresses_rows(&self) -> bool {
+        false
+    }
+
     /// Streams the live `(created_at, event_id)` pairs a NIP-77 reconciliation compares.
     fn find_reconciliation_items<'a>(
         &'a self,
