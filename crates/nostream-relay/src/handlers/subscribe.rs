@@ -551,10 +551,11 @@ async fn fetch_and_send(
         }
     }
 
-    // Recorded when the sink admits the EOSE frame, so a sample counts only an EOSE that
-    // reached the connection's queue: a client that has read its EOSE has already seen the
-    // sample. A read that ends above, through a cancellation or the loop's own refusal check,
-    // sends no EOSE and records none — that path is unchanged.
+    // Recorded when the sink admits the EOSE frame, immediately after the connection's queue
+    // accepts it, so a sample counts only an EOSE that reached the queue. The connection task
+    // may deliver the frame before the sample is recorded. A read that ends above, through a
+    // cancellation or the loop's own refusal check, sends no EOSE and records none — that path
+    // is unchanged.
     if context.sink.send(&RelayMessage::Eose(EoseMessage {
         subscription_id,
         hints,
