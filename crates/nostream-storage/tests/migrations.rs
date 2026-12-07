@@ -503,7 +503,7 @@ async fn the_event_tags_repair_rewrites_rows_the_escaped_trigger_wrote() {
 
     // A tag element whose value is JSON null: the escaped trigger stored the four characters.
     let null_value = signed_event_with_tags(93, 1_700_000_013, &[&["g", r"a\bc"]]);
-    EventRepository::create_many(&backend, &[null_value.clone()])
+    EventRepository::create_many(&backend, std::slice::from_ref(&null_value))
         .await
         .expect("the event inserts");
     sqlx::query("UPDATE events SET event_tags = $1::jsonb WHERE event_id = $2")
