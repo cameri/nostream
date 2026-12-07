@@ -8,7 +8,7 @@
 
 ADR 0021, decision 4 recorded the EOSE histogram's sample site as "recorded immediately before
 the EOSE frame is queued" (`0021-prometheus-metrics.md:137-139`), and decision 3 set its HELP line
-to "Time from REQ received to EOSE sent" (`0021-prometheus-metrics.md:95-107`). Both describe a
+to "Time from REQ received to EOSE sent" (`0021-prometheus-metrics.md:93-99`). Both describe a
 population the code no longer matches once #1283 is fixed: the sample ran before
 `FrameSink::send` decided admission, so a refused EOSE — one that never reached the connection's
 queue — still counted as sent, while the HELP line claimed the histogram counted sent frames.
@@ -26,10 +26,10 @@ sample only the frames that were admitted.
 returning `true` exactly when the frame reached the connection's queue and `false` on every drop
 arm: the closed-socket arm, both `QueueFull` arms (latched and the CAS-loop re-check), the
 queue-bound refusal, the budget refusal, and the receiver-gone arm, whose return becomes
-`sender.send(text).is_ok()`. The return is deliberately **not** `#[must_use]`: the eight
-production callers (`handlers/mod.rs`, `subscribe.rs`, `relay.rs`) and the `sink.rs` test calls
-compile unchanged, and only the one caller that needs the signal — the EOSE sample site — reads
-it.
+`sender.send(text).is_ok()`. The return is deliberately **not** `#[must_use]`: the ten
+production callers (`handlers/mod.rs`, `handlers/count.rs`, `connection.rs`, `subscribe.rs`,
+`relay.rs`) and the `sink.rs` test calls compile unchanged, and only the one caller that needs
+the signal — the EOSE sample site — reads it.
 
 **Cost:** a `bool` a caller can ignore, which is the point — the return is a query, not an
 obligation, and forcing a `#[must_use]` onto the hot fan-out path (`relay.rs`) would buy a lint
