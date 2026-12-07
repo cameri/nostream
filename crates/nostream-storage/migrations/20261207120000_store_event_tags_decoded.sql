@@ -3,8 +3,13 @@
 -- `20240108130100_add_event_tags_table.sql` wrote the decoded form (`->>1`), so one table held
 -- two spellings and a `#g` prefix could not match a value containing a backslash.
 --
--- The trigger now stores the decoded form, and the rows the old trigger wrote are rebuilt from
--- `events.event_tags`, which is the only source of truth for this table.
+-- Writers are excluded for the length of this migration: a transaction still running the old
+-- trigger when the stale set is read would commit an escaped row after it, and nothing would
+-- rewrite it. `EXCLUSIVE` lets reads through and blocks `INSERT`/`UPDATE`/`DELETE` on `events`,
+-- so an event either commits before the lock (and is visible to the rebuild) or resumes after
+-- the commit with the replacement body. The lock lasts as long as the scan and rewrite below.
+LOCK TABLE events IN EXCLUSIVE MODE;
+
 CREATE OR REPLACE FUNCTION process_event_tags() RETURNS TRIGGER AS $$
     DECLARE
       tag_element jsonb;
