@@ -65,6 +65,23 @@ describe('VanishEventStrategy', () => {
     ])
   })
 
+  it('sets the vanish flag before it deletes the events, so an event inserted in between cannot survive', async () => {
+    await strategy.execute(event)
+
+    expect(userRepository.setVanished).to.have.been.calledBefore(eventRepository.deleteByPubkeyExceptKinds)
+    expect(eventRepository.deleteByPubkeyExceptKinds).to.have.been.calledBefore(eventRepository.create)
+  })
+
+  it('does not delete anything or store the request when the flag cannot be set', async () => {
+    userRepository.setVanished.rejects(new Error('database unavailable'))
+
+    await expect(strategy.execute(event)).to.be.rejectedWith('database unavailable')
+
+    expect(eventRepository.deleteByPubkeyExceptKinds).not.to.have.been.called
+    expect(eventRepository.create).not.to.have.been.called
+    expect(webSocketEmitStub).not.to.have.been.called
+  })
+
   it('does not broadcast the vanish event', async () => {
     await strategy.execute(event)
 
