@@ -15,6 +15,8 @@
 mod common;
 
 use common::{Fixture, PASSWORD, TestServer};
+use nostream_relay::testing::FailingLimiter;
+use std::sync::Arc;
 
 fn limiter_fixture() -> Fixture {
     let fixture = Fixture {
@@ -207,4 +209,21 @@ async fn the_settings_select_the_strategy() {
         429,
         "the sliding window still holds all thirty hits"
     );
+}
+
+/// A limiter whose store fails refuses the request, as the wire's connection level refuses an
+/// unavailable store (`relay.rs` "Fail closed"): the admin's one refusal channel answers, not
+/// the handler's `401`. The double's strategy is the default EWMA, so the rebuild leaves it in
+/// place (ADR 0027, D21).
+#[tokio::test]
+async fn a_failing_store_refuses_the_admin_request() {
+    let server = TestServer::start_with(Fixture {
+        limiter: Some(Arc::new(FailingLimiter)),
+        ..limiter_fixture()
+    })
+    .await;
+
+    let refused = server.get("/admin/session").await;
+    assert_eq!(refused.status, 429, "the store failed");
+    assert_eq!(refused.json()["error"], "Too many requests");
 }
