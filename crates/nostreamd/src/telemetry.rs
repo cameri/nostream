@@ -10,13 +10,15 @@
 
 use nostream_config::Settings;
 use tracing::Level;
+use tracing::Subscriber;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Registry;
-use tracing_subscriber::filter::FilterExt;
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::filter::filter_fn;
-use tracing_subscriber::layer::Filter;
-use tracing_subscriber::layer::Layer as _;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::Layer;
 use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::error::DaemonError;
@@ -62,6 +64,16 @@ fn cap_rmcp_event(target: &str, level: Level) -> bool {
 /// Chains the rmcp cap onto `filter` (ADR 0025, D20): the returned filter enables an event
 /// only when `filter` does **and** the event is not a capped `rmcp` DEBUG/TRACE line.
 ///
+/// Both are global filters, layered under every emitting layer, never a per-layer
+/// `.with_filter(..)` (#1426). A per-layer filter records each `enabled` answer in a
+/// thread-local that only the next dispatched event clears, so a refused check that is never
+/// followed by an event — sqlx's `log::log_enabled!(target: "sqlx::query", Debug)` after every
+/// statement, through `try_init`'s `LogTracer` — left a stale `false` that dropped the next
+/// INFO line on the thread, whose callsite interest was cached and skipped `enabled`. The
+/// per-layer `And` also lost `filter`'s max-level hint, the `FilterFn` having none, which
+/// raised `log`'s max level to TRACE and let those checks reach the subscriber at all; the cap
+/// now carries `filter`'s hint.
+///
 /// The cap is a predicate, not an `rmcp=info` directive, and that is the decision, not a
 /// style: `EnvFilter` resolves directives by longest-prefix specificity, so an operator's
 /// `RUST_LOG=rmcp::service=debug` outranks `rmcp=info` and re-enables the leaking module.
@@ -69,11 +81,16 @@ fn cap_rmcp_event(target: &str, level: Level) -> bool {
 /// can outrank. It is unconditional — whatever the resolved level — and never changes any
 /// other target's level: events below INFO keep their resolved enablement everywhere but
 /// `rmcp`, where DEBUG and TRACE are gone.
-pub fn cap_rmcp(filter: EnvFilter) -> impl Filter<Registry> + Clone {
-    FilterExt::<Registry>::and(
-        filter,
-        filter_fn(|metadata| cap_rmcp_event(metadata.target(), *metadata.level())),
-    )
+pub fn cap_rmcp<S>(filter: EnvFilter) -> impl Layer<S> + Send + Sync
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+{
+    // The cap only ever narrows `filter`, so `filter`'s hint is the composition's: a hintless
+    // `FilterFn` would make it `None`, which `try_init` reads as TRACE for `log` too.
+    let hint = Layer::<S>::max_level_hint(&filter).unwrap_or(LevelFilter::TRACE);
+    let cap = filter_fn(|metadata| cap_rmcp_event(metadata.target(), *metadata.level()))
+        .with_max_level_hint(hint);
+    filter.and_then(cap)
 }
 
 /// Installs the global subscriber from the settings, writing where `writer` says.
@@ -93,15 +110,25 @@ pub fn init(settings: &Settings, filter: EnvFilter, writer: LogWriter) -> Result
             return init_otlp();
         }
     }
-    let layer = tracing_subscriber::fmt::layer().with_target(false);
-    let layer: Box<dyn tracing_subscriber::layer::Layer<Registry> + Send + Sync> = match writer {
-        LogWriter::Stdout => Box::new(layer.with_writer(std::io::stdout)),
-        LogWriter::Stderr => Box::new(layer.with_writer(std::io::stderr)),
-    };
-    Registry::default()
-        .with(layer.with_filter(cap_rmcp(filter)))
-        .try_init()
-        .map_err(|error| DaemonError::Setup(format!("telemetry: {error}")))
+    match writer {
+        LogWriter::Stdout => subscriber(filter, std::io::stdout).try_init(),
+        LogWriter::Stderr => subscriber(filter, std::io::stderr).try_init(),
+    }
+    .map_err(|error| DaemonError::Setup(format!("telemetry: {error}")))
+}
+
+/// The subscriber `init` installs, writing to `writer`: the fmt layer over `filter` with the
+/// rmcp cap chained on, both global. Public so a test can install exactly what the daemon
+/// installs.
+pub fn subscriber<W>(filter: EnvFilter, writer: W) -> impl Subscriber + Send + Sync + 'static
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
+    Registry::default().with(cap_rmcp(filter)).with(
+        tracing_subscriber::fmt::layer()
+            .with_target(false)
+            .with_writer(writer),
+    )
 }
 
 #[cfg(feature = "otlp")]
@@ -197,11 +224,14 @@ mod tests {
     fn cap_rmcp_drops_rmcp_debug_while_other_targets_keep_their_level() {
         for directive in ["debug", "rmcp=debug", "rmcp::service=debug"] {
             let buffer = Buffer::default();
-            let layer = tracing_subscriber::fmt::layer()
-                .with_writer(buffer.clone())
-                .with_ansi(false)
-                .with_filter(cap_rmcp(EnvFilter::new(directive)));
-            let _guard = tracing::subscriber::set_default(Registry::default().with(layer));
+            let subscriber = Registry::default()
+                .with(cap_rmcp(EnvFilter::new(directive)))
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_writer(buffer.clone())
+                        .with_ansi(false),
+                );
+            let _guard = tracing::subscriber::set_default(subscriber);
 
             tracing::debug!(target: "nostream_relay::connection", "relay debug line");
             tracing::debug!(target: "rmcp::service", "rmcp debug line");

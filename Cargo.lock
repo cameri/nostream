@@ -1639,6 +1639,7 @@ dependencies = [
  "futures-util",
  "hyper",
  "hyper-util",
+ "log",
  "nostream-admin",
  "nostream-config",
  "nostream-core",

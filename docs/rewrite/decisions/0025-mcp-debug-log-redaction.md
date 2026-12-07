@@ -44,8 +44,8 @@ line carries nothing.
 
 `telemetry::init` passes the resolved filter through one named helper,
 `telemetry::cap_rmcp(filter: EnvFilter)`, which chains a `FilterFn` returning `false` for any
-event whose target starts with `rmcp` at DEBUG or TRACE, and feeds the result to
-`.with_filter(...)`. `resolve_filter` keeps resolving the operator's level untouched — the cap
+event whose target starts with `rmcp` at DEBUG or TRACE, and layers the result under the fmt
+layer as a global filter (amended for #1426, below). `resolve_filter` keeps resolving the operator's level untouched — the cap
 is applied after the level is resolved, not baked into it.
 
 An `rmcp=info` directive alone would be insufficient: `tracing_subscriber` resolves directives
@@ -69,9 +69,31 @@ DEBUG/TRACE never reaches the writer, and no other target's level changes —
 - A future `rmcp` bump that changes `service.rs:1628`'s shape is visible in the lockfile diff,
   and the spawn test (`nostreamd/tests/mcp_stdio.rs`,
   `a_debug_log_never_leaks_a_settings_token`) re-proves the invariant over the real binary.
-- **Every emitting layer must carry the cap.** `telemetry::init` applies `cap_rmcp` per layer —
-  `.with(layer.with_filter(cap_rmcp(filter)))` — so the predicate protects the fmt layer only.
-  `init` returns early into `init_otlp()` when the `otlp` feature is on and
+- **Every emitting layer must sit above the cap.** `telemetry::subscriber` composes
+  `Registry::default().with(cap_rmcp(filter)).with(fmt_layer)`, so the cap gates every layer
+  added after it. `init` returns early into `init_otlp()` when the `otlp` feature is on and
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and `init_otlp` is `NotImplemented` today, so nothing
-  leaks now — but the day Phase 5 wires it, a layer added beside the fmt one without the same
-  `.with_filter(cap_rmcp(..))` re-arms the leak to a remote collector.
+  leaks now — but the day Phase 5 wires it, its layer must be added above `cap_rmcp`, not on a
+  second registry or under its own per-layer filter.
+
+## Amendment (#1426) — the cap is a global filter, not a per-layer one
+
+As first shipped, the cap was a per-layer filter: `.with(layer.with_filter(cap_rmcp(filter)))`.
+That dropped `the acceptor is listening` on every Postgres start. Two `tracing-subscriber`
+0.3.23 behaviours combined:
+
+- `FilterExt::and` takes the lower of its two max-level hints, and a `FilterFn` built without
+  one has none, so the composition had no hint. `try_init` reads that as TRACE and sets `log`'s
+  max level to TRACE, so sqlx's `log::log_enabled!(target: "sqlx::query", Debug)`, asked after
+  every statement, now reached the subscriber through `LogTracer`.
+- A per-layer filter writes its `enabled` answer into a thread-local that only the next
+  dispatched event clears. The refused check dispatched nothing, so the `false` stayed. The
+  next INFO event on that thread came from a callsite whose interest was cached as `always`,
+  skipped `enabled`, read the stale `false`, and was dropped. The event after it was delivered.
+
+The cap is now a global filter (`filter.and_then(cap)`, layered under the fmt layer), which keeps
+no per-thread state, and the cap carries `filter`'s max-level hint, so `log` stays at the
+resolved level. `nostreamd/tests/telemetry_delivery.rs` pins both: the installed subscriber
+reports INFO for `tracing` and `log`, and 800 INFO lines from 16 threads, each after a refused
+`log` check, are all delivered. The drop is not a callsite registration race and not a
+`stdout` interleaving loss.

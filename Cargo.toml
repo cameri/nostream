@@ -30,6 +30,7 @@ hmac = "0.13.0"
 http-body-util = "0.1.5"
 hyper = { version = "1", features = ["server", "http1", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
+log = "0.4"
 negentropy = "0.5.2"
 nostream-admin = { path = "crates/nostream-admin" }
 nostream-cli = { path = "crates/nostream-cli" }
