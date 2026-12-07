@@ -1559,7 +1559,7 @@
     [
       "process_event_tags",
       "",
-      "CREATE OR REPLACE FUNCTION public.process_event_tags()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n    DECLARE\n      tag_element jsonb;\n      tag_name text;\n      tag_value text;\n    BEGIN\n      DELETE FROM event_tags WHERE event_id = OLD.event_id;\n\n      IF TG_OP = 'INSERT' OR TG_OP = 'UPDATE' THEN\n        FOR tag_element IN SELECT jsonb_array_elements(NEW.event_tags)\n        LOOP\n          tag_name := trim((tag_element->0)::text, '\"');\n          tag_value := trim((tag_element->1)::text, '\"');\n          IF length(tag_name) = 1 AND tag_value IS NOT NULL AND tag_value <> '' THEN\n            INSERT INTO event_tags (event_id, tag_name, tag_value) VALUES (NEW.event_id, tag_name, tag_value);\n          END IF;\n        END LOOP;\n      END IF;\n\n      RETURN NEW;\n    END;\n    $function$\n"
+      "CREATE OR REPLACE FUNCTION public.process_event_tags()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\n    DECLARE\n      tag_element jsonb;\n      tag_name text;\n      tag_value text;\n    BEGIN\n      DELETE FROM event_tags WHERE event_id = OLD.event_id;\n\n      IF TG_OP = 'INSERT' OR TG_OP = 'UPDATE' THEN\n        FOR tag_element IN SELECT jsonb_array_elements(NEW.event_tags)\n        LOOP\n          tag_name := tag_element->>0;\n          tag_value := tag_element->>1;\n          IF length(tag_name) = 1 AND tag_value IS NOT NULL AND tag_value <> '' THEN\n            INSERT INTO event_tags (event_id, tag_name, tag_value) VALUES (NEW.event_id, tag_name, tag_value);\n          END IF;\n        END LOOP;\n      END IF;\n\n      RETURN NEW;\n    END;\n    $function$\n"
     ]
   ],
   "triggers": [
