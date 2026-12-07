@@ -102,6 +102,8 @@ Given('the author already has a stored verification', function () {
 })
 
 Given('the NIP-05 lookup says the identifier is verified', function () {
+  // This scenario must not inherit a verification from another scenario.
+  rows = new Map()
   sandbox = Sinon.createSandbox()
   sandbox.stub(nip05, 'verifyNip05Identifier').resolves({ status: 'verified' })
 })
@@ -130,8 +132,10 @@ When('the author publishes a profile with identifier {string}', async function (
     author.privkey,
   )
 
+  expect(rows.has(author.pubkey)).to.equal(false)
+
   await processNip05MetadataIfCurrent(event, metadataContext())
-  await waitFor(() => rows.has(author.pubkey))
+  await waitFor(() => rows.get(author.pubkey)?.nip05 === identifier)
 })
 
 Then('the stored verification is verified for {string}', function (identifier: string) {
