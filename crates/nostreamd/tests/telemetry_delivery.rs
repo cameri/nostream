@@ -19,7 +19,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use nostreamd::telemetry;
 use tracing::level_filters::LevelFilter;
@@ -80,10 +80,15 @@ fn a_line_after_a_disabled_log_check_is_delivered() {
         "a `log` check answers what the filter says for its target"
     );
 
-    // Each thread registers the INFO callsite below for the first time while the others do.
+    // Each thread registers the INFO callsite below for the first time while the others do, so
+    // every worker waits on one barrier: a thread that ran to completion before the rest started
+    // would not exercise concurrent callsite registration at all.
+    let start = Arc::new(Barrier::new(THREADS));
     let threads: Vec<_> = (0..THREADS)
         .map(|thread| {
+            let start = Arc::clone(&start);
             std::thread::spawn(move || {
+                start.wait();
                 for round in 0..ROUNDS {
                     // sqlx's `QueryLogger::finish`, after every statement.
                     let _ = log::log_enabled!(target: "sqlx::query", log::Level::Debug);
