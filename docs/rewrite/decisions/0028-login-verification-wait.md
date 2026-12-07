@@ -38,8 +38,8 @@ wait elapses answers through D25's refusal, and a login that gets a permit verif
 as D15 recorded — the permit still covers the whole `spawn_blocking` verification, the pool
 stays 4, the scrypt parameters stay Node's.
 
-Three seconds sits inside the measured per-attempt envelope: one full release-profile attempt
-(3.31–3.46 s), about two dev attempts (1.77 s), about two test-profile attempts (1.5 s). What
+Three seconds caps the wait, not an attempt: it sits below one release-profile verification
+(3.31–3.46 s) and above about two dev (1.77 s) or two test-profile (1.5 s) ones. What
 that buys: an honest five-burst still completes in the dev and test profiles (the fifth queues
 roughly one attempt for the first finisher's permit), and in the release profile the fifth may
 be refused at the bound — the recorded trade, because the alternative is the base's unbounded
