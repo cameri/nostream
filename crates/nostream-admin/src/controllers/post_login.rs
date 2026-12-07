@@ -14,7 +14,7 @@ use crate::controllers::admin_json_body_middleware::{LoginBody, invalid_request,
 use crate::controllers::admin_rate_limit_middleware::LoginRateLimited;
 use crate::controllers::request_context::{ClientInfo, RequestSettings};
 use crate::controllers::with_admin_controller_request_handler::{HandlerResult, error_message};
-use crate::state::AdminState;
+use crate::state::{AdminState, LoginVerification};
 use crate::utils::http::path_prefix_from_relay_url;
 use crate::utils::session::cookie_header;
 
@@ -36,10 +36,20 @@ pub async fn handle(
 
     let auth = auth_settings(&state, &settings);
     // The override wins over the hash, and it is a byte compare; the hash is scrypt work, so
-    // it runs on the blocking pool under the state's permit cap.
+    // it runs on the blocking pool under the state's permit cap, refused when the wait bound
+    // elapses.
     let verified = match (auth.password_override(), auth.password_hash()) {
         (Some(_), _) => auth.verify_password(&password),
-        (None, Some(hash)) => state.verify_admin_password(password, hash.to_owned()).await,
+        (None, Some(hash)) => match state.verify_admin_password(password, hash.to_owned()).await {
+            LoginVerification::Verified => true,
+            LoginVerification::Failed => false,
+            LoginVerification::Unavailable => {
+                return Ok(error_message(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Service unavailable",
+                ));
+            }
+        },
         (None, None) => false,
     };
     if !verified {

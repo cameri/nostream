@@ -271,6 +271,13 @@ is cheap.
 `crates/nostreamd/tests/admin_http.rs` proves the point on the real binary: a `GET /admin/session`
 answers while a login verification is still in flight.
 
+**Amended by #1188 — the wait is bounded, and the override is still first.** A login may wait at
+most `LOGIN_VERIFICATION_WAIT` (3 s) for a permit before it is refused
+`503 {"error":"Service unavailable"}` (ADR 0028, D24–D25); the pool size, the scrypt parameters
+and the permit's cover over the verification are unchanged, and the `ADMIN_PASSWORD` byte
+compare still runs before the pool is consulted. ADR 0028 D26 adds the verifier seam the bound's
+oracle drives, with production passing `None`. Everything above still holds.
+
 ### D16 — The admin audit log appends, and compacts over the cap
 
 `append_audit` is `OpenOptions::append` and one `write` per request; the 2,000-entry cap is kept by

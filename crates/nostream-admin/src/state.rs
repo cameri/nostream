@@ -49,6 +49,11 @@ pub const AUDIT_STAGING_ATTEMPTS: u64 = 5;
 /// pool, so a burst queues here rather than taking every runtime worker.
 pub const MAX_CONCURRENT_LOGIN_VERIFICATIONS: usize = 4;
 
+/// How long a login may wait for a verification permit before it is refused (D24). One full
+/// release-profile attempt (3.31–3.46 s), so an honest burst still signs in wherever a permit
+/// frees inside the bound, and a deeper queue is answered rather than left to wait.
+pub const LOGIN_VERIFICATION_WAIT: Duration = Duration::from_secs(3);
+
 /// The outbox event type a settings write enqueues (`OperatorNotificationEventType.SETTINGS_CHANGED`).
 pub const SETTINGS_CHANGED: &str = "settings.changed";
 
@@ -173,6 +178,10 @@ impl std::fmt::Debug for AdminState {
     }
 }
 
+/// The login password verifier: `verify_admin_password_hash` in production, a double in the
+/// login pool's tests (D26).
+pub type LoginVerifier = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
 /// What the composition root hands [`AdminState::new`].
 pub struct AdminStateConfig {
     /// Where the settings files live (`SettingsPaths`).
@@ -191,6 +200,9 @@ pub struct AdminStateConfig {
     /// A limiter to run instead of the one `limits.rateLimiter.strategy` builds, which is how
     /// a store whose `hit` fails is exercised. Production passes `None`.
     pub limiter: Option<Arc<dyn Limiter>>,
+    /// A password verifier to run instead of scrypt, which is how the wait bound is exercised.
+    /// Production passes `None`, which verifies with `verify_admin_password_hash`.
+    pub login_verifier: Option<LoginVerifier>,
     /// The one clock; `TestClock` in the admin's tests.
     pub clock: Arc<dyn Clock>,
     /// The Grafana link settings the page template carries (Value 44), resolved from the
@@ -211,6 +223,18 @@ pub struct AdminStateConfig {
     /// `<prefix>/metrics` unregistered, so it answers the router's `404` (ADR 0021,
     /// decision 2).
     pub metrics: Option<Arc<PrometheusMetrics>>,
+}
+
+/// What one pooled password verification answered (D26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginVerification {
+    /// The password matched the stored hash.
+    Verified,
+    /// The password did not match: a wrong password, a malformed hash, a panicked verification,
+    /// or a closed pool. The login answers `401`.
+    Failed,
+    /// No permit arrived within [`LOGIN_VERIFICATION_WAIT`]. The login answers `503`.
+    Unavailable,
 }
 
 /// The scrape endpoint's composition: the bearer token it accepts and the counters it renders.
@@ -262,6 +286,7 @@ pub struct AdminState {
     stores: Arc<ServiceStores>,
     http: Arc<dyn HttpClient>,
     fetch: Arc<dyn Nip05Fetch>,
+    login_verifier: LoginVerifier,
     clock: Arc<dyn Clock>,
     random: Arc<dyn RandomSource>,
     runtime: AdminRuntime,
@@ -290,6 +315,10 @@ impl AdminState {
             }),
             ..AdminRuntime::default()
         };
+        let login_verifier: LoginVerifier = match config.login_verifier {
+            Some(verifier) => verifier,
+            None => Arc::new(crate::utils::password::verify_admin_password_hash),
+        };
         Self {
             paths: config.paths,
             resources_root: config.resources_root,
@@ -297,6 +326,7 @@ impl AdminState {
             stores: config.stores,
             http: config.http,
             fetch: config.fetch,
+            login_verifier,
             clock: config.clock,
             random,
             runtime,
@@ -738,24 +768,35 @@ impl AdminState {
         Ok(lines.into_iter().rev().take(clamped).collect())
     }
 
-    /// Verifies one scrypt hash on the blocking pool, capped by
+    /// Verifies one password against its stored form on the blocking pool, capped by
     /// [`MAX_CONCURRENT_LOGIN_VERIFICATIONS`] so a burst of logins queues instead of stalling
-    /// the runtime that also serves the wire (D15).
-    pub async fn verify_admin_password(&self, password: String, stored: String) -> bool {
-        let Ok(_permit) = self
-            .runtime
-            .login_verifications
-            .clone()
-            .acquire_owned()
-            .await
-        else {
-            return false;
-        };
-        tokio::task::spawn_blocking(move || {
-            crate::utils::password::verify_admin_password_hash(&password, &stored)
-        })
+    /// the runtime that also serves the wire (D15). A login that cannot get a permit within
+    /// [`LOGIN_VERIFICATION_WAIT`] answers [`LoginVerification::Unavailable`] rather than
+    /// queueing without bound (D24).
+    pub async fn verify_admin_password(
+        &self,
+        password: String,
+        stored: String,
+    ) -> LoginVerification {
+        let _permit = match tokio::time::timeout(
+            LOGIN_VERIFICATION_WAIT,
+            self.runtime.login_verifications.clone().acquire_owned(),
+        )
         .await
-        .unwrap_or(false)
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_closed)) => return LoginVerification::Failed,
+            Err(_elapsed) => return LoginVerification::Unavailable,
+        };
+        let verifier = Arc::clone(&self.login_verifier);
+        if tokio::task::spawn_blocking(move || verifier(&password, &stored))
+            .await
+            .unwrap_or(false)
+        {
+            LoginVerification::Verified
+        } else {
+            LoginVerification::Failed
+        }
     }
 }
 

@@ -82,6 +82,8 @@ pub struct Fixture {
     pub fetch: Option<Arc<dyn Nip05Fetch>>,
     /// The limiter to run instead of the settings' one, when a case drives its failure path.
     pub limiter: Option<Arc<dyn Limiter>>,
+    /// The password verifier to run instead of scrypt, when a case drives the pool's wait.
+    pub login_verifier: Option<nostream_admin::state::LoginVerifier>,
     /// The scrape endpoint, when the case enables it (ADR 0021, decision 2).
     pub metrics: Option<Arc<PrometheusMetrics>>,
 }
@@ -100,6 +102,7 @@ impl Default for Fixture {
             delivery_log: None,
             fetch: None,
             limiter: None,
+            login_verifier: None,
             metrics: None,
         }
     }
@@ -207,6 +210,7 @@ impl TestServer {
                 http,
                 fetch,
                 limiter: fixture.limiter,
+                login_verifier: fixture.login_verifier,
                 clock: clock.clone(),
                 grafana: GrafanaSettings::default(),
                 metrics_interval: fixture.metrics_interval,

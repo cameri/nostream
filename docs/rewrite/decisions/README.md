@@ -15,3 +15,4 @@ commit.
 | 0025 | job 058 | `0025-mcp-debug-log-redaction` |
 | 0026 | job 059 | `0026-eose-admission-metrics` |
 | 0027 | job 063 | `0027-admin-limiter-fail-closed` |
+| 0028 | job 064 | `0028-login-verification-wait` |
