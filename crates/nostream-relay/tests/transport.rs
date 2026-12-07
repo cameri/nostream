@@ -505,7 +505,14 @@ async fn a_client_that_never_pongs_is_closed_without_a_close_frame() {
 
 #[tokio::test]
 async fn a_client_that_answers_every_ping_survives() {
-    let interval = Duration::from_millis(20);
+    // The interval bounds behaviour, not the host: the relay closes only when a tick fires with
+    // `alive` false (`relay.rs`'s liveness arm), so a client that answers every ping survives at
+    // any cadence — the interval only sets the scheduling slack between the protocol layer's
+    // automatic pong and the next tick. 250 ms is 12.5× the 20 ms window this test measured
+    // failing 5/5 under load (#1382), and half the suite's generous envelope (500 ms at the
+    // never-pongs test below), so a runner that starves the client for two full intervals
+    // already fails the suite's other timing conventions rather than this one.
+    let interval = Duration::from_millis(250);
     let server = Server::start_with(
         Fixture::new(settings()),
         relay_keys(),

@@ -101,6 +101,13 @@ impl EventRepository for PostgresBackend {
         EmptyTagRule::IndexesNoEmptyValue
     }
 
+    /// Postgres drops a row an actionable report names inside `find_by_filters` when the NIP-56
+    /// gate is on (`sql.rs:291-296`), so the gate is the capability: with it on the stream may
+    /// have withheld rows the relay's own matcher would accept.
+    fn suppresses_rows(&self) -> bool {
+        self.gates().nip56
+    }
+
     fn delete_by_addresses<'a>(
         &'a self,
         pubkey: &'a Pubkey,
