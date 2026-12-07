@@ -355,30 +355,6 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
     return BigInt(row.spent_msats)
   }
 
-  public async addBudgetSpend(
-    scope: string,
-    periodStart: Date,
-    periodEnd: Date,
-    amountMsats: bigint,
-    client: DatabaseClient,
-  ): Promise<bigint> {
-    if (amountMsats < 0n) {
-      throw new Error('budget spend amount must be non-negative')
-    }
-
-    const result = await client.raw(
-      `INSERT INTO peering_budgets (scope, period_start, period_end, spent_msats)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (scope, period_start) DO UPDATE
-       SET spent_msats = peering_budgets.spent_msats + EXCLUDED.spent_msats,
-           period_end = EXCLUDED.period_end
-       RETURNING spent_msats`,
-      [scope, periodStart, periodEnd, amountMsats.toString()],
-    )
-
-    return BigInt(firstRow(result).spent_msats)
-  }
-
   public async releaseBudget(
     scope: string,
     periodStart: Date,

@@ -88,7 +88,10 @@ export interface IPeeringBuyerService {
     event: Event,
     now?: Date,
   ): Promise<PeeringInvoice>
-  /** Pays a held invoice on operator approval, bypassing the auto-pay budget guard. */
+  /**
+   * Pays a held invoice on operator approval after re-validating it against the
+   * peer's current configuration, terms and budget.
+   */
   approve(paymentHash: string, now?: Date): Promise<PeeringInvoice>
   /** Rejects a held invoice without paying it. */
   reject(paymentHash: string): Promise<PeeringInvoice>

@@ -10,6 +10,7 @@ import { PostAdminPeeringInvoiceDecisionController } from '../../../../src/contr
 import { getMasterDbClient } from '../../../../src/database/client'
 import { PeeringInvoiceRepository } from '../../../../src/repositories/peering-invoice-repository'
 import { PeeringBuyerService } from '../../../../src/services/peering-buyer-service'
+import * as peeringAdvertisement from '../../../../src/utils/peering-advertisement'
 
 const response = () => {
   const res: any = {
@@ -76,6 +77,12 @@ const setup = (world: World<Record<string, any>>) => {
   world.parameters.adminService = service
   world.parameters.adminSettings = settings
   world.parameters.adminPeer = peer
+  world.parameters.adminSandbox.stub(peeringAdvertisement, 'fetchPeeringAdvertisement').resolves({
+    enabled: true,
+    scopes: [{ kinds: [1] }],
+    terms: [{ amount: 1_000, unit: 'msats', period: 3600 }],
+    supportedNips: [77],
+  })
 
   return { peerPubkey, service, repository }
 }

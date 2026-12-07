@@ -13,6 +13,7 @@ import {
 } from '../../../src/@types/peering'
 import { PeeringPeer, Settings } from '../../../src/@types/settings'
 import { PeeringBuyerService } from '../../../src/services/peering-buyer-service'
+import * as peeringAdvertisement from '../../../src/utils/peering-advertisement'
 import { peeringBudgetWindow } from '../../../src/utils/peering-billing'
 
 chai.use(sinonChai)
@@ -34,6 +35,7 @@ describe('PeeringBuyerService', () => {
   let invoiceRepository: any
   let paymentsService: any
   let notificationOutboxRepository: any
+  let fetchAdvertisement: Sinon.SinonStub
   let settings: Settings
   let peer: PeeringPeer
   let event: Event
@@ -86,7 +88,6 @@ describe('PeeringBuyerService', () => {
       ),
       list: sandbox.stub().resolves([]),
       reserveBudget: sandbox.stub().resolves(250_000_000n),
-      addBudgetSpend: sandbox.stub().resolves(250_000_000n),
       releaseBudget: sandbox.stub().resolves(),
       listBudgets: sandbox.stub().resolves([]),
       countInWindow: sandbox.stub().resolves({ received: 0, paid: 0, held: 0 }),
@@ -97,6 +98,7 @@ describe('PeeringBuyerService', () => {
     }
 
     notificationOutboxRepository = { enqueue: sandbox.stub().resolves() }
+    fetchAdvertisement = sandbox.stub(peeringAdvertisement, 'fetchPeeringAdvertisement').resolves(advertisement)
 
     settings = {
       info: { name: 'relay', relay_url: 'wss://relay.example.com' },
@@ -223,7 +225,7 @@ describe('PeeringBuyerService', () => {
     expect(result.reason).to.equal(PeeringInvoiceReason.PAYMENT_FAILED)
   })
 
-  it('approves a held invoice and records manual spend', async () => {
+  it('approves a held invoice within the budget and records the spend', async () => {
     invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.HELD }))
     invoiceRepository.claimForAttempt.resolves(
       invoice({ status: PeeringInvoiceStatus.PAYING, paymentAttemptId: 'attempt-1' }),
@@ -231,6 +233,7 @@ describe('PeeringBuyerService', () => {
 
     const result = await service.approve(PAYMENT_HASH, now)
 
+    expect(peeringAdvertisement.fetchPeeringAdvertisement).to.have.been.calledWith('wss://peer.example.com')
     expect(paymentsService.payInvoice).to.have.been.calledOnce
     expect(invoiceRepository.claimForAttempt).to.have.been.calledWith(
       PAYMENT_HASH,
@@ -238,7 +241,7 @@ describe('PeeringBuyerService', () => {
       PeeringInvoiceStatus.PAYING,
       Sinon.match.string,
     )
-    expect(invoiceRepository.addBudgetSpend).to.have.been.calledTwice
+    expect(invoiceRepository.reserveBudget).to.have.been.calledTwice
     expect(invoiceRepository.transitionAttempt).to.have.been.calledWith(
       PAYMENT_HASH,
       Sinon.match.any,
@@ -247,6 +250,62 @@ describe('PeeringBuyerService', () => {
       Sinon.match({ autoPaid: false }),
     )
     expect(result.status).to.equal(PeeringInvoiceStatus.PAID)
+  })
+
+  it('does not pay a held invoice past its expiry', async () => {
+    invoiceRepository.findByHash.resolves(
+      invoice({
+        status: PeeringInvoiceStatus.HELD,
+        expiresAt: new Date(now.getTime() - 1_000),
+      }),
+    )
+
+    const result = await service.approve(PAYMENT_HASH, now)
+
+    expect(paymentsService.payInvoice).not.to.have.been.called
+    expect(invoiceRepository.claimForAttempt).not.to.have.been.called
+    expect(invoiceRepository.reserveBudget).not.to.have.been.called
+    expect(result.status).to.equal(PeeringInvoiceStatus.HELD)
+    expect(result.reason).to.equal(PeeringInvoiceReason.EXPIRED)
+  })
+
+  it('does not pay a held invoice after the peer advertised a different term', async () => {
+    invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.HELD }))
+    fetchAdvertisement.resolves({
+      ...advertisement,
+      terms: [{ amount: 21_000, unit: 'sats', period: 2592000 }],
+    })
+
+    const result = await service.approve(PAYMENT_HASH, now)
+
+    expect(paymentsService.payInvoice).not.to.have.been.called
+    expect(invoiceRepository.claimForAttempt).not.to.have.been.called
+    expect(invoiceRepository.reserveBudget).not.to.have.been.called
+    expect(result.status).to.equal(PeeringInvoiceStatus.HELD)
+    expect(result.reason).to.equal(PeeringInvoiceReason.AMOUNT_MISMATCH)
+  })
+
+  it('refuses to approve a held invoice that would exceed the peer budget', async () => {
+    invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.HELD }))
+    invoiceRepository.reserveBudget.resolves(undefined)
+
+    const result = await service.approve(PAYMENT_HASH, now)
+
+    expect(paymentsService.payInvoice).not.to.have.been.called
+    expect(result.status).to.equal(PeeringInvoiceStatus.HELD)
+    expect(result.reason).to.equal(PeeringInvoiceReason.BUDGET_EXCEEDED)
+  })
+
+  it('does not pay a held invoice from a peer that is no longer configured', async () => {
+    invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.HELD }))
+    settings.peering!.peers = []
+
+    const result = await service.approve(PAYMENT_HASH, now)
+
+    expect(paymentsService.payInvoice).not.to.have.been.called
+    expect(peeringAdvertisement.fetchPeeringAdvertisement).not.to.have.been.called
+    expect(result.status).to.equal(PeeringInvoiceStatus.HELD)
+    expect(result.reason).to.equal(PeeringInvoiceReason.UNKNOWN_PEER)
   })
 
   it('rejects a held invoice', async () => {
@@ -504,26 +563,27 @@ describe('PeeringBuyerService', () => {
     )
   })
 
-  it('records manual global spend when the peer has no budget', async () => {
+  it('checks the global budget when the peer has no budget', async () => {
     peer.budget = undefined
     const held = await service.handleInvoice(peer, advertisement, event, now)
     expect(held.reason).to.equal(PeeringInvoiceReason.BUDGET_NOT_CONFIGURED)
 
     invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.HELD }))
-    invoiceRepository.claim.resolves(invoice({ status: PeeringInvoiceStatus.PAYING }))
     await service.approve(PAYMENT_HASH, now)
 
-    expect(invoiceRepository.addBudgetSpend).to.have.been.calledOnceWith(
+    expect(invoiceRepository.reserveBudget).to.have.been.calledOnceWith(
       'global',
       Sinon.match.any,
       Sinon.match.any,
       250_000_000n,
+      10_000_000_000n,
       Sinon.match.any,
     )
+    expect(paymentsService.payInvoice).to.have.been.calledOnce
   })
 
 
-  it('does not pay a manual invoice when recording spend fails', async () => {
+  it('does not pay a manual invoice when reserving spend fails', async () => {
     peer.budget = undefined
     const held = await service.handleInvoice(peer, advertisement, event, now)
     expect(held.reason).to.equal(PeeringInvoiceReason.BUDGET_NOT_CONFIGURED)
@@ -532,7 +592,7 @@ describe('PeeringBuyerService', () => {
     invoiceRepository.claimForAttempt.resolves(
       invoice({ status: PeeringInvoiceStatus.PAYING, paymentAttemptId: 'attempt-1' }),
     )
-    invoiceRepository.addBudgetSpend.rejects(new Error('budget store down'))
+    invoiceRepository.reserveBudget.rejects(new Error('budget store down'))
 
     const result = await service.approve(PAYMENT_HASH, now)
 
