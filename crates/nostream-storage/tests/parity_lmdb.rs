@@ -2616,3 +2616,43 @@ async fn set_actionable_answers_zero_for_an_unknown_event() {
         0
     );
 }
+
+#[tokio::test]
+async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
+    let (_directory, backend) = open_store().await;
+    let mut corpus = common::assert_geohash_prefix_matches_literally(&backend).await;
+
+    let one_backslash_a = common::signed_geohash_event(88, 1_700_000_008, r"a\bc");
+    let one_backslash_b = common::signed_geohash_event(89, 1_700_000_009, r"a\bd");
+    let two_backslashes = common::signed_geohash_event(90, 1_700_000_010, r"a\\bc");
+    EventRepository::create_many(
+        &backend,
+        &[
+            one_backslash_a.clone(),
+            one_backslash_b.clone(),
+            two_backslashes.clone(),
+        ],
+    )
+    .await
+    .expect("backslash events insert");
+    corpus.push(one_backslash_a.clone());
+    corpus.push(one_backslash_b.clone());
+    corpus.push(two_backslashes.clone());
+
+    common::assert_geohash_criteria_match(
+        &backend,
+        &corpus,
+        &[r"a\b*"],
+        &[&one_backslash_a, &one_backslash_b],
+    )
+    .await;
+    common::assert_geohash_criteria_match(&backend, &corpus, &[r"a\\b*"], &[&two_backslashes])
+        .await;
+    common::assert_geohash_criteria_match(
+        &backend,
+        &corpus,
+        &[r"a\*"],
+        &[&one_backslash_a, &one_backslash_b, &two_backslashes],
+    )
+    .await;
+}

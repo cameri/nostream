@@ -140,6 +140,22 @@ only the plan changes. `tests/migrations.rs` EXPLAINs the predicate with sequent
 disabled and fails unless the plan names `events_content_fts_idx`; the unit tests pin the
 inlined SQL.
 
+## Geohash prefix `LIKE` escaping — a deliberate divergence from the capture SQL
+
+The capture binds `#g` wildcard prefixes directly as `${prefix}%` into `LIKE`
+(`src/repositories/event-repository.ts:353`), while its own event matcher
+(`src/utils/event.ts`) and LMDB (`lmdb/events.rs`) compare literal prefixes with
+`startsWith`/`str::starts_with`. On the wire `validate_filter` still restricts `#g`
+criteria to base32 geohashes, so metacharacters cannot arrive from a client, but a direct
+library caller building a `Filter` with `_`, `%`, or `\` in a `#g` prefix saw Postgres
+over-match across queries, counts, and reconciliation scans (#1311). The Rust Postgres
+composer deliberately diverges from the capture's unescaped bind: it escapes `\`, `%`,
+and `_` and emits `event_tags.tag_value LIKE $n ESCAPE E'\\'` so both backends follow
+`Filter::matches` over decoded `event_tags` values. The capture-pinned `process_event_tags`
+trigger (`migrations/20240108130100_add_event_tags_table.sql:23`, pinned verbatim in
+`tests/fixtures/schema.json`) still writes JSON-escaped text for newly inserted tag values
+carrying `\`, `"`, or control escapes; changing that trigger is out of scope here.
+
 ## Batching — the bind limit, and its partial-commit window
 
 `create_many`/`upsert_many` split their input at PostgreSQL's 65 535-bind limit
