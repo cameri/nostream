@@ -423,7 +423,10 @@ mod tests {
         let path = directory.path().join("token.json");
         std::fs::write(&path, br#"{"scopes":["write"]}"#).expect("the document");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("0600");
-        assert_eq!(read_file(&path).expect("the owner's document"), Scopes::writing());
+        assert_eq!(
+            read_file(&path).expect("the owner's document"),
+            Scopes::writing()
+        );
     }
 
     /// A document another user owns is refused before its text is read: the mode says who may read
@@ -443,6 +446,9 @@ mod tests {
         let refused = read_file(&path).expect_err("a document owned by another user");
         let message = refused.to_string();
         assert!(message.contains("owned by uid 1"), "{message}");
-        assert!(message.contains("must belong to the daemon's own user"), "{message}");
+        assert!(
+            message.contains("must belong to the daemon's own user"),
+            "{message}"
+        );
     }
 }
