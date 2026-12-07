@@ -496,9 +496,11 @@ async fn the_event_tags_repair_rewrites_rows_the_escaped_trigger_wrote() {
         tag_values(backend.master(), &backslash, "g").await,
         vec![r"a\\bc".to_owned()]
     );
+    // `tag_values` sorts bytewise, and `\` (0x5c) orders before `b` (0x62), so the value with
+    // more backslashes comes first.
     assert_eq!(
         tag_values(backend.master(), &repeated, "p").await,
-        vec![r"a\\b".to_owned(), r"a\\\\b".to_owned()]
+        vec![r"a\\\\b".to_owned(), r"a\\b".to_owned()]
     );
 
     // A tag element whose value is JSON null: the escaped trigger stored the four characters.
@@ -530,7 +532,7 @@ async fn the_event_tags_repair_rewrites_rows_the_escaped_trigger_wrote() {
     );
     assert_eq!(
         tag_values(backend.master(), &repeated, "p").await,
-        vec![r"a\b".to_owned(), r"a\\b".to_owned()],
+        vec![r"a\\b".to_owned(), r"a\b".to_owned()],
         "both rows of a repeated tag name are decoded"
     );
     assert_eq!(
