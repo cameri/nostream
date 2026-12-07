@@ -39,7 +39,8 @@ as D15 recorded — the permit still covers the whole `spawn_blocking` verificat
 stays 4, the scrypt parameters stay Node's.
 
 Three seconds caps the wait, not an attempt: it sits below one release-profile verification
-(3.31–3.46 s) and above about two dev (1.77 s) or two test-profile (1.5 s) ones. What
+(3.31–3.46 s) and above one dev-profile verification (1.77 s); it is the longest wait a
+login may spend queued, not the cost of an attempt. What
 that buys: an honest five-burst still completes in the dev and test profiles (the fifth queues
 roughly one attempt for the first finisher's permit), and in the release profile the fifth may
 be refused at the bound — the recorded trade, because the alternative is the base's unbounded

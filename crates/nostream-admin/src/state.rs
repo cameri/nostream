@@ -51,8 +51,8 @@ pub const MAX_CONCURRENT_LOGIN_VERIFICATIONS: usize = 4;
 
 /// How long a login may wait for a verification permit before it is refused (D24). The bound
 /// caps the wait, not an attempt: it sits below one release-profile verification (3.31–3.46 s)
-/// and above two dev (1.77 s) or test-profile (1.5 s) ones, so a burst that frees a permit
-/// inside the bound still signs in and a deeper queue is answered rather than left to wait.
+/// and above one dev-profile verification (1.77 s), so a burst that frees a permit inside the
+/// bound still signs in and a deeper queue is answered rather than left to wait.
 pub const LOGIN_VERIFICATION_WAIT: Duration = Duration::from_secs(3);
 
 /// The outbox event type a settings write enqueues (`OperatorNotificationEventType.SETTINGS_CHANGED`).
