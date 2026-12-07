@@ -295,7 +295,8 @@ impl FrameSink {
         }
     }
 
-    /// Sends one frame. A closed socket drops the frame and is not an error.
+    /// Sends one frame, returning `true` exactly when the frame reached the connection's
+    /// queue. A closed socket drops the frame, returns `false` and is not an error.
     ///
     /// A queue-full refusal latches the socket shut, as the overflow always has: every later
     /// send is dropped, and the check comes before the frame is encoded — a stored read can
@@ -304,13 +305,13 @@ impl FrameSink {
     /// refusal does not latch — it is one frame that did not fit at that instant, and the
     /// connection task closes the socket at its next iteration whatever the sender does — so
     /// the accounting stays exact and a frame that fits later is admitted.
-    pub fn send(&self, message: &RelayMessage) {
+    pub fn send(&self, message: &RelayMessage) -> bool {
         let Some(sender) = &self.sender else {
-            return;
+            return false;
         };
 
         if self.account.refusal() == Refusal::QueueFull {
-            return;
+            return false;
         }
 
         let text = message.to_text();
@@ -322,7 +323,7 @@ impl FrameSink {
         // a load and a store would lose one increment and admit more than the bound.
         loop {
             if self.account.refusal() == Refusal::QueueFull {
-                return;
+                return false;
             }
 
             // An empty queue admits its frame whatever the size, so an event larger than the
@@ -334,7 +335,7 @@ impl FrameSink {
                     queued_bytes = queued,
                     "outbound frame queue full: dropping frames and closing the client"
                 );
-                return;
+                return false;
             }
 
             match self.account.queued_bytes.compare_exchange_weak(
@@ -372,12 +373,12 @@ impl FrameSink {
                 );
             }
 
-            return;
+            return false;
         }
 
         // The receiver is gone exactly when the connection task ended: the socket is not
         // open, and the capture's guard returns without sending.
-        let _ = sender.send(text);
+        sender.send(text).is_ok()
     }
 
     /// Releases a frame's bytes once it has been written to the socket, for this socket and
@@ -691,6 +692,40 @@ mod tests {
         drop(sinks);
 
         assert_eq!(budget.accounted(), 0);
+    }
+
+    #[test]
+    fn send_reports_whether_the_frame_was_admitted() {
+        let frame = notice("admitted");
+        let len = frame.to_text().len();
+
+        // A closed socket drops the frame and reports the drop.
+        assert!(!FrameSink::closed().send(&frame));
+
+        // A receiver gone before the send is a dropped frame too.
+        let (sink, receiver) = FrameSink::channel(1024, None);
+        drop(receiver);
+        assert!(!sink.send(&frame));
+
+        // An admitted frame on an open channel reports the admission.
+        let (sink, _frames) = FrameSink::channel(1024, None);
+        assert!(sink.send(&frame));
+
+        // A frame that exceeds the bound refuses and latches, and every later send keeps
+        // reporting the refusal.
+        let (sink, mut frames) = FrameSink::channel(len - 1, None);
+        assert!(sink.send(&frame));
+        assert!(!sink.send(&frame));
+        assert_eq!(sink.refusal(), Refusal::QueueFull);
+        assert!(!sink.send(&frame));
+        assert!(frames.try_recv().is_ok());
+        assert!(frames.try_recv().is_err());
+
+        // A frame that does not fit the budget refuses without latching.
+        let budget = Arc::new(FrameBudget::new(len - 1));
+        let (sink, _frames) = FrameSink::channel(1024, Some(budget));
+        assert!(!sink.send(&frame));
+        assert_eq!(sink.refusal(), Refusal::BudgetExhausted);
     }
 
     #[test]

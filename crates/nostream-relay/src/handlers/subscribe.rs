@@ -534,17 +534,18 @@ async fn fetch_and_send(
         }
     }
 
-    // Recorded before the frame is queued, so a client that has read its EOSE has already seen
-    // the sample. A read that ends above, through a cancellation or a sink refusal, sends no
-    // EOSE and records none.
-    context
-        .metrics
-        .observe_eose_millis(context.now_ms().saturating_sub(started_ms));
-
-    context.sink.send(&RelayMessage::Eose(EoseMessage {
+    // Recorded when the sink admits the EOSE frame, so a sample counts only an EOSE that
+    // reached the connection's queue: a client that has read its EOSE has already seen the
+    // sample. A read that ends above, through a cancellation or the loop's own refusal check,
+    // sends no EOSE and records none — that path is unchanged.
+    if context.sink.send(&RelayMessage::Eose(EoseMessage {
         subscription_id,
         hints,
-    }));
+    })) {
+        context
+            .metrics
+            .observe_eose_millis(context.now_ms().saturating_sub(started_ms));
+    }
 }
 
 /// `canSubscribe` (`:258-301`): six reasons, the capture's strings — including
@@ -664,6 +665,48 @@ mod tests {
         nostream_core::crypto::sign_event(secret, &mut event).expect("sign the test event");
 
         event
+    }
+
+    #[tokio::test]
+    async fn a_refused_eose_records_no_sample() {
+        // An empty read ends at the EOSE send, and an 8-byte budget refuses the ~12-byte
+        // `["EOSE","s"]` frame (the budget has no empty-queue exception). A refused EOSE was
+        // never queued, so the histogram must record no sample and the queue must stay empty.
+        let fixture = Fixture::new(settings());
+
+        let budget = Arc::new(FrameBudget::new(8));
+        let (sink, mut frames) = FrameSink::channel(64 * 1024, Some(Arc::clone(&budget)));
+        let connection = Arc::new(Connection::new(
+            "127.0.0.1".to_owned(),
+            Nip42Session::with_challenge("challenge", 0),
+            Arc::new(RelayMetrics::default()),
+        ));
+        let context = Arc::new(fixture.context(
+            Arc::new(TestClock::new(1_700_000_000_000)),
+            RelayKeySource::from_values(None, None),
+            Arc::clone(&connection),
+            sink,
+        ));
+
+        let message = SubscribeMessage {
+            subscription_id: "s".to_owned(),
+            filters: vec![Filter {
+                kinds: Some(vec![Kind(1)]),
+                ..Filter::default()
+            }],
+        };
+
+        let read = begin(message, &context).expect("the subscription is registered");
+        tokio::time::timeout(Duration::from_secs(1), read)
+            .await
+            .expect("the empty read reaches its EOSE send");
+
+        assert_eq!(
+            fixture.metrics.eose_count(),
+            0,
+            "a refused EOSE records no sample"
+        );
+        assert!(frames.try_recv().is_err(), "no EOSE reached the queue");
     }
 
     #[tokio::test]

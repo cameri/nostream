@@ -74,7 +74,7 @@ const EVENTS_REJECTED_TOTAL_HELP: &str = "Events rejected before storage";
 const SUBSCRIPTIONS_ACTIVE: &str = "nostream_subscriptions_active";
 const SUBSCRIPTIONS_ACTIVE_HELP: &str = "Current active REQ subscriptions";
 const EOSE_DURATION_SECONDS: &str = "nostream_eose_duration_seconds";
-const EOSE_DURATION_SECONDS_HELP: &str = "Time from REQ received to EOSE sent";
+const EOSE_DURATION_SECONDS_HELP: &str = "Time from REQ received to EOSE admitted";
 
 /// The process's counters: one value on [`Relay`](crate::relay::Relay), handed to every
 /// connection task and to the scrape endpoint.
@@ -477,7 +477,7 @@ nostream_events_accepted_total 0
 # TYPE nostream_subscriptions_active gauge
 nostream_subscriptions_active 0
 
-# HELP nostream_eose_duration_seconds Time from REQ received to EOSE sent
+# HELP nostream_eose_duration_seconds Time from REQ received to EOSE admitted
 # TYPE nostream_eose_duration_seconds histogram
 nostream_eose_duration_seconds_bucket{le="0.01"} 0
 nostream_eose_duration_seconds_bucket{le="0.05"} 0
