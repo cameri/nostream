@@ -804,7 +804,10 @@ the relay has not cached and the door has never written reads as absent. Changes
         description = "List the pending invoices, oldest first, paged by `offset` and `limit` — \
 the store's own pending walk, so a completed or expired invoice is not here and `invoices_get` \
 is how to read one whatever its status. `limit` is 1 to 500 rows, absent 500; `offset` skips \
-that many, and at most 5000. A confirmed invoice stays in this list while its status reads \
+that many, and at most 5000. `truncated` is true only when the page is full and the next \
+`offset` stays at or under 5000; when it is false the pending set ended or the page reached \
+the ceiling, and a false there is not evidence the list ended — only that deeper rows are \
+unreachable through this tool. A confirmed invoice stays in this list while its status reads \
 `pending`"
     )]
     async fn invoices_list(
@@ -990,8 +993,8 @@ maintenance worker runs in another process and its passes are not visible here"
         Ok(json!({ "user": user, "balance": balance }))
     }
 
-    /// The store's own pending walk, paged: no re-sort and no marker, because the store cannot
-    /// decide either (R12).
+    /// The store's own pending walk, paged, with a `truncated` marker the door decides from the
+    /// page it just served and its own skip ceiling (R12).
     async fn pending_invoices(&self, arguments: &InvoicesListArgs) -> Result<Value, McpError> {
         let limit = page_bound(arguments.limit)?;
         let offset = offset_bound(arguments.offset)?;
@@ -1001,7 +1004,12 @@ maintenance worker runs in another process and its passes are not visible here"
             .invoices
             .find_pending_invoices(offset, limit)
             .await?;
-        Ok(json!({ "invoices": invoices }))
+        // The marker says a further page can be served — full, and the next `offset` still at or
+        // under the skip ceiling — not that more rows exist past the walk's reach (D2 of 0020).
+        // The page bound caps `limit` at 500, so this conversion cannot narrow.
+        let truncated = invoices.len() == usize::try_from(limit).unwrap_or(usize::MAX)
+            && offset + limit <= MAX_ROWS_PER_SKIP;
+        Ok(json!({ "invoices": invoices, "truncated": truncated }))
     }
 
     /// One invoice by the caller's own id, verbatim: `invoice.id` is opaque text, so no hex

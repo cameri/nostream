@@ -625,7 +625,11 @@ async fn the_store_family_tools_write_through_to_the_opened_store() {
     // The empty store's own answers, not merely "some error that is not the stub": a tool that lost its
     // store would answer `tool not found` or a wiring error and fail on the payload as well as on isError.
     for (tool, response, expected) in [
-        ("invoices_list", &listed, json!({ "invoices": [] })),
+        (
+            "invoices_list",
+            &listed,
+            json!({ "invoices": [], "truncated": false }),
+        ),
         ("invoices_get", &invoice, json!({ "invoice": null })),
         ("reports_list", &queue, json!({ "reports": [] })),
     ] {
