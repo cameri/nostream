@@ -536,10 +536,10 @@ async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
 
         let mut corpus = common::assert_geohash_prefix_matches_literally(&backend).await;
 
-        // Also verify positive and one-vs-two backslash prefix matching when `event_tags` holds
-        // decoded text (as populated by the migration backfill's `->>1`, rather than the
-        // capture-pinned `process_event_tags` trigger). Two distinct one-backslash rows ensure
-        // `count_by_filters` also changes cardinality if escaping is removed.
+        // Positive and one-vs-two backslash prefix matching on the trigger's own rows: since
+        // 20261207120000 the trigger stores the decoded form, so no hand-written fix-up is
+        // needed. Two distinct one-backslash rows ensure `count_by_filters` also changes
+        // cardinality if escaping is removed.
         let one_backslash_a = common::signed_geohash_event(88, 1_700_000_008, r"a\bc");
         let one_backslash_b = common::signed_geohash_event(89, 1_700_000_009, r"a\bd");
         let two_backslashes = common::signed_geohash_event(90, 1_700_000_010, r"a\\bc");
@@ -553,20 +553,14 @@ async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
         )
         .await
         .expect("backslash events insert");
-        for (record, decoded) in [
-            (&one_backslash_a, r"a\bc"),
-            (&one_backslash_b, r"a\bd"),
-            (&two_backslashes, r"a\\bc"),
-        ] {
-            sqlx::query(
-                "UPDATE event_tags SET tag_value = $1 WHERE event_id = $2 AND tag_name = 'g'",
-            )
-            .bind(decoded)
-            .bind(record.event.id.as_bytes().as_slice())
-            .execute(backend.master())
-            .await
-            .expect("decoded backfill value updates");
-        }
+        let stored: String = sqlx::query_scalar(
+            "SELECT tag_value FROM event_tags WHERE event_id = $1 AND tag_name = 'g'",
+        )
+        .bind(one_backslash_a.event.id.as_bytes().as_slice())
+        .fetch_one(backend.master())
+        .await
+        .expect("the trigger stored a tag row");
+        assert_eq!(stored, r"a\bc", "the trigger stores the decoded tag value");
         corpus.push(one_backslash_a.clone());
         corpus.push(one_backslash_b.clone());
         corpus.push(two_backslashes.clone());

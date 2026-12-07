@@ -95,7 +95,7 @@ impl EventRepository for PostgresBackend {
 
     /// Postgres answers a tag criterion from `event_tags` (`sql.rs:347-354`), and that table
     /// holds no empty value: its trigger inserts a row only where `tag_value <> ''`
-    /// (`migrations/20240108130100_add_event_tags_table.sql:24`), so `tag_value = ANY('{""}')`
+    /// (`migrations/20261207120000_store_event_tags_decoded.sql:21`), so `tag_value = ANY('{""}')`
     /// matches nothing while `Filter::matches` accepts `["d", ""]`.
     fn empty_tag_rule(&self) -> EmptyTagRule {
         EmptyTagRule::IndexesNoEmptyValue
