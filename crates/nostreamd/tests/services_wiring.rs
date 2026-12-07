@@ -160,12 +160,13 @@ fn workspace_root() -> PathBuf {
         .expect("the workspace root exists")
 }
 
-/// Runs the daemon against a free port, waits until it answers there, sends SIGINT, and returns
-/// its exit code, streams and whether it served.
+/// Runs the daemon against a free port, waits until it answers there and has installed its SIGINT
+/// handler, sends SIGINT, and returns its exit code, streams and those two readiness facts.
 ///
 /// Readiness is the door, not one log callsite: a startup INFO line can be dropped by the
-/// subscriber (#1426), so the test knocks on the bound port instead of reading a string back.
-fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String, bool) {
+/// subscriber (#1426), so the test knocks on the bound port and reads the caught-signal set
+/// instead of matching a string.
+fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String, bool, bool) {
     let port = free_port();
     let listen_port = port.to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_nostreamd"))
@@ -188,9 +189,9 @@ fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String, bool) {
 
     let served = wait_ready(port, Duration::from_secs(20));
 
-    // The daemon is up; a short settle lets startup finish so SIGINT exercises the drain path
-    // rather than a half-installed signal handler. It is no longer the old blind 2 s wait.
-    std::thread::sleep(Duration::from_millis(500));
+    // Serving is the bound port; draining needs the SIGINT handler, which the daemon installs
+    // later in startup. Wait for the caught set to name SIGINT instead of guessing with a sleep.
+    let drainable = wait_drainable(child.id(), Duration::from_secs(20));
 
     if child.try_wait().expect("wait works").is_none() {
         let status = Command::new("kill")
@@ -221,6 +222,7 @@ fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String, bool) {
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
         served,
+        drainable,
     )
 }
 
@@ -234,6 +236,38 @@ fn wait_ready(port: u16, deadline: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(50));
     }
     false
+}
+
+/// Waits until the daemon's caught-signal set names SIGINT (`/proc/<pid>/status`, `SigCgt`).
+///
+/// Binding the port proves the daemon serves; it does not prove a SIGINT would be caught, because
+/// the handler is installed well after `Acceptor::bind`. Reading the caught set makes the signal
+/// deterministic without depending on a log line or a guessed sleep (#1426).
+#[cfg(target_os = "linux")]
+fn wait_drainable(pid: u32, deadline: Duration) -> bool {
+    /// SIGINT is signal 2, and `SigCgt` is a bitmask with signal N at bit N-1.
+    const SIGINT: u64 = 1 << (2 - 1);
+    let status = format!("/proc/{pid}/status");
+    let until = Instant::now() + deadline;
+    while Instant::now() < until {
+        let caught = fs::read_to_string(&status).ok().and_then(|text| {
+            text.lines().find_map(|line| {
+                line.strip_prefix("SigCgt:")
+                    .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+            })
+        });
+        if caught.is_some_and(|mask| mask & SIGINT != 0) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+/// No portable view of a child's caught set outside Linux; this suite runs on Linux in CI.
+#[cfg(not(target_os = "linux"))]
+fn wait_drainable(_pid: u32, _deadline: Duration) -> bool {
+    true
 }
 
 /// A port the caller can hand to the daemon: bound to prove it is free, read, then released.
@@ -254,11 +288,12 @@ fn the_daemon_serves_with_the_wot_graph_enabled() {
     )
     .expect("write");
 
-    let (code, stdout, stderr, served) = run_daemon(directory.path());
+    let (code, stdout, stderr, served, drainable) = run_daemon(directory.path());
     let logs = format!("{stdout}{stderr}");
 
     assert_eq!(code, Some(0), "exit code; logs: {logs}");
     assert!(served, "the daemon answered on its port: {logs}");
+    assert!(drainable, "the daemon installed its SIGINT handler: {logs}");
     assert!(
         logs.contains("signal received; draining") && logs.contains("drained; exiting"),
         "the daemon drained: {logs}"
