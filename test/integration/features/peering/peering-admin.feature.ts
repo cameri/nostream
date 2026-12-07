@@ -77,12 +77,6 @@ const setup = (world: World<Record<string, any>>) => {
   world.parameters.adminService = service
   world.parameters.adminSettings = settings
   world.parameters.adminPeer = peer
-  world.parameters.adminSandbox.stub(peeringAdvertisement, 'fetchPeeringAdvertisement').resolves({
-    enabled: true,
-    scopes: [{ kinds: [1] }],
-    terms: [{ amount: 1_000, unit: 'msats', period: 3600 }],
-    supportedNips: [77],
-  })
 
   return { peerPubkey, service, repository }
 }
@@ -90,6 +84,12 @@ const setup = (world: World<Record<string, any>>) => {
 Before({ tags: '@peering-admin' }, function (this: World<Record<string, any>>) {
   this.parameters.adminPeers = []
   this.parameters.adminSandbox = Sinon.createSandbox()
+  this.parameters.adminSandbox.stub(peeringAdvertisement, 'fetchPeeringAdvertisement').resolves({
+    enabled: true,
+    scopes: [{ kinds: [1] }],
+    terms: [{ amount: 1_000, unit: 'msats', period: 3600 }],
+    supportedNips: [77],
+  })
 })
 
 After({ tags: '@peering-admin' }, async function (this: World<Record<string, any>>) {
