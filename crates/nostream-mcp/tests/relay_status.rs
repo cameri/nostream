@@ -13,6 +13,7 @@
 //! | `a_read_only_document_can_read_the_status` | the row is `Requires::Read` |
 //! | `self_follows_the_documents_identity_and_not_the_process` | `nip11.self` is the published key, re-read per call |
 //! | `the_nip11_shape_does_not_depend_on_the_document` | present and absent documents differ only in `self` |
+//! | `the_serialised_payload_carries_no_secret_material` | the serialised payload carries none of the secret, the derived key or the password hash, in any spelling |
 //!
 //! The harness clock is [`NOW_MS`], so a document generated at that instant is `ageSeconds: 0`.
 
@@ -22,8 +23,9 @@ mod common;
 
 use std::path::Path;
 
-use common::{Fixture, Grant, TestMcp, payload, text};
+use common::{Fixture, Grant, PASSWORD_HASH, SECRET, TestMcp, payload, text};
 use nostream_mcp::TOOL_RELAY_STATUS;
+use nostream_relay::relay_key::RelayKeySource;
 use serde_json::{Value, json};
 
 /// `NOW_MS` as the document's `generatedAt`.
@@ -339,4 +341,92 @@ async fn a_read_only_document_can_read_the_status() {
 
     assert_eq!(result.is_error, Some(false), "{}", text(&result));
     assert!(payload(&result)["relay"]["reason"].is_string());
+}
+
+/// The two base64 spellings a leak could carry: the standard alphabet with and without `=`
+/// padding. Hand-rolled rather than a dev-dependency, so `nostream-mcp` gains no edge for two
+/// string forms (`base64`'s `STANDARD` and `STANDARD_NO_PAD` emit these same bytes).
+fn base64_std(bytes: &[u8], pad: bool) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
+            | u32::from(chunk.get(2).copied().unwrap_or(0));
+        encoded.push(TABLE[((n >> 18) & 0x3f) as usize]);
+        encoded.push(TABLE[((n >> 12) & 0x3f) as usize]);
+        encoded.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize]
+        } else {
+            b'='
+        });
+        encoded.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize]
+        } else {
+            b'='
+        });
+    }
+    let mut text = String::from_utf8(encoded).expect("base64 is ASCII");
+    if !pad {
+        text.retain(|byte| byte != '=');
+    }
+    text
+}
+
+/// One needle's four leak spellings: raw text, lowercase hex, and the two base64 forms.
+fn leak_spellings(name: &str, raw: &str, bytes: &[u8]) -> Vec<(String, String)> {
+    let hex = bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    vec![
+        (format!("{name} (raw)"), raw.to_owned()),
+        (format!("{name} (hex)"), hex),
+        (format!("{name} (base64)"), base64_std(bytes, true)),
+        (
+            format!("{name} (base64, unpadded)"),
+            base64_std(bytes, false),
+        ),
+    ]
+}
+
+/// AC3's negative half: nothing in the serialised `relay_status` payload carries the door's
+/// secret material — not `SECRET`, not the signing key it derives for the relay's URL, not the
+/// settings' password hash — in any spelling a future leak could emit.
+#[tokio::test]
+async fn the_serialised_payload_carries_no_secret_material() {
+    let fixture = TestMcp::start().await;
+    write_document(
+        &fixture.config_dir,
+        GENERATED_AT,
+        4_242,
+        7,
+        Some(RELAY_PUBKEY),
+        maintenance_row(),
+    );
+    let client = fixture.client().await;
+
+    let result = client.call(TOOL_RELAY_STATUS, json!({})).await;
+    assert_eq!(result.is_error, Some(false), "{}", text(&result));
+    let serialised = payload(&result).to_string();
+
+    let secret = String::from_utf8(SECRET.to_vec()).expect("SECRET is ASCII");
+    let keys = RelayKeySource::from_values(None, Some(secret.clone()))
+        .resolve("wss://relay.example")
+        .expect("SECRET derives the relay key");
+    let derived_pubkey = keys.public_key.to_string();
+
+    for (needle, spelling) in [
+        leak_spellings("the secret", &secret, SECRET),
+        leak_spellings("the derived key", &derived_pubkey, &keys.secret_key),
+        leak_spellings("the password hash", PASSWORD_HASH, PASSWORD_HASH.as_bytes()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        assert!(
+            !serialised.contains(&spelling),
+            "{needle} leaked into the relay_status payload"
+        );
+    }
 }
