@@ -10,6 +10,7 @@ import { PostAdminPeeringInvoiceDecisionController } from '../../../../src/contr
 import { getMasterDbClient } from '../../../../src/database/client'
 import { PeeringInvoiceRepository } from '../../../../src/repositories/peering-invoice-repository'
 import { PeeringBuyerService } from '../../../../src/services/peering-buyer-service'
+import * as peeringAdvertisement from '../../../../src/utils/peering-advertisement'
 
 const response = () => {
   const res: any = {
@@ -83,19 +84,28 @@ const setup = (world: World<Record<string, any>>) => {
 Before({ tags: '@peering-admin' }, function (this: World<Record<string, any>>) {
   this.parameters.adminPeers = []
   this.parameters.adminSandbox = Sinon.createSandbox()
+  this.parameters.adminSandbox.stub(peeringAdvertisement, 'fetchPeeringAdvertisement').resolves({
+    enabled: true,
+    scopes: [{ kinds: [1] }],
+    terms: [{ amount: 1_000, unit: 'msats', period: 3600 }],
+    supportedNips: [77],
+  })
 })
 
 After({ tags: '@peering-admin' }, async function (this: World<Record<string, any>>) {
   const db = this.parameters.adminDb
-  if (db) {
-    await db('peering_invoices').whereIn('peer_pubkey', this.parameters.adminPeers.map((p: string) => Buffer.from(p, 'hex'))).delete()
-    await db('peering_budgets').whereIn('scope', this.parameters.adminPeers.map((p: string) => `peer:${p}`)).delete()
+  try {
+    if (db) {
+      await db('peering_invoices').whereIn('peer_pubkey', this.parameters.adminPeers.map((p: string) => Buffer.from(p, 'hex'))).delete()
+      await db('peering_budgets').whereIn('scope', this.parameters.adminPeers.map((p: string) => `peer:${p}`)).delete()
+    }
+  } finally {
+    this.parameters.adminSandbox?.restore()
+    this.parameters.adminDb = undefined
+    this.parameters.adminPeers = []
+    this.parameters.adminPeerPubkey = undefined
+    this.parameters.adminPayHash = undefined
   }
-  this.parameters.adminSandbox?.restore()
-  this.parameters.adminDb = undefined
-  this.parameters.adminPeers = []
-  this.parameters.adminPeerPubkey = undefined
-  this.parameters.adminPayHash = undefined
 })
 
 When('the admin rejects a held buyer invoice', async function (this: World<Record<string, any>>) {

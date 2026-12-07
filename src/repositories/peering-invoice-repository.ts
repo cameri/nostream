@@ -129,6 +129,7 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
       >
     >,
     client: DatabaseClient = this.dbClient,
+    onlyFrom?: PeeringInvoiceStatus[],
   ): Promise<PeeringInvoice | undefined> {
     const patch: Record<string, unknown> = { updated_at: new Date() }
     if (changes.status !== undefined) {
@@ -168,10 +169,14 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
       patch.payment_activity_at = changes.paymentActivityAt
     }
 
-    const rows = await client<DBPeeringInvoice>('peering_invoices')
-      .where({ payment_hash: paymentHash })
-      .update(patch)
-      .returning('*')
+    if (onlyFrom?.length === 0) {
+      return undefined
+    }
+    const query = client<DBPeeringInvoice>('peering_invoices').where({ payment_hash: paymentHash })
+    if (onlyFrom) {
+      query.whereIn('status', onlyFrom)
+    }
+    const rows = await query.update(patch).returning('*')
 
     return rows.length > 0 ? fromRow(rows[0]) : undefined
   }
@@ -353,30 +358,6 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
     }
 
     return BigInt(row.spent_msats)
-  }
-
-  public async addBudgetSpend(
-    scope: string,
-    periodStart: Date,
-    periodEnd: Date,
-    amountMsats: bigint,
-    client: DatabaseClient,
-  ): Promise<bigint> {
-    if (amountMsats < 0n) {
-      throw new Error('budget spend amount must be non-negative')
-    }
-
-    const result = await client.raw(
-      `INSERT INTO peering_budgets (scope, period_start, period_end, spent_msats)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (scope, period_start) DO UPDATE
-       SET spent_msats = peering_budgets.spent_msats + EXCLUDED.spent_msats,
-           period_end = EXCLUDED.period_end
-       RETURNING spent_msats`,
-      [scope, periodStart, periodEnd, amountMsats.toString()],
-    )
-
-    return BigInt(firstRow(result).spent_msats)
   }
 
   public async releaseBudget(

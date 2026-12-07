@@ -13,6 +13,7 @@ import { getMasterDbClient } from '../../../../src/database/client'
 import { PeeringInvoiceRepository } from '../../../../src/repositories/peering-invoice-repository'
 import { PeeringBuyerService } from '../../../../src/services/peering-buyer-service'
 import { getPublicKey, identifyEvent, signEvent } from '../../../../src/utils/event'
+import * as peeringAdvertisement from '../../../../src/utils/peering-advertisement'
 
 const INVOICE =
   'lnbc2500u1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpu9qrsgquk0rl77nj30yxdy8j9vdx85fkpmdla2087ne0xh8nhedh8w27kyke0lp53ut353s06fv3qfegext0eh0ymjpf39tuven09sam30g4vgpfna3rh'
@@ -47,6 +48,7 @@ const invoiceEvent = async (peerPubkey: string, privateKey: string, createdAt: n
 const setupBuyer = (
   world: World<Record<string, any>>,
   budgetSats: number,
+  autoPayEnabled = true,
 ): { service: PeeringBuyerService; peer: PeeringPeer; payInvoice: Sinon.SinonStub } => {
   const db = getMasterDbClient()
   const peer = {
@@ -59,7 +61,7 @@ const setupBuyer = (
     payments: { enabled: true },
     peering: {
       enabled: true,
-      autoPay: { enabled: true },
+      autoPay: { enabled: autoPayEnabled },
       peers: [peer],
     },
   } as Settings
@@ -85,6 +87,9 @@ const setupBuyer = (
     terms: [{ amount: Number(TERM_MSATS), unit: 'msats', period: TERM_SECONDS }],
     supportedNips: [77],
   }
+  world.parameters.autoPaySandbox
+    .stub(peeringAdvertisement, 'fetchPeeringAdvertisement')
+    .resolves(world.parameters.autoPayAdvertisement)
 
   return { service, peer, payInvoice }
 }
@@ -128,25 +133,41 @@ After({ tags: '@peering-auto-pay' }, async function (this: World<Record<string, 
   }
 })
 
+const receiveInvoice = async (
+  world: World<Record<string, any>>,
+  amountMsats: number,
+  budgetSats: number,
+  autoPayEnabled = true,
+): Promise<void> => {
+  expect(amountMsats).to.equal(Number(TERM_MSATS))
+  const { privateKey, pubkey } = await randomPeer()
+  world.parameters.autoPayPeerPubkey = pubkey
+  world.parameters.autoPayPeers.push(pubkey)
+  world.parameters.autoPayScopes.push(`peer:${pubkey}`)
+
+  const { service, peer } = setupBuyer(world, budgetSats, autoPayEnabled)
+  const now = new Date()
+  const event = await invoiceEvent(pubkey, privateKey, Math.floor(now.getTime() / 1000))
+  world.parameters.autoPayEvent = event
+  world.parameters.autoPayResult = await service.handleInvoice(
+    peer,
+    world.parameters.autoPayAdvertisement,
+    event,
+    now,
+  )
+}
+
 When(
   'a trusted peer sends a {int} msat invoice with a {int} sat budget',
   async function (this: World<Record<string, any>>, amountMsats: number, budgetSats: number) {
-    expect(amountMsats).to.equal(Number(TERM_MSATS))
-    const { privateKey, pubkey } = await randomPeer()
-    this.parameters.autoPayPeerPubkey = pubkey
-    this.parameters.autoPayPeers.push(pubkey)
-    this.parameters.autoPayScopes.push(`peer:${pubkey}`)
+    await receiveInvoice(this, amountMsats, budgetSats)
+  },
+)
 
-    const { service, peer } = setupBuyer(this, budgetSats)
-    const now = new Date()
-    const event = await invoiceEvent(pubkey, privateKey, Math.floor(now.getTime() / 1000))
-    this.parameters.autoPayEvent = event
-    this.parameters.autoPayResult = await service.handleInvoice(
-      peer,
-      this.parameters.autoPayAdvertisement,
-      event,
-      now,
-    )
+When(
+  'a trusted peer sends a {int} msat invoice with a {int} sat budget while auto-pay is disabled',
+  async function (this: World<Record<string, any>>, amountMsats: number, budgetSats: number) {
+    await receiveInvoice(this, amountMsats, budgetSats, false)
   },
 )
 
@@ -227,6 +248,24 @@ Then(
     const row = await this.parameters.autoPayDb('peering_invoices').where('payment_hash', PAYMENT_HASH).first()
     expect(row.status).to.equal('held')
     expect(row.reason).to.equal('budget_exceeded')
+  },
+)
+
+Then(
+  'the invoice remains held over budget',
+  async function (this: World<Record<string, any>>) {
+    expect(this.parameters.autoPayResult.status).to.equal(PeeringInvoiceStatus.HELD)
+    expect(this.parameters.autoPayResult.reason).to.equal(PeeringInvoiceReason.BUDGET_EXCEEDED)
+    expect(this.parameters.autoPayPayInvoice).not.to.have.been.called
+
+    const row = await this.parameters.autoPayDb('peering_invoices').where('payment_hash', PAYMENT_HASH).first()
+    expect(row.status).to.equal('held')
+    expect(row.reason).to.equal('budget_exceeded')
+
+    const budget = await this.parameters.autoPayDb('peering_budgets')
+      .where('scope', `peer:${this.parameters.autoPayPeerPubkey}`)
+      .first()
+    expect(budget).to.be.undefined
   },
 )
 
