@@ -21,9 +21,16 @@ export const reverifyNip05Verification = async (
 
   const updated = applyReverificationOutcome(current, outcome, checkedAt)
   if (repository.updateIfIdentityUnchanged) {
-    await repository.updateIfIdentityUnchanged(updated, current)
-  } else {
-    await repository.upsert(updated)
+    const written = await repository.updateIfIdentityUnchanged(updated, current)
+    if (written > 0) {
+      return updated
+    }
+
+    // A newer check won the same-statement guard. Report what is actually
+    // stored rather than the result this request failed to save.
+    return (await repository.findByPubkey(current.pubkey)) ?? current
   }
+
+  await repository.upsert(updated)
   return updated
 }
