@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -159,16 +160,20 @@ fn workspace_root() -> PathBuf {
         .expect("the workspace root exists")
 }
 
-/// Runs the daemon for two seconds, sends SIGINT, and returns its exit code and streams.
-// shortcut: a fixed settle instead of reading the bound port back from the log; upgrade when
-// daemon startup grows a step slower than the settle.
-fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String) {
+/// Runs the daemon against a free port, waits until it answers there, sends SIGINT, and returns
+/// its exit code, streams and whether it served.
+///
+/// Readiness is the door, not one log callsite: a startup INFO line can be dropped by the
+/// subscriber (#1426), so the test knocks on the bound port instead of reading a string back.
+fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String, bool) {
+    let port = free_port();
+    let listen_port = port.to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_nostreamd"))
         .args([
             "--config-dir",
             config_dir.to_str().expect("utf-8"),
             "--listen-port",
-            "0",
+            listen_port.as_str(),
             "--log-level",
             "info",
             // The daemon opens a real store (#1206): a scratch LMDB root in the config dir.
@@ -181,7 +186,11 @@ fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String) {
         .spawn()
         .expect("the binary spawns");
 
-    std::thread::sleep(Duration::from_secs(2));
+    let served = wait_ready(port, Duration::from_secs(20));
+
+    // The daemon is up; a short settle lets startup finish so SIGINT exercises the drain path
+    // rather than a half-installed signal handler. It is no longer the old blind 2 s wait.
+    std::thread::sleep(Duration::from_millis(500));
 
     if child.try_wait().expect("wait works").is_none() {
         let status = Command::new("kill")
@@ -211,7 +220,29 @@ fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String) {
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
+        served,
     )
+}
+
+/// Waits until the daemon accepts a connection on `port`, polling for at most `deadline`.
+fn wait_ready(port: u16, deadline: Duration) -> bool {
+    let until = Instant::now() + deadline;
+    while Instant::now() < until {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// A port the caller can hand to the daemon: bound to prove it is free, read, then released.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .expect("an ephemeral port")
+        .local_addr()
+        .expect("its address")
+        .port()
 }
 
 #[test]
@@ -223,14 +254,11 @@ fn the_daemon_serves_with_the_wot_graph_enabled() {
     )
     .expect("write");
 
-    let (code, stdout, stderr) = run_daemon(directory.path());
+    let (code, stdout, stderr, served) = run_daemon(directory.path());
     let logs = format!("{stdout}{stderr}");
 
     assert_eq!(code, Some(0), "exit code; logs: {logs}");
-    assert!(
-        logs.contains("the acceptor is listening"),
-        "the daemon served: {logs}"
-    );
+    assert!(served, "the daemon answered on its port: {logs}");
     assert!(
         logs.contains("signal received; draining") && logs.contains("drained; exiting"),
         "the daemon drained: {logs}"
