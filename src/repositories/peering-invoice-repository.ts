@@ -169,8 +169,11 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
       patch.payment_activity_at = changes.paymentActivityAt
     }
 
+    if (onlyFrom?.length === 0) {
+      return undefined
+    }
     const query = client<DBPeeringInvoice>('peering_invoices').where({ payment_hash: paymentHash })
-    if (onlyFrom?.length) {
+    if (onlyFrom) {
       query.whereIn('status', onlyFrom)
     }
     const rows = await query.update(patch).returning('*')

@@ -148,6 +148,16 @@ describe('PeeringInvoiceRepository', () => {
     expect(recording.queries[0].sql).to.include('"status" in')
   })
 
+  it('does not update when the allowed state list is empty', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+
+    const result = await repository.update('hash-1', { status: PeeringInvoiceStatus.HELD }, undefined, [])
+
+    expect(result).to.be.undefined
+    expect(recording.queries).to.be.empty
+  })
+
   it('claims a state transition atomically', async () => {
     const recording = createRecordingKnex()
     const repository = new PeeringInvoiceRepository(recording.db)
