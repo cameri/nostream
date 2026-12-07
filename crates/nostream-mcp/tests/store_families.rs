@@ -17,7 +17,7 @@
 //! | `a_read_only_document_reads_and_is_refused_the_user_write` | the four reads answer under a document that grants nothing, the write is denied and recorded, and no row is written |
 //! | `invoices_list_is_the_pending_walk_oldest_first` | the list is the store's pending index, not a status filter: an expired row is absent and still readable by id |
 //! | `invoices_list_pages_by_offset_and_refuses_a_page_outside_the_bound` | `offset`/`limit` are the store's own page, 0 and 501 are the one refusal, and the skip ceiling refuses 5001 and serves 5000 |
-//! | `invoices_list_serves_the_page_at_the_offset_ceiling` | the page at the ceiling is served, and the bound is on `offset`, not on `offset + limit` |
+//! | `invoices_list_serves_the_page_at_the_offset_ceiling` | the page at the ceiling is served, the bound is on `offset`, not on `offset + limit`, and the marker's four cells hold |
 //! | `invoices_get_answers_the_row_and_a_miss_is_null` | the thirteen fields, and a miss as a result — an id that is 64 hex characters is no different |
 //! | `a_confirmed_invoice_still_reads_pending` | confirmation sets the paid fields and leaves the status, and the list keeps naming the row |
 //! | `reports_list_is_the_actionable_queue_newest_first` | the queue is `find_actionable`: newest first, and a report an operator allowed is not in it |
@@ -591,6 +591,11 @@ async fn invoices_list_is_the_pending_walk_oldest_first() {
         vec!["inv-t1", "inv-t2"],
         "the pending index, oldest first"
     );
+    assert_eq!(
+        payload(&listed)["truncated"],
+        json!(false),
+        "a short page means the pending set ended"
+    );
 
     let single = client
         .call(TOOL_INVOICES_GET, json!({ "id": "inv-expired" }))
@@ -632,6 +637,11 @@ async fn invoices_list_pages_by_offset_and_refuses_a_page_outside_the_bound() {
         .await;
     assert_eq!(paged.is_error, Some(false), "{}", text(&paged));
     assert_eq!(ids(&payload(&paged), "invoices"), vec!["inv-p2"]);
+    assert_eq!(
+        payload(&paged)["truncated"],
+        json!(true),
+        "a full page whose next offset stays at or under 5000 means another page is servable"
+    );
 
     for given in [0, 501] {
         let refused = client
@@ -701,8 +711,38 @@ async fn invoices_list_serves_the_page_at_the_offset_ceiling() {
         .await;
     assert_eq!(last.is_error, Some(false), "{}", text(&last));
     assert_eq!(ids(&payload(&last), "invoices"), vec!["inv-skip-05000"]);
+    assert_eq!(
+        payload(&last)["truncated"],
+        json!(false),
+        "a full page at the bound is the deepest this door serves, not evidence of more"
+    );
+
+    let short = client
+        .call(
+            TOOL_INVOICES_LIST,
+            json!({ "offset": MAX_ROWS_PER_SKIP, "limit": 2 }),
+        )
+        .await;
+    assert_eq!(short.is_error, Some(false), "{}", text(&short));
+    assert_eq!(ids(&payload(&short), "invoices"), vec!["inv-skip-05000"]);
+    assert_eq!(
+        payload(&short)["truncated"],
+        json!(false),
+        "a short page at the bound means the pending set ended"
+    );
 
     let below = MAX_ROWS_PER_SKIP - 1;
+    let one = client
+        .call(TOOL_INVOICES_LIST, json!({ "offset": below, "limit": 1 }))
+        .await;
+    assert_eq!(one.is_error, Some(false), "{}", text(&one));
+    assert_eq!(ids(&payload(&one), "invoices"), vec!["inv-skip-04999"]);
+    assert_eq!(
+        payload(&one)["truncated"],
+        json!(true),
+        "a full page whose next offset stays at or under 5000 means another page is servable"
+    );
+
     let paged = client
         .call(TOOL_INVOICES_LIST, json!({ "offset": below, "limit": 2 }))
         .await;
@@ -710,6 +750,11 @@ async fn invoices_list_serves_the_page_at_the_offset_ceiling() {
     assert_eq!(
         ids(&payload(&paged), "invoices"),
         vec!["inv-skip-04999", "inv-skip-05000"]
+    );
+    assert_eq!(
+        payload(&paged)["truncated"],
+        json!(false),
+        "a full page past the bound is not evidence of more"
     );
 }
 
