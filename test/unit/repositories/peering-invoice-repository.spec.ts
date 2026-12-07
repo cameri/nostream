@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 
-import { PeeringInvoiceStatus } from '../../../src/@types/peering'
+import { PeeringInvoiceReason, PeeringInvoiceStatus } from '../../../src/@types/peering'
 import { PeeringInvoiceRepository } from '../../../src/repositories/peering-invoice-repository'
 import { createRecordingKnex } from './recording-knex'
 
@@ -113,6 +113,39 @@ describe('PeeringInvoiceRepository', () => {
     expect((bindings[5] as Date).getTime()).to.equal(now.getTime())
     expect((bindings[6] as Date).getTime()).to.equal(now.getTime() + 60_000)
     expect(bindings[7]).to.equal(60)
+  })
+
+  it('updates only while the invoice is in an allowed state', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+    recording.respondWith([{ ...row, status: 'held', reason: 'expired' }])
+
+    const result = await repository.update(
+      'hash-1',
+      { status: PeeringInvoiceStatus.HELD, reason: PeeringInvoiceReason.EXPIRED },
+      undefined,
+      [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED],
+    )
+
+    expect(result?.status).to.equal(PeeringInvoiceStatus.HELD)
+    expect(result?.reason).to.equal(PeeringInvoiceReason.EXPIRED)
+    expect(recording.queries[0].sql).to.include('"status" in')
+  })
+
+  it('does not update a row outside the allowed states', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+    recording.respondWith([])
+
+    const result = await repository.update(
+      'hash-1',
+      { status: PeeringInvoiceStatus.HELD, reason: PeeringInvoiceReason.EXPIRED },
+      undefined,
+      [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED],
+    )
+
+    expect(result).to.be.undefined
+    expect(recording.queries[0].sql).to.include('"status" in')
   })
 
   it('claims a state transition atomically', async () => {

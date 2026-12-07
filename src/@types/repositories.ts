@@ -154,6 +154,8 @@ export interface IPeeringInvoiceRepository {
       >
     >,
     client?: DatabaseClient,
+    /** When set, only update a row currently in one of these states. */
+    onlyFrom?: PeeringInvoiceStatus[],
   ): Promise<PeeringInvoice | undefined>
   /** Atomically moves one row from an allowed state; undefined when another writer won. */
   claim(

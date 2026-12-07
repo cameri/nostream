@@ -181,11 +181,14 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     // it is configured now, not as it was when the invoice first arrived.
     const peer = findConfiguredPeeringPeer(this.settings(), invoice.peerPubkey)
     if (!peer) {
-      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.UNKNOWN_PEER)
+      return this.hold(invoice, PeeringInvoiceReason.UNKNOWN_PEER, [
+        PeeringInvoiceStatus.HELD,
+        PeeringInvoiceStatus.FAILED,
+      ])
     }
 
     if (invoice.expiresAt && invoice.expiresAt.getTime() <= (now ?? new Date()).getTime()) {
-      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.EXPIRED)
+      return this.hold(invoice, PeeringInvoiceReason.EXPIRED, [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED])
     }
 
     let advertisement
@@ -202,18 +205,24 @@ export class PeeringBuyerService implements IPeeringBuyerService {
       expected = resolvePeeringTerm(advertisement.terms)
     } catch (error) {
       logger('peer %s advertised an invalid term: %o', invoice.peerPubkey, error)
-      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH)
+      return this.hold(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH, [
+        PeeringInvoiceStatus.HELD,
+        PeeringInvoiceStatus.FAILED,
+      ])
     }
 
     if (!expected || expected.amountMsats !== invoice.amountMsats) {
-      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH)
+      return this.hold(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH, [
+        PeeringInvoiceStatus.HELD,
+        PeeringInvoiceStatus.FAILED,
+      ])
     }
 
     // The advertisement read can outlive the hold. Use a fresh clock here when
     // the caller did not inject one for deterministic tests.
     const approvedAt = now ?? new Date()
     if (invoice.expiresAt && invoice.expiresAt.getTime() <= approvedAt.getTime()) {
-      return this.holdIfAwaitingDecision(invoice, PeeringInvoiceReason.EXPIRED)
+      return this.hold(invoice, PeeringInvoiceReason.EXPIRED, [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED])
     }
 
     const attemptId = randomUUID()
@@ -477,29 +486,29 @@ export class PeeringBuyerService implements IPeeringBuyerService {
   }
 
   /**
-   * Holds a row only while it is still awaiting a decision. Approval validates
-   * the peer over the network, so another writer (usually a second approval)
-   * may have claimed the invoice in the meantime.
+   * Holds a row, optionally only while it is still awaiting a decision.
+   * Approval validates the peer over the network, so another writer (usually a
+   * second approval) may claim the invoice while that read is in flight.
    */
-  private async holdIfAwaitingDecision(invoice: PeeringInvoice, reason: PeeringInvoiceReason): Promise<PeeringInvoice> {
-    const current = await this.invoiceRepository.findByHash(invoice.paymentHash)
-    if (!current) {
-      return this.hold(invoice, reason)
+  private async hold(
+    invoice: PeeringInvoice,
+    reason: PeeringInvoiceReason,
+    onlyFrom?: PeeringInvoiceStatus[],
+  ): Promise<PeeringInvoice> {
+    const updated = await this.invoiceRepository.update(
+      invoice.paymentHash,
+      {
+        status: PeeringInvoiceStatus.HELD,
+        reason,
+        autoPaid: false,
+        termPeriodSeconds: invoice.termPeriodSeconds ?? null,
+      },
+      undefined,
+      onlyFrom,
+    )
+    if (!updated) {
+      return (await this.invoiceRepository.findByHash(invoice.paymentHash)) ?? invoice
     }
-    if (current.status !== PeeringInvoiceStatus.HELD && current.status !== PeeringInvoiceStatus.FAILED) {
-      return current
-    }
-
-    return this.hold(current, reason)
-  }
-
-  private async hold(invoice: PeeringInvoice, reason: PeeringInvoiceReason): Promise<PeeringInvoice> {
-    const updated = await this.invoiceRepository.update(invoice.paymentHash, {
-      status: PeeringInvoiceStatus.HELD,
-      reason,
-      autoPaid: false,
-      termPeriodSeconds: invoice.termPeriodSeconds ?? null,
-    })
 
     await this.notify(OperatorNotificationEventType.PEERING_INVOICE_FAILED, {
       paymentHash: invoice.paymentHash,
@@ -508,7 +517,7 @@ export class PeeringBuyerService implements IPeeringBuyerService {
       reason,
     })
 
-    return updated ?? { ...invoice, status: PeeringInvoiceStatus.HELD, reason }
+    return updated
   }
 
   private async pay(

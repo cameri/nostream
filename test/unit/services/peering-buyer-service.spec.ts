@@ -320,6 +320,7 @@ describe('PeeringBuyerService', () => {
 
   it('returns the current row when a validation hold loses the race', async () => {
     invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.HELD }))
+    invoiceRepository.update.resolves(undefined)
     invoiceRepository.findByHash.onSecondCall().resolves(invoice({ status: PeeringInvoiceStatus.PAYING }))
     fetchAdvertisement.resolves({
       ...advertisement,
@@ -329,7 +330,12 @@ describe('PeeringBuyerService', () => {
     const result = await service.approve(PAYMENT_HASH, now)
 
     expect(paymentsService.payInvoice).not.to.have.been.called
-    expect(invoiceRepository.update).not.to.have.been.called
+    expect(invoiceRepository.update).to.have.been.calledWith(
+      PAYMENT_HASH,
+      Sinon.match({ status: PeeringInvoiceStatus.HELD, reason: PeeringInvoiceReason.AMOUNT_MISMATCH }),
+      undefined,
+      [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED],
+    )
     expect(result.status).to.equal(PeeringInvoiceStatus.PAYING)
   })
 

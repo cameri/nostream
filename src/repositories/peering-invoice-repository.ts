@@ -129,6 +129,7 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
       >
     >,
     client: DatabaseClient = this.dbClient,
+    onlyFrom?: PeeringInvoiceStatus[],
   ): Promise<PeeringInvoice | undefined> {
     const patch: Record<string, unknown> = { updated_at: new Date() }
     if (changes.status !== undefined) {
@@ -168,10 +169,11 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
       patch.payment_activity_at = changes.paymentActivityAt
     }
 
-    const rows = await client<DBPeeringInvoice>('peering_invoices')
-      .where({ payment_hash: paymentHash })
-      .update(patch)
-      .returning('*')
+    const query = client<DBPeeringInvoice>('peering_invoices').where({ payment_hash: paymentHash })
+    if (onlyFrom?.length) {
+      query.whereIn('status', onlyFrom)
+    }
+    const rows = await query.update(patch).returning('*')
 
     return rows.length > 0 ? fromRow(rows[0]) : undefined
   }
