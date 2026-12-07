@@ -337,7 +337,7 @@ plainto_tsquery('{config}'::regconfig, {query_slot}))"
         let mut prefixes = Vec::new();
         for criterion in criteria {
             match strip_geohash_prefix(key, criterion) {
-                Some(prefix) => prefixes.push(prefix.to_owned()),
+                Some(prefix) => prefixes.push(prefix),
                 None => values.push(criterion.clone()),
             }
         }
@@ -354,8 +354,10 @@ AND event_tags.tag_name = {name_slot} AND ("
             parts.push(format!("event_tags.tag_value = ANY({values_slot})"));
         }
         for prefix in prefixes {
-            let prefix_slot = builder.arg(Arg::Text(format!("{prefix}%")));
-            parts.push(format!("event_tags.tag_value LIKE {prefix_slot}"));
+            let prefix_slot = builder.arg(Arg::Text(escape_like_prefix(prefix)));
+            parts.push(format!(
+                r"event_tags.tag_value LIKE {prefix_slot} ESCAPE E'\\'"
+            ));
         }
         builder.push(&parts.join(" OR "));
         builder.push("))");
@@ -430,6 +432,19 @@ fn strip_geohash_prefix<'a>(key: &str, criterion: &'a str) -> Option<&'a str> {
     } else {
         None
     }
+}
+
+/// Escapes SQL `LIKE` metacharacters (`\`, `%`, `_`) so a `#g` prefix matches literally.
+fn escape_like_prefix(prefix: &str) -> String {
+    let mut pattern = String::with_capacity(prefix.len() + 1);
+    for character in prefix.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
 }
 
 fn is_search(filter: &Filter, gates: &Gates) -> bool {
@@ -717,8 +732,52 @@ plainto_tsquery('simple'::regconfig, $2)"
         let text = sql(&query);
         assert!(text.contains("event_tags.tag_name = $1"));
         assert!(text.contains("event_tags.tag_value = ANY($2)"));
-        assert!(text.contains("event_tags.tag_value LIKE $3"));
+        assert!(text.contains(r"event_tags.tag_value LIKE $3 ESCAPE E'\\'"));
         assert_eq!(query.args.items[2], Arg::Text("u4pru%".to_owned()));
+    }
+
+    #[test]
+    fn geohash_prefix_escapes_like_metacharacters() {
+        let cases = [
+            ("a_b*", r"a\_b%"),
+            ("a%b*", r"a\%b%"),
+            (r"a\b*", r"a\\b%"),
+            (r"a\*", r"a\\%"),
+            (r"a\_%b*", r"a\\\_\%b%"),
+        ];
+        for (criterion, expected) in cases {
+            let mut query_filter = filter();
+            query_filter
+                .tags
+                .insert("#g".to_owned(), vec![criterion.to_owned()]);
+
+            let query =
+                find_by_filters(std::slice::from_ref(&query_filter), &gates(false, false)).unwrap();
+            assert!(
+                sql(&query).contains(r"event_tags.tag_value LIKE $2 ESCAPE E'\\'"),
+                "find_by_filters SQL for {criterion}: {}",
+                sql(&query)
+            );
+            assert_eq!(
+                query.args.items[1],
+                Arg::Text(expected.to_owned()),
+                "find_by_filters bind for {criterion}"
+            );
+
+            let count = count_by_filters(
+                std::slice::from_ref(&query_filter),
+                &gates(false, false),
+                42,
+            )
+            .unwrap();
+            assert!(sql(&count).contains(r"event_tags.tag_value LIKE $2 ESCAPE E'\\'"));
+            assert_eq!(count.args.items[1], Arg::Text(expected.to_owned()));
+
+            let reconciliation =
+                find_reconciliation_items(&query_filter, &gates(false, false), 42).unwrap();
+            assert!(sql(&reconciliation).contains(r"event_tags.tag_value LIKE $2 ESCAPE E'\\'"));
+            assert_eq!(reconciliation.args.items[1], Arg::Text(expected.to_owned()));
+        }
     }
 
     #[test]
