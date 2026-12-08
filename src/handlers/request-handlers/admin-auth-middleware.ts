@@ -91,13 +91,10 @@ export const adminAuthGateMiddleware = async (request: AdminRequest, response: R
   }
 }
 
-export const adminAuthMiddleware = async (request: AdminRequest, response: Response, next: NextFunction) => {
+// Authenticates with a NIP-98 event only: no session cookie is looked at. The event has to bind the request body
+// with a payload tag, come from an allowlisted pubkey, and not have been used before.
+export const adminNip98Middleware = async (request: AdminRequest, response: Response, next: NextFunction) => {
   try {
-    if (await adminAuthProvider.isRequestAuthenticated(request)) {
-      next()
-      return
-    }
-
     const settings = createSettings()
     const nip98Settings = settings.admin?.nip98
     const authorizationHeader = request.headers.authorization
@@ -151,4 +148,19 @@ export const adminAuthMiddleware = async (request: AdminRequest, response: Respo
     logger('admin auth middleware error: %o', error)
     response.status(500).setHeader('content-type', 'application/json').send({ error: 'Internal Server Error' })
   }
+}
+
+export const adminAuthMiddleware = async (request: AdminRequest, response: Response, next: NextFunction) => {
+  try {
+    if (await adminAuthProvider.isRequestAuthenticated(request)) {
+      next()
+      return
+    }
+  } catch (error) {
+    logger('admin auth middleware error: %o', error)
+    response.status(500).setHeader('content-type', 'application/json').send({ error: 'Internal Server Error' })
+    return
+  }
+
+  await adminNip98Middleware(request, response, next)
 }
