@@ -67,6 +67,7 @@ describe('PeeringInvoiceRepository', () => {
     const result = await repository.insertIfNew(invoice)
 
     expect(result.inserted).to.equal(true)
+    expect(result.peerMismatch).to.equal(false)
     expect(result.invoice.amountMsats).to.equal(250_000_000n)
     expect(result.invoice.reason).to.equal('budget_exceeded')
     expect(recording.queries[0].sql).to.include('insert into "peering_invoices"')
@@ -81,10 +82,30 @@ describe('PeeringInvoiceRepository', () => {
     const result = await repository.insertIfNew(invoice)
 
     expect(result.inserted).to.equal(false)
+    expect(result.peerMismatch).to.equal(false)
     expect(result.invoice.seenCount).to.equal(3)
     expect(recording.queries[1].sql).to.include('"peering_invoices"')
     expect(recording.queries[2].sql).to.include('"seen_count"')
     expect(recording.queries[2].sql).not.to.include('payment_activity_at')
+  })
+
+  it('returns a different peer\'s row without counting it as another sighting', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+    recording.respondWith([], [{ ...row, peer_pubkey: Buffer.from('a'.repeat(64), 'hex'), seen_count: 4 }])
+
+    const result = await repository.insertIfNew({
+      ...invoice,
+      peerPubkey: 'b'.repeat(64),
+    })
+
+    expect(result.inserted).to.equal(false)
+    expect(result.peerMismatch).to.equal(true)
+    expect(result.invoice.peerPubkey).to.equal('a'.repeat(64))
+    expect(result.invoice.seenCount).to.equal(4)
+    expect(recording.queries).to.have.length(2)
+    expect(recording.queries[1].sql).to.include('select')
+    expect(recording.queries.some((query) => /^update "peering_invoices"/.test(query.sql))).to.equal(false)
   })
 
   it('updates only the provided invoice fields', async () => {

@@ -310,7 +310,11 @@ invoice and the last processor error.
 The relay can also be the buyer. It subscribes to the `kind 402` invoice stream
 of every enabled peer that advertises a paid term, over the same authenticated
 peering connection it uses for the feed. Invoices are deduplicated by BOLT11
-payment hash, so a redelivered event or a reconnect never pays twice.
+payment hash, so a redelivered event or a reconnect never pays twice. If a
+different peer republishes a hash that already belongs to another peer, the
+stored invoice keeps its original owner and its seen count is not incremented;
+an undecided invoice is held as `unknown_peer` for review instead of being paid
+for the new sender.
 
 Invoice events queue behind the wallet call. The buyer bounds that queue at
 100 events or 2 MiB; exceeding either closes the peering connection so the
