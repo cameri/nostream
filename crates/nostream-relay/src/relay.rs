@@ -83,8 +83,10 @@ impl Default for RelayConfig {
             hidden_refresh_interval: DEFAULT_REFRESH_INTERVAL,
             drain_timeout: Duration::from_millis(transport::DEFAULT_WS_DRAIN_TIMEOUT_MS),
             // 8 MiB: above any single outbound frame, and a few hundred times below the
-            // 405 MiB an unbounded queue reached in the measurement that motivated it.
-            frame_queue_bytes: 8 * 1024 * 1024,
+            // 405 MiB an unbounded queue reached in the measurement that motivated it. The
+            // value is `nostream-config`'s one definition — the cap ceiling derives from it
+            // there — so this default reads it rather than repeating it (ADR 0024).
+            frame_queue_bytes: nostream_config::validate::FRAME_QUEUE_BYTES as usize,
             // Shorter than the 120 s liveness interval, so a client that stops reading is
             // closed by the write path before a missed pong could close it.
             write_timeout: Duration::from_secs(30),

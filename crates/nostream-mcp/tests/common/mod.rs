@@ -261,6 +261,8 @@ impl TestMcp {
                 stores,
                 http,
                 fetch,
+                limiter: None,
+                login_verifier: None,
                 clock: clock.clone(),
                 grafana: GrafanaSettings::default(),
                 metrics_interval: std::time::Duration::from_millis(1_000),

@@ -91,3 +91,14 @@ fails at the driver for a negative value.
 A keyset cursor remains the honest successor: it would remove the skip from both backends instead
 of capping it at the door, at the price D1 states. Until a slice takes it, a caller pages at most
 eleven pages deep at `limit: 500`, and the store's walk is bounded at 5,000 keys.
+
+**Amended by #1267 — the marker.** `invoices_list`'s payload gains a `truncated` boolean decided
+at the door from the call's own values: `invoices.len() == limit && offset + limit <=
+MAX_ROWS_PER_SKIP`. `true` says a further page can be served — the page is full and the next
+`offset` stays at or under the ceiling — and `false` says the pending set ended inside the
+reachable window, or the page reached the deepest row this door serves. Reach is unchanged: a
+caller still pages at most eleven pages deep at `limit: 500` (D2's consequence stands), and the
+`offset > 5000` refusal with D3's text remains the ceiling's only error. ADR 0018 D5's "a marker
+no repository state can decide would be a guess" priced a *continuation* marker the store could
+not answer; this marker is decided at the door from its own bound and the page it just served, so
+it is not that guess.

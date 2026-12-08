@@ -40,7 +40,7 @@ nostream_events_accepted_total 0
 # TYPE nostream_subscriptions_active gauge
 nostream_subscriptions_active 0
 
-# HELP nostream_eose_duration_seconds Time from REQ received to EOSE sent
+# HELP nostream_eose_duration_seconds Time from REQ received to EOSE admitted
 # TYPE nostream_eose_duration_seconds histogram
 nostream_eose_duration_seconds_bucket{le="0.01"} 0
 nostream_eose_duration_seconds_bucket{le="0.05"} 0

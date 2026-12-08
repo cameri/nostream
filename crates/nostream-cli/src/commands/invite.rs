@@ -5,16 +5,17 @@
 //! unreachable host — keep the capture's two messages, hint included
 //! (`src/cli/commands/invite.ts:9-19,97-130`).
 //!
-//! `info.self` is the code's `createdBy`: hex as written, lowercased, or an `npub1…` decoded
-//! through [`nostream_core::nip19`] (V23). A relay pubkey that is neither is `None`, which is
-//! what the capture's `parseRelayPubkey` answers.
+//! `createdBy` is the relay's derived signing key: `RELAY_PRIVATE_KEY`, else
+//! `HMAC-SHA256(SECRET, relay_url)`, resolved exactly as `info` resolves it for NIP-11's
+//! `self` ([`nostream_relay::relay_key::RelayKeySource`]). With neither set the invite has
+//! no key to record and answers `createdBy: null` — NIP-11 likewise advertises no `self`.
 
 use std::path::PathBuf;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use nostream_core::EventStoreBackend;
-use nostream_core::nip19;
 use nostream_core::nip43::{generate_invite_code, resolve_invite_limits};
+use nostream_relay::relay_key::RelayKeySource;
 use nostream_storage::repositories::{CreateInviteCodeOptions, FieldUpdate, InviteCode};
 
 use crate::app::Context;
@@ -149,7 +150,11 @@ async fn create(
     ))
     .map_err(|error| CliError::command(error.to_string()))?;
 
-    let created_by = relay_pubkey(settings.info.self_.as_deref())?;
+    let created_by = RelayKeySource::from_values(
+        context.env.get("RELAY_PRIVATE_KEY"),
+        context.env.get("SECRET"),
+    )
+    .try_public_key(&settings.info.relay_url);
     let now = Utc::now();
     let nip43 = settings.nip43.as_ref();
     let limits = resolve_invite_limits(
@@ -235,36 +240,6 @@ async fn open(
                 CliError::command(message)
             }
         })
-}
-
-/// `parseRelayPubkey`: hex as written (lowercased), an `npub1…` decoded, or nothing.
-fn relay_pubkey(value: Option<&str>) -> Result<Option<nostream_core::Pubkey>, CliError> {
-    let Some(value) = value.filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-
-    let is_hex = value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
-
-    if is_hex {
-        return lower_hex_pubkey(value).map(Some);
-    }
-
-    if value.to_lowercase().starts_with("npub1") {
-        let hex = nip19::decode_npub_hex(value)
-            .map_err(|_| CliError::command("info.self npub did not decode to a 32-byte pubkey"))?;
-
-        return lower_hex_pubkey(&hex).map(Some);
-    }
-
-    Ok(None)
-}
-
-/// One 64-character hex pubkey, as the domain type accepts it.
-fn lower_hex_pubkey(value: &str) -> Result<nostream_core::Pubkey, CliError> {
-    let lowered = value.to_lowercase();
-    lowered
-        .parse::<nostream_core::Pubkey>()
-        .map_err(|_| CliError::command("createdBy must be a 64-character hex pubkey"))
 }
 
 /// `JSON.stringify(serializeInviteCode(invite))`: one line, the capture's key order.
@@ -378,42 +353,6 @@ mod tests {
 
         let plain = envelope(false, CliError::usage("a usage failure"));
         assert!(matches!(plain, CliError::Usage(_)), "{plain:?}");
-    }
-
-    #[test]
-    fn the_npub_pair_from_the_fixture_decodes() {
-        assert_eq!(
-            relay_pubkey(Some(
-                "npub1yt5qf5nw694k3k6jt8ncgj0fdk4463jv3arshk37kxnsgeljc7fsmhwffw"
-            ))
-            .unwrap()
-            .map(|pubkey| pubkey.to_string()),
-            Some("22e804d26ed16b68db5259e78449e96dab5d464c8f470bda3eb1a70467f2c793".to_owned())
-        );
-    }
-
-    #[test]
-    fn a_hex_pubkey_is_lowercased_and_an_unknown_form_is_nothing() {
-        let upper = "22E804D26ED16B68DB5259E78449E96DAB5D464C8F470BDA3EB1A70467F2C793";
-        assert_eq!(
-            relay_pubkey(Some(upper))
-                .unwrap()
-                .map(|pubkey| pubkey.to_string()),
-            Some(upper.to_lowercase())
-        );
-        assert_eq!(
-            relay_pubkey(Some("replace-with-your-pubkey-in-hex")).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn a_malformed_npub_is_refused_with_the_captures_message() {
-        let error = relay_pubkey(Some("npub1invalid")).expect_err("refused");
-        assert_eq!(
-            error.to_string(),
-            "info.self npub did not decode to a 32-byte pubkey"
-        );
     }
 
     #[test]

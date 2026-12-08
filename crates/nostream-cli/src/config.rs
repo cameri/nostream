@@ -15,9 +15,9 @@ use chrono::Utc;
 use nostream_config::path::{get_by_path, parse_typed_json, parse_value, set_by_path};
 use nostream_config::store::save_with_backup;
 use nostream_config::{
-    Issue, SettingsPaths, fit, load_defaults, load_user_settings, merge, validate_document,
+    Issue, SettingsPaths, fit, load, load_defaults, load_user_settings, merge, validate_document,
 };
-use serde_yaml::Value;
+use serde_yaml::{Number, Value};
 
 use crate::env_file;
 use crate::env_file::Environment;
@@ -163,13 +163,25 @@ pub fn list(paths: &SettingsPaths, json: bool) -> Result<CommandOutput, CliError
 
 /// `config get`: print the value at a dot-path from the effective settings.
 ///
-/// A missing path is the capture's `Path not found: <path>`, reported bare (`logError`) or as the
-/// JSON envelope when the caller asked for `--json`.
+/// The value is the one the relay would serve: resolved through [`nostream_config::load`], so a
+/// document the validator discards answers from the shipped defaults, and a discarded document
+/// whose file value at the path differs from the served one also prints one line naming the
+/// file's (#1048). A missing path is
+/// the capture's `Path not found: <path>`, reported bare (`logError`) or as the JSON envelope
+/// when the caller asked for `--json`.
 pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutput, CliError> {
+    let outcome = load(paths).map_err(settings_failure)?;
+
+    // `LoadOutcome` carries the typed settings, not a document, so the served value is the
+    // settings serialized back — the same round-trip `fit`'s projection uses
+    // (`nostream-config/src/load.rs:243-249`). `merged_documents` stays the first read so an
+    // unreadable user file still fails here rather than inside `load`.
     let (_, merged) = merged_documents(paths)?;
+    let served = serde_yaml::to_value(&outcome.settings)
+        .map_err(|error| CliError::Config(error.to_string()))?;
 
     let Some(value) =
-        get_by_path(&merged, path).map_err(|error| CliError::Config(error.to_string()))?
+        get_by_path(&served, path).map_err(|error| CliError::Config(error.to_string()))?
     else {
         return Err(if json {
             CliError::json(format!("Path not found: {path}"), 1)
@@ -178,13 +190,79 @@ pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutpu
         });
     };
 
-    let rendered = if json {
-        to_json(value)?
+    // Only a difference needs the note: a clean document's served value is the file's, and a
+    // discarded document still states an unstated key at the merged default, so the note
+    // names only the paths the substitution actually changed. The file's value must exist
+    // for the comparison — a path the merged document never reaches leaves no note — and the
+    // comparison is the numeric [`same_value`], not `serde_yaml`'s structural `!=`.
+    let note = if outcome.used_defaults
+        && let Some(file) =
+            get_by_path(&merged, path).map_err(|error| CliError::Config(error.to_string()))?
+        && !same_value(file, value)
+    {
+        Some(file)
     } else {
-        serialize(value)?
+        None
     };
+    match (json, note.as_ref()) {
+        (true, Some(file)) => {
+            // `serde_json`'s map is sorted, not insertion-ordered, and the object's shape is
+            // `{"value": …, "file": …}`: the served value first, so the differ object is
+            // rendered by hand with each value serialized the way `to_json` would.
+            let rendered = serde_json::to_string(
+                &serde_json::to_value(value)
+                    .map_err(|error| CliError::Config(error.to_string()))?,
+            )
+            .map_err(|error| CliError::Config(error.to_string()))?;
+            let file = serde_json::to_string(
+                &serde_json::to_value(file).map_err(|error| CliError::Config(error.to_string()))?,
+            )
+            .map_err(|error| CliError::Config(error.to_string()))?;
+            Ok(CommandOutput::print(vec![format!(
+                "{{\n  \"value\": {rendered},\n  \"file\": {file}\n}}"
+            )]))
+        }
+        (true, None) => Ok(CommandOutput::print(vec![to_json(value)?])),
+        (false, Some(file)) => {
+            let rendered = serialize(value)?;
+            let file = serialize(file)?;
+            Ok(CommandOutput::print(vec![
+                rendered,
+                format!(
+                    "note: the file states {file}; the served settings are the shipped defaults"
+                ),
+            ]))
+        }
+        (false, None) => Ok(CommandOutput::print(vec![serialize(value)?])),
+    }
+}
 
-    Ok(CommandOutput::print(vec![rendered]))
+/// Two values are "the same" for the differ note when a reader cannot tell them apart.
+///
+/// `serde_yaml::Value`'s `PartialEq` compares `Number` variants structurally, so an integral
+/// `50` and a float `50.0` are unequal even though they name the same number. The note needs
+/// the numeric reading: the served side is a typed projection (`serialize_js_number` collapses
+/// an integral `f64` to an integer) while the file side keeps the document's spelling, so
+/// `targetEventsPerSecond: 50.0` beside an unrelated discard must not read as a change.
+/// Numbers compare as numbers; everything else compares structurally.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => same_number(x, y),
+        _ => a == b,
+    }
+}
+
+/// Two numbers are the same when they name the same value. Integers compare exactly through
+/// `u64`/`i64`, so a large integer is never rounded the way an `as f64` cast would; a float on
+/// either side falls back to the `f64` reading, where `50.0 == 50` holds.
+fn same_number(a: &Number, b: &Number) -> bool {
+    if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
+        return x == y;
+    }
+    if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
+        return x == y;
+    }
+    a.as_f64() == b.as_f64()
 }
 
 /// The value type `config set --type` names.
@@ -407,6 +485,21 @@ mod tests {
     fn a_number_serialises_as_yaml() {
         let value: Value = serde_yaml::from_str("2048").unwrap();
         assert_eq!(serialize(&value).unwrap(), "2048");
+    }
+
+    #[test]
+    fn numbers_compare_by_value_not_variant() {
+        let fifty: Value = serde_yaml::from_str("50").unwrap();
+        let fifty_float: Value = serde_yaml::from_str("50.0").unwrap();
+        assert!(same_value(&fifty, &fifty_float));
+        assert!(same_value(&fifty_float, &fifty));
+        let sixty: Value = serde_yaml::from_str("60.0").unwrap();
+        assert!(!same_value(&fifty, &sixty));
+        // A large integer compares exactly through `u64`, never rounded the way an `as f64`
+        // cast would: `2^53 + 1` and `2^53 + 2` both round to `9007199254740992.0` as f64.
+        let big: Value = serde_yaml::from_str("9007199254740993").unwrap();
+        let big_plus: Value = serde_yaml::from_str("9007199254740994").unwrap();
+        assert!(!same_value(&big, &big_plus));
     }
 
     #[test]

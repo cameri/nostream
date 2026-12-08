@@ -502,6 +502,109 @@ async fn find_stored_answers_a_hidden_and_a_deleted_row() {
     );
 }
 
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let database = format!("nostream_parity_g_{}_{}_{}", std::process::id(), stamp, seq);
+
+    let admin_url = admin_url();
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .await
+        .expect("the scratch database is created");
+
+    let db_url = with_database(&admin_url, &database);
+    let outcome = tokio::spawn(async move {
+        let fixture = fixture();
+        let backend = PostgresBackend::connect(&db_url)
+            .await
+            .expect("the scratch database is reachable")
+            .with_settings(Arc::new(settings_from_fixture(&fixture)));
+        backend.migrate().await.expect("the schema migrates");
+
+        let mut corpus = common::assert_geohash_prefix_matches_literally(&backend).await;
+
+        // Positive and one-vs-two backslash prefix matching on the trigger's own rows: since
+        // 20261207120000 the trigger stores the decoded form, so no hand-written fix-up is
+        // needed. Two distinct one-backslash rows ensure `count_by_filters` also changes
+        // cardinality if escaping is removed.
+        let one_backslash_a = common::signed_geohash_event(88, 1_700_000_008, r"a\bc");
+        let one_backslash_b = common::signed_geohash_event(89, 1_700_000_009, r"a\bd");
+        let two_backslashes = common::signed_geohash_event(90, 1_700_000_010, r"a\\bc");
+        EventRepository::create_many(
+            &backend,
+            &[
+                one_backslash_a.clone(),
+                one_backslash_b.clone(),
+                two_backslashes.clone(),
+            ],
+        )
+        .await
+        .expect("backslash events insert");
+        let stored: String = sqlx::query_scalar(
+            "SELECT tag_value FROM event_tags WHERE event_id = $1 AND tag_name = 'g'",
+        )
+        .bind(one_backslash_a.event.id.as_bytes().as_slice())
+        .fetch_one(backend.master())
+        .await
+        .expect("the trigger stored a tag row");
+        assert_eq!(stored, r"a\bc", "the trigger stores the decoded tag value");
+        corpus.push(one_backslash_a.clone());
+        corpus.push(one_backslash_b.clone());
+        corpus.push(two_backslashes.clone());
+
+        common::assert_geohash_criteria_match(
+            &backend,
+            &corpus,
+            &[r"a\b*"],
+            &[&one_backslash_a, &one_backslash_b],
+        )
+        .await;
+        common::assert_geohash_criteria_match(&backend, &corpus, &[r"a\\b*"], &[&two_backslashes])
+            .await;
+        common::assert_geohash_criteria_match(
+            &backend,
+            &corpus,
+            &[r"a\*"],
+            &[&one_backslash_a, &one_backslash_b, &two_backslashes],
+        )
+        .await;
+
+        backend.master().close().await;
+    })
+    .await;
+
+    let drop_result = admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await;
+    admin.close().await;
+
+    if let Err(join_error) = outcome {
+        if let Err(drop_error) = drop_result {
+            eprintln!("failed to drop scratch database {database}: {drop_error}");
+        }
+        if join_error.is_panic() {
+            std::panic::resume_unwind(join_error.into_panic());
+        }
+        panic!("geohash prefix parity task failed: {join_error}");
+    }
+    drop_result.expect("the scratch database drops");
+}
+
 /// One Postgres filter read, drained into its rows.
 async fn page_of_pg(
     backend: &PostgresBackend,

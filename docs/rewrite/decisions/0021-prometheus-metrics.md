@@ -134,9 +134,9 @@ subscription without decrementing, and a re-`REQ` replaces in place without addi
 counters move at the event handler's entry and inside `HandlerContext::send_ok`, with AUTH carved
 out into `HandlerContext::send_auth_ok`: the capture counts at the event handler's OK builder,
 and AUTH's three replies — its `true` and its two `invalid: …` refusals — are counted in neither
-family. The EOSE sample is stamped at registration and recorded immediately before the EOSE frame
-is queued, so a client that has read its EOSE has already seen the sample; an aborted read sends
-no EOSE and records none.
+family. The EOSE sample is stamped at registration and recorded when the sink admits the EOSE frame,
+immediately after the connection's queue accepts it; the connection task may deliver the frame
+before the sample is recorded. An aborted read sends no EOSE and records none.
 
 **Cost:** every counter is a relay-crate fact, and the admin crate reads it across a dependency
 rather than owning a registry; the AUTH carve-out is a second send method that a future handler

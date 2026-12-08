@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -159,16 +160,21 @@ fn workspace_root() -> PathBuf {
         .expect("the workspace root exists")
 }
 
-/// Runs the daemon for two seconds, sends SIGINT, and returns its exit code and streams.
-// shortcut: a fixed settle instead of reading the bound port back from the log; upgrade when
-// daemon startup grows a step slower than the settle.
-fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String) {
+/// Runs the daemon against a free port, waits until it answers there and has installed its SIGINT
+/// handler, sends SIGINT, and returns its exit code, streams and those two readiness facts.
+///
+/// Readiness is the door, not one log callsite: a startup INFO line can be dropped by the
+/// subscriber (#1426), so the test knocks on the bound port and reads the caught-signal set
+/// instead of matching a string.
+fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String, bool, bool) {
+    let port = free_port();
+    let listen_port = port.to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_nostreamd"))
         .args([
             "--config-dir",
             config_dir.to_str().expect("utf-8"),
             "--listen-port",
-            "0",
+            listen_port.as_str(),
             "--log-level",
             "info",
             // The daemon opens a real store (#1206): a scratch LMDB root in the config dir.
@@ -181,7 +187,11 @@ fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String) {
         .spawn()
         .expect("the binary spawns");
 
-    std::thread::sleep(Duration::from_secs(2));
+    let served = wait_ready(port, Duration::from_secs(20));
+
+    // Serving is the bound port; draining needs the SIGINT handler, which the daemon installs
+    // later in startup. Wait for the caught set to name SIGINT instead of guessing with a sleep.
+    let drainable = wait_drainable(child.id(), Duration::from_secs(20));
 
     if child.try_wait().expect("wait works").is_none() {
         let status = Command::new("kill")
@@ -211,7 +221,64 @@ fn run_daemon(config_dir: &Path) -> (Option<i32>, String, String) {
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
+        served,
+        drainable,
     )
+}
+
+/// Waits until the daemon accepts a connection on `port`, polling for at most `deadline`.
+fn wait_ready(port: u16, deadline: Duration) -> bool {
+    let until = Instant::now() + deadline;
+    while Instant::now() < until {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// Waits until the daemon's caught-signal set names SIGINT (`/proc/<pid>/status`, `SigCgt`).
+///
+/// Binding the port proves the daemon serves; it does not prove a SIGINT would be caught, because
+/// the handler is installed well after `Acceptor::bind`. Reading the caught set makes the signal
+/// deterministic without depending on a log line or a guessed sleep (#1426).
+#[cfg(target_os = "linux")]
+fn wait_drainable(pid: u32, deadline: Duration) -> bool {
+    /// SIGINT is signal 2, and `SigCgt` is a bitmask with signal N at bit N-1.
+    const SIGINT: u64 = 1 << (2 - 1);
+    let status = format!("/proc/{pid}/status");
+    let until = Instant::now() + deadline;
+    while Instant::now() < until {
+        let caught = fs::read_to_string(&status).ok().and_then(|text| {
+            text.lines().find_map(|line| {
+                line.strip_prefix("SigCgt:")
+                    .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+            })
+        });
+        if caught.is_some_and(|mask| mask & SIGINT != 0) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+/// No portable view of a child's caught set outside Linux, so fall back to the old short settle:
+/// enough for startup to install the handler in a local run, without claiming it did.
+#[cfg(not(target_os = "linux"))]
+fn wait_drainable(_pid: u32, _deadline: Duration) -> bool {
+    std::thread::sleep(Duration::from_millis(500));
+    true
+}
+
+/// A port the caller can hand to the daemon: bound to prove it is free, read, then released.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .expect("an ephemeral port")
+        .local_addr()
+        .expect("its address")
+        .port()
 }
 
 #[test]
@@ -223,14 +290,12 @@ fn the_daemon_serves_with_the_wot_graph_enabled() {
     )
     .expect("write");
 
-    let (code, stdout, stderr) = run_daemon(directory.path());
+    let (code, stdout, stderr, served, drainable) = run_daemon(directory.path());
     let logs = format!("{stdout}{stderr}");
 
     assert_eq!(code, Some(0), "exit code; logs: {logs}");
-    assert!(
-        logs.contains("the acceptor is listening"),
-        "the daemon served: {logs}"
-    );
+    assert!(served, "the daemon answered on its port: {logs}");
+    assert!(drainable, "the daemon installed its SIGINT handler: {logs}");
     assert!(
         logs.contains("signal received; draining") && logs.contains("drained; exiting"),
         "the daemon drained: {logs}"

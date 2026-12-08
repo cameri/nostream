@@ -8,14 +8,14 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::poll_fn;
 
 use chrono::{DateTime, Utc};
 use nostream_config::Settings;
 use serde_json::{Value, json};
 
-use nostream_core::{Filter, Kind};
+use nostream_core::{Event, EventId, Filter, Kind, Pubkey, Signature};
 use nostream_storage::repositories::{
     ActionableTarget, CreateInviteCodeOptions, DeliveryLogEntry, DeliveryLogFilters, DvmJob,
     DvmJobRepository, DvmJobUpdate, EventPurgeCounts, EventRecord, EventRepository,
@@ -916,4 +916,128 @@ pub async fn run_op(
         }),
         other => panic!("unknown op {other}"),
     }
+}
+
+pub fn signed_geohash_event(secret: u8, created_at: i64, geohash: &str) -> EventRecord {
+    let mut event = Event {
+        id: EventId::from_byte_array([0; 32]),
+        pubkey: Pubkey::from_byte_array([0; 32]),
+        created_at,
+        kind: Kind::TEXT_NOTE,
+        tags: vec![vec!["g".to_owned(), geohash.to_owned()]],
+        content: format!("geohash-{secret}-{created_at}"),
+        sig: Signature::from_byte_array([0; 64]),
+    };
+    nostream_core::crypto::sign_event(&[secret; 32], &mut event).expect("the event signs");
+    EventRecord::from_event(&event)
+}
+
+pub async fn assert_geohash_criteria_match(
+    repo: &dyn EventRepository,
+    corpus: &[EventRecord],
+    criteria: &[&str],
+    expected: &[&EventRecord],
+) {
+    let filter = Filter {
+        tags: BTreeMap::from([(
+            "#g".to_owned(),
+            criteria.iter().map(|value| (*value).to_owned()).collect(),
+        )]),
+        ..Filter::default()
+    };
+
+    let mut expected_ids: Vec<EventId> = expected.iter().map(|record| record.event.id).collect();
+    expected_ids.sort();
+
+    let mut matcher_ids: Vec<EventId> = corpus
+        .iter()
+        .filter(|record| filter.matches(&record.event))
+        .map(|record| record.event.id)
+        .collect();
+    matcher_ids.sort();
+
+    let rows = collect_records(
+        repo.find_by_filters(std::slice::from_ref(&filter))
+            .await
+            .expect("find_by_filters"),
+    )
+    .await
+    .expect("event stream");
+    let mut found_ids: Vec<EventId> = rows.iter().map(|record| record.event.id).collect();
+    found_ids.sort();
+    assert_eq!(
+        found_ids, expected_ids,
+        "find_by_filters disagrees with expected rows for #g={criteria:?}"
+    );
+    assert_eq!(
+        found_ids, matcher_ids,
+        "find_by_filters disagrees with Filter::matches for #g={criteria:?}"
+    );
+
+    let count = repo
+        .count_by_filters(std::slice::from_ref(&filter))
+        .await
+        .expect("count_by_filters");
+    assert_eq!(
+        count,
+        expected_ids.len() as u64,
+        "count_by_filters disagrees for #g={criteria:?}"
+    );
+
+    let items = collect(
+        repo.find_reconciliation_items(&filter)
+            .await
+            .expect("find_reconciliation_items"),
+    )
+    .await
+    .expect("reconciliation stream");
+    let mut item_ids: Vec<EventId> = items.iter().map(|item| item.event_id).collect();
+    item_ids.sort();
+    assert_eq!(
+        item_ids, expected_ids,
+        "find_reconciliation_items disagrees for #g={criteria:?}"
+    );
+}
+
+/// Shared contract for `#g` wildcard prefix matching over non-empty indexed tag values
+/// (`EmptyTagRule::IndexesNoEmptyValue` excludes `""` from both stores). Every filter case here
+/// includes a prefix containing a SQL `LIKE` metacharacter (`_`, `%`, or `\`) so removing
+/// Postgres's escaping changes the result.
+pub async fn assert_geohash_prefix_matches_literally(
+    repo: &dyn EventRepository,
+) -> Vec<EventRecord> {
+    let only_non_matching = signed_geohash_event(81, 1_700_000_001, "zxy1");
+    let near_underscore = signed_geohash_event(82, 1_700_000_002, "axbc");
+    let literal_underscore = signed_geohash_event(83, 1_700_000_003, "a_bc");
+    let near_percent = signed_geohash_event(84, 1_700_000_004, "axxxbc");
+    let literal_percent = signed_geohash_event(85, 1_700_000_005, "a%bc");
+    let near_backslash = signed_geohash_event(86, 1_700_000_006, "abc");
+    let near_trailing_backslash = signed_geohash_event(87, 1_700_000_007, "a%");
+
+    let corpus = vec![
+        only_non_matching.clone(),
+        near_underscore,
+        literal_underscore.clone(),
+        near_percent,
+        literal_percent.clone(),
+        near_backslash,
+        near_trailing_backslash,
+    ];
+    repo.create_many(&corpus).await.expect("events insert");
+
+    assert_geohash_criteria_match(repo, &corpus, &["z_y*"], &[]).await;
+    assert_geohash_criteria_match(repo, &corpus, &["a_b*"], &[&literal_underscore]).await;
+    assert_geohash_criteria_match(repo, &corpus, &["a%b*"], &[&literal_percent]).await;
+    assert_geohash_criteria_match(repo, &corpus, &[r"a\b*"], &[]).await;
+    assert_geohash_criteria_match(repo, &corpus, &[r"a\*"], &[]).await;
+    assert_geohash_criteria_match(repo, &corpus, &[r"a\_b*"], &[]).await;
+    assert_geohash_criteria_match(
+        repo,
+        &corpus,
+        &["a_b*", "zxy1"],
+        &[&literal_underscore, &only_non_matching],
+    )
+    .await;
+
+    corpus
 }

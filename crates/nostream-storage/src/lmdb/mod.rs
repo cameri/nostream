@@ -608,6 +608,13 @@ impl EventRepository for LmdbBackend {
         EmptyTagRule::IndexesNoEmptyValue
     }
 
+    /// LMDB's matcher drops a row an actionable report names when the NIP-56 gate is on
+    /// (`events.rs`'s `reported`), so the gate is the capability: with it on the stream may have
+    /// withheld rows the relay's own matcher would accept.
+    fn suppresses_rows(&self) -> bool {
+        self.gates().nip56
+    }
+
     fn find_reconciliation_items<'a>(
         &'a self,
         filter: &'a Filter,
@@ -1564,6 +1571,7 @@ mod tests {
         let gates = backend.gates();
         assert!(!gates.nip50);
         assert!(!gates.nip56);
+        assert!(!backend.suppresses_rows());
     }
 
     #[tokio::test]

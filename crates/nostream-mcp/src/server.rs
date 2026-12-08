@@ -19,7 +19,7 @@ use nostream_admin::utils::status;
 use nostream_core::{EventId, Filter, Kind, Pubkey};
 use nostream_relay::nip11;
 use nostream_services::services::maintenance_service::MaintenanceService;
-use nostream_storage::repositories::{EventRecord, collect_page, collect_records};
+use nostream_storage::repositories::{EventRecord, StreamedEvent, collect_page, collect_records};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
@@ -372,6 +372,8 @@ pub struct ListEventsArgs {
     /// uses 500, the store's own page.
     #[schemars(range(min = 1, max = 500))]
     pub limit: Option<u64>,
+    /// Resume strictly after this 64-character hex event id at `since` (copied from `next.after` on a truncated reply).
+    pub after: Option<String>,
 }
 
 /// The `get_event` arguments, and no others: an unknown key is an argument error, as it is for
@@ -677,16 +679,14 @@ impl AdminMcp {
     /// slot never reaches the payload (R15), and through `collect_page` where the page's size
     /// decides something, so a spent slot is not read as a short page.
     #[tool(
-        description = "List stored events matching the given kinds, authors, ids, since and until. Rows come back oldest first, and `limit` is the page size — the first rows in that order, at most 500; `truncated` is true when the page is full, so more rows may match"
+        description = "List stored events matching the given kinds, authors, ids, since, until and optional `after` cursor. Rows come back oldest first, and `limit` is the page size — the first rows in that order, at most 500; `truncated` is true when the page is full, and `next` carries the arguments for the next `list_events` call (`since` plus `after`) to resume strictly after the last returned row"
     )]
     async fn list_events(
         &self,
         Parameters(criteria): Parameters<ListEventsArgs>,
     ) -> CallToolResult {
         match self.events(criteria).await {
-            Ok((records, truncated)) => {
-                tool_ok(json!({ "events": records, "truncated": truncated }))
-            }
+            Ok(payload) => tool_ok(payload),
             Err(error) => tool_error(&error),
         }
     }
@@ -804,7 +804,10 @@ the relay has not cached and the door has never written reads as absent. Changes
         description = "List the pending invoices, oldest first, paged by `offset` and `limit` — \
 the store's own pending walk, so a completed or expired invoice is not here and `invoices_get` \
 is how to read one whatever its status. `limit` is 1 to 500 rows, absent 500; `offset` skips \
-that many, and at most 5000. A confirmed invoice stays in this list while its status reads \
+that many, and at most 5000. `truncated` is true only when the page is full and the next \
+`offset` stays at or under 5000; when it is false the pending set ended or the page reached \
+the ceiling, and a false there is not evidence the list ended — only that deeper rows are \
+unreachable through this tool. A confirmed invoice stays in this list while its status reads \
 `pending`"
     )]
     async fn invoices_list(
@@ -990,8 +993,8 @@ maintenance worker runs in another process and its passes are not visible here"
         Ok(json!({ "user": user, "balance": balance }))
     }
 
-    /// The store's own pending walk, paged: no re-sort and no marker, because the store cannot
-    /// decide either (R12).
+    /// The store's own pending walk, paged, with a `truncated` marker the door decides from the
+    /// page it just served and its own skip ceiling (R12).
     async fn pending_invoices(&self, arguments: &InvoicesListArgs) -> Result<Value, McpError> {
         let limit = page_bound(arguments.limit)?;
         let offset = offset_bound(arguments.offset)?;
@@ -1001,7 +1004,12 @@ maintenance worker runs in another process and its passes are not visible here"
             .invoices
             .find_pending_invoices(offset, limit)
             .await?;
-        Ok(json!({ "invoices": invoices }))
+        // The marker says a further page can be served — full, and the next `offset` still at or
+        // under the skip ceiling — not that more rows exist past the walk's reach (D2 of 0020).
+        // The page bound caps `limit` at 500, so this conversion cannot narrow.
+        let truncated = invoices.len() == usize::try_from(limit).unwrap_or(usize::MAX)
+            && offset + limit <= MAX_ROWS_PER_SKIP;
+        Ok(json!({ "invoices": invoices, "truncated": truncated }))
     }
 
     /// One invoice by the caller's own id, verbatim: `invoice.id` is opaque text, so no hex
@@ -1083,25 +1091,81 @@ maintenance worker runs in another process and its passes are not visible here"
     /// **slots**, not rows: a page that selected a key a concurrent replacement or a retention
     /// pass then removed spends that slot and yields no row, and counting the surviving rows
     /// would answer `truncated: false` to a caller with more rows still to read.
-    async fn events(&self, criteria: ListEventsArgs) -> Result<(Vec<EventRecord>, bool), McpError> {
+    async fn events(&self, criteria: ListEventsArgs) -> Result<Value, McpError> {
         let page = page_size(&criteria)?;
+        let authors = prefixed("authors", criteria.authors.clone())?;
+        let ids = prefixed("ids", criteria.ids.clone())?;
+        let after = parse_after_cursor(criteria.since, criteria.after.as_deref())?;
         let filter = Filter {
             kinds: criteria
                 .kinds
-                .map(|kinds| kinds.into_iter().map(Kind).collect()),
-            authors: prefixed("authors", criteria.authors)?,
-            ids: prefixed("ids", criteria.ids)?,
+                .as_ref()
+                .map(|kinds| kinds.iter().copied().map(Kind).collect()),
+            authors,
+            ids,
             since: criteria.since,
             until: criteria.until,
             limit: None,
             ..Filter::default()
         };
         let filters = [filter];
-        let stream = self.state.stores().events.find_by_filters(&filters).await?;
-        let (mut records, slots) = collect_page(stream).await?;
-        let truncated = slots >= page;
+        let mut stream = self.state.stores().events.find_by_filters(&filters).await?;
+        let (mut records, kept_slots, store_slots) = match after {
+            None => {
+                let (records, slots) = collect_page(stream).await?;
+                (records, slots, slots)
+            }
+            Some((since_sec, after_id)) => {
+                let mut records = Vec::new();
+                let mut kept_slots = 0usize;
+                let mut store_slots = 0usize;
+                let mut past_cursor = false;
+                while let Some(item) =
+                    std::future::poll_fn(|context| stream.as_mut().poll_next(context)).await
+                {
+                    store_slots = store_slots.saturating_add(1);
+                    match item? {
+                        StreamedEvent::Record(record) => {
+                            if record.event.created_at < since_sec
+                                || (record.event.created_at == since_sec
+                                    && record.event.id <= after_id)
+                            {
+                                continue;
+                            }
+                            past_cursor = true;
+                            kept_slots = kept_slots.saturating_add(1);
+                            records.push(record);
+                        }
+                        StreamedEvent::Vanished => {
+                            if past_cursor {
+                                kept_slots = kept_slots.saturating_add(1);
+                            }
+                        }
+                    }
+                }
+                (records, kept_slots, store_slots)
+            }
+        };
+        let store_cap = usize::try_from(MAX_ROWS_PER_PAGE).unwrap_or(usize::MAX);
+        // If `find_by_filters` stopped at its 500-slot cap while skipping items through
+        // `after`, fewer than `page` kept slots remain even when more matching events exist.
+        let truncated = kept_slots >= page || (store_slots >= store_cap && !records.is_empty());
         records.truncate(page);
-        Ok((records, truncated))
+
+        let mut payload = Map::new();
+        payload.insert("events".to_owned(), json!(records));
+        payload.insert("truncated".to_owned(), json!(truncated));
+        if truncated && let Some(last) = records.last() {
+            payload.insert(
+                "next".to_owned(),
+                Value::Object(next_events_args(
+                    &criteria,
+                    last.event.created_at,
+                    &last.event.id.to_string(),
+                )),
+            );
+        }
+        Ok(Value::Object(payload))
     }
 
     async fn event(&self, id: &str) -> Result<Option<EventRecord>, McpError> {
@@ -1245,6 +1309,53 @@ fn hex_prefix(field: &str, value: &str) -> Result<String, McpError> {
         )));
     }
     Ok(value.to_ascii_lowercase())
+}
+
+/// Validates an optional `after` cursor alongside `since` for `list_events`.
+fn parse_after_cursor(
+    since: Option<i64>,
+    after: Option<&str>,
+) -> Result<Option<(i64, EventId)>, McpError> {
+    let Some(after_raw) = after else {
+        return Ok(None);
+    };
+    let Some(since_sec) = since else {
+        return Err(McpError::Criterion(
+            "after: requires `since` to specify the cursor timestamp".to_owned(),
+        ));
+    };
+    let normalized = hex_prefix("after", after_raw)?;
+    if normalized.len() != 64 {
+        return Err(McpError::Criterion(format!(
+            "after: {normalized:?} is not a 64-character hex event id"
+        )));
+    }
+    let event_id = EventId::try_from(normalized.as_str())
+        .map_err(|error| McpError::Criterion(error.to_string()))?;
+    Ok(Some((since_sec, event_id)))
+}
+
+/// Builds the exact arguments object for resuming `list_events` after `(since, after)`.
+fn next_events_args(criteria: &ListEventsArgs, since: i64, after: &str) -> Map<String, Value> {
+    let mut next = Map::new();
+    if let Some(kinds) = &criteria.kinds {
+        next.insert("kinds".to_owned(), json!(kinds));
+    }
+    if let Some(authors) = &criteria.authors {
+        next.insert("authors".to_owned(), json!(authors));
+    }
+    if let Some(ids) = &criteria.ids {
+        next.insert("ids".to_owned(), json!(ids));
+    }
+    next.insert("since".to_owned(), json!(since));
+    if let Some(until) = criteria.until {
+        next.insert("until".to_owned(), json!(until));
+    }
+    if let Some(limit) = criteria.limit {
+        next.insert("limit".to_owned(), json!(limit));
+    }
+    next.insert("after".to_owned(), json!(after));
+    next
 }
 
 /// A pubkey argument: the wire's own floor, then exactly 64 characters (R3, R8).

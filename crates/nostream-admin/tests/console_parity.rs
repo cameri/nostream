@@ -552,3 +552,109 @@ const assertEq = (a, b) => { if (a !== b) throw new Error(`expected ${JSON.strin
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// The storage-count panel renders the reply's `since`/`until` window beside the count and labels
+/// defaulted requests (`last 24 h`), rather than presenting a 24 h slice as the store total (#1322).
+#[test]
+fn the_storage_panel_renders_the_window_it_reports() {
+    let html = std::fs::read_to_string(dashboard_html()).expect("dashboard.html");
+    let start = html
+        .find(">Storage counts</h2>")
+        .expect("Storage counts section");
+    let end = html[start..]
+        .find("</section>")
+        .expect("closing </section>")
+        + start;
+    let section = &html[start..end];
+    assert!(
+        !section.contains("optional since/until unix seconds"),
+        "storage copy must state the 24 h default: {section}"
+    );
+    assert!(section.contains("<th scope=\"col\">Window</th>"));
+    assert!(section.contains("colspan=\"3\""));
+
+    let script = r#"
+const fs = require('fs');
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase(); this.children = []; this.innerHTML = ''; this.textContent = '';
+    this.value = ''; this.disabled = false;
+    this.classList = { set: new Set(), add(c){this.set.add(c)}, remove(c){this.set.delete(c)}, contains(c){return this.set.has(c)} };
+    this.listeners = {};
+  }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  append() {}
+}
+const kinds = new El('input'); kinds.value = '1';
+const since = new El('input');
+const until = new El('input');
+const runBtn = new El('button');
+const errEl = new El('div');
+const body = new El('tbody');
+const byId = {
+  'ops-workers-body': new El('tbody'), 'ops-storage-kinds': kinds, 'ops-storage-since': since,
+  'ops-storage-until': until, 'ops-storage-run': runBtn, 'ops-storage-error': errEl, 'ops-storage-body': body,
+};
+global.document = { getElementById: (id) => byId[id] || null, createElement: (t) => new El(t) };
+global.window = { __ADMIN_DASHBOARD__: { pathPrefix: '' } };
+global.HTMLElement = El;
+let nextPayload;
+global.fetch = async () => ({ status: 200, ok: true, json: async () => nextPayload });
+eval(fs.readFileSync(process.argv[1], 'utf8'));
+const flush = () => new Promise((r) => setTimeout(r, 15));
+const assertHas = (hay, needle) => { if (!hay.includes(needle)) throw new Error(`expected ${JSON.stringify(needle)} in ${hay}`); };
+const assertLacks = (hay, needle) => { if (hay.includes(needle)) throw new Error(`did not expect ${JSON.stringify(needle)} in ${hay}`); };
+(async () => {
+  nextPayload = { since: 1700000000, until: 1700086400, counts: [{ kinds: [1], count: 42 }] };
+  runBtn.listeners.click[0]();
+  await flush();
+  assertHas(body.innerHTML, '42');
+  assertHas(body.innerHTML, 'last 24 h (2023-11-14 22:13:20 UTC – 2023-11-15 22:13:20 UTC)');
+
+  since.value = '1700000000'; until.value = '1700172800';
+  nextPayload = { since: 1700000000, until: 1700172800, counts: [{ kinds: [1], count: 99 }] };
+  runBtn.listeners.click[0]();
+  await flush();
+  assertHas(body.innerHTML, '99');
+  assertHas(body.innerHTML, '2023-11-14 22:13:20 UTC – 2023-11-16 22:13:20 UTC');
+  assertLacks(body.innerHTML, 'last 24 h');
+
+  since.value = ''; until.value = '1700086400';
+  nextPayload = { since: 1700000000, until: 1700086400, counts: [{ kinds: [1], count: 7 }] };
+  runBtn.listeners.click[0]();
+  await flush();
+  assertHas(body.innerHTML, 'default 24 h (2023-11-14 22:13:20 UTC – 2023-11-15 22:13:20 UTC)');
+
+  since.value = '0'; until.value = '3600';
+  nextPayload = { since: 0, until: 3600, counts: [{ kinds: [1], count: 3 }] };
+  runBtn.listeners.click[0]();
+  await flush();
+  assertHas(body.innerHTML, '1970-01-01 00:00:00 UTC – 1970-01-01 01:00:00 UTC');
+
+  since.value = '10000000000000'; until.value = '10000000000001';
+  nextPayload = { since: 10000000000000, until: 10000000000001, counts: [{ kinds: [1], count: 5 }] };
+  runBtn.listeners.click[0]();
+  await flush();
+  assertHas(body.innerHTML, '5');
+  assertHas(body.innerHTML, '10000000000000 – 10000000000001');
+
+  nextPayload = { since: 0, until: 3600, counts: [] };
+  runBtn.listeners.click[0]();
+  await flush();
+  assertHas(body.innerHTML, 'colspan="3"');
+})().catch((err) => { console.error(err); process.exit(1); });
+"#;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .arg(assets_dir().join("admin-ops.js"))
+        .output()
+        .expect("run node storage panel harness");
+    assert!(
+        output.status.success(),
+        "node storage panel harness failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

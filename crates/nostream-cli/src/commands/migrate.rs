@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::future::Future;
 use std::io;
 use std::io::Write;
 #[cfg(unix)]
@@ -18,6 +19,7 @@ use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use nostream_storage::migration::{MigratedTable, MigrationRow, MigrationSource, MigrationTarget};
@@ -47,8 +49,14 @@ pub struct MigrateOptions {
 /// `migrate pg-to-lmdb`: the copy, or the verification pass when `verify` is set.
 #[cfg(unix)]
 pub fn run(options: MigrateOptions, out: &mut dyn Write) -> Result<CommandOutput, CliError> {
-    run_with(options, out, || {})
+    run_with(options, out, || {}, postgres_source)
 }
+
+/// The boxed future a source provider returns: the source it dialled and built, as the trait
+/// object `migrate_with` accepts.
+#[cfg(unix)]
+type SourceFuture =
+    Pin<Box<dyn Future<Output = Result<Box<dyn MigrationSource>, CliError>> + Send>>;
 
 /// The command over a step injected between the target's pin and the root derived from it.
 ///
@@ -61,6 +69,7 @@ fn run_with(
     options: MigrateOptions,
     out: &mut dyn Write,
     mut after_pin: impl FnMut(),
+    mut source: impl FnMut(bool) -> SourceFuture,
 ) -> Result<CommandOutput, CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -115,6 +124,27 @@ fn run_with(
         // reported rather than a database error. The writable open below follows it in this
         // process, which is why the check must not open the store itself.
         check_resume_store(existing.as_ref(), &options)?;
+        let has_resumable_store = existing
+            .as_ref()
+            .is_some_and(|manifest| manifest.records_progress());
+        let source = source(has_resumable_store).await?;
+        let pin = create_target(&options)?;
+        after_pin();
+        let root = pin.root();
+        let target = open_target(&root, &options.target).await?;
+        pin.verify(&options.target)?;
+        migrate_with(source.as_ref(), &target, &root, &options, out).await
+    })
+}
+
+/// The command's source is always Postgres: nothing in the command names one, so production
+/// dials it and a test supplies a stub that answers without reaching the wire.
+///
+/// The bool is whether the manifest already on disk records progress, which decides whether a
+/// failed read is reported as resumable.
+#[cfg(unix)]
+fn postgres_source(has_resumable_store: bool) -> SourceFuture {
+    Box::pin(async move {
         // The source is named before it is dialled and probed before the copy: a run whose
         // `DB_URI` is unset would otherwise resolve to `postgres@localhost:5432/postgres` and
         // copy whatever that happens to hold, and one whose host is down would report the
@@ -124,9 +154,6 @@ fn run_with(
         // acquire timeout, so only a direct connection answers with the reason. Then the
         // master-only backend, because the copy reads the master and nothing else and a
         // replica that is down during a cutover must not stop it.
-        let has_resumable_store = existing
-            .as_ref()
-            .is_some_and(|manifest| manifest.records_progress());
         let source_failure = |error: &dyn std::fmt::Display| {
             let failure =
                 CliError::Migrate(format!("could not read the source at {described}: {error}"));
@@ -141,12 +168,8 @@ fn run_with(
             .map_err(|error| source_failure(&error))?;
         let source =
             PostgresBackend::master_only_from_env().map_err(|error| source_failure(&error))?;
-        let pin = create_target(&options)?;
-        after_pin();
-        let root = pin.root();
-        let target = open_target(&root, &options.target).await?;
-        pin.verify(&options.target)?;
-        migrate_with(&source, &target, &root, &options, out).await
+        let source: Box<dyn MigrationSource> = Box::new(source);
+        Ok(source)
     })
 }
 
@@ -1340,6 +1363,9 @@ fn format_cursor(table: MigratedTable, after: Option<&[u8]>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    use nostream_storage::repositories::StorageFuture;
+
     /// The four cases the copy's progress line is printed for, and the volume the stride is
     /// chosen for: a 10 000 000-row table at the default batch of 1 000 prints one line for its
     /// first batch, one per 100 000 rows, and one for the read that completes it — 102, not one
@@ -1814,6 +1840,7 @@ mod tests {
                 fs::rename(&target, &moved).expect("the target is renamed away");
                 copy_store(&prepared.path().join("lmdb"), &target.join("lmdb"));
             },
+            postgres_source,
         )
         .expect("the command answers rather than failing");
         assert!(
@@ -1851,6 +1878,79 @@ mod tests {
         assert!(
             text.contains("Verified 9 tables"),
             "the arm read the store its pin names, got:\n{text}"
+        );
+    }
+
+    /// A source with no rows, supplied to the copy arm's swap test: the pin refuses the run
+    /// before `migrate_with` asks the source anything, so its answers are never served.
+    #[cfg(target_os = "linux")]
+    struct EmptySource;
+
+    #[cfg(target_os = "linux")]
+    impl MigrationSource for EmptySource {
+        fn count_rows<'a>(&'a self, _table: MigratedTable) -> StorageFuture<'a, u64> {
+            Box::pin(async move { Ok(0) })
+        }
+
+        fn read_batch<'a>(
+            &'a self,
+            _table: MigratedTable,
+            _after: Option<&'a [u8]>,
+            _limit: usize,
+        ) -> StorageFuture<'a, Vec<MigrationRow>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    /// The copy arm takes its own pin and then verifies the operator's path: under a
+    /// rename-and-recreate swap the store is opened through the pin's descriptor, so it lands in
+    /// the directory the pin holds, and `verify` then refuses the path that no longer denotes it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn the_copy_arm_reads_the_store_its_pin_names_rather_than_the_replacement() {
+        let temporary = tempfile::tempdir().expect("a temporary directory");
+        let target = temporary.path().join("target");
+        let moved = temporary.path().join("moved");
+
+        let stepped = std::cell::Cell::new(false);
+        let mut out = Vec::new();
+        let error = run_with(
+            MigrateOptions {
+                target: target.clone(),
+                batch_size: 1_000,
+                verify: false,
+            },
+            &mut out,
+            || {
+                stepped.set(true);
+                fs::rename(&target, &moved).expect("the target is renamed away");
+                fs::create_dir(&target).expect("the replacement is created");
+            },
+            |_has_resumable_store| {
+                let source: Box<dyn MigrationSource> = Box::new(EmptySource);
+                Box::pin(async move { Ok(source) })
+            },
+        )
+        .expect_err("the copy arm is refused by the pin under a swap");
+
+        assert!(
+            error
+                .to_string()
+                .contains("replaced between check and open"),
+            "{error}"
+        );
+        assert!(
+            fs::metadata(moved.join("lmdb").join("data.mdb")).is_ok(),
+            "the store landed in the directory the pin holds"
+        );
+        assert!(
+            fs::metadata(target.join("lmdb")).is_err(),
+            "and nothing was written into the replacement"
+        );
+        assert!(
+            stepped.get(),
+            "the command ran the step between the pin and the store's open"
         );
     }
 }

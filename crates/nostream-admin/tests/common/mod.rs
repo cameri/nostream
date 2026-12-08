@@ -20,6 +20,7 @@ use nostream_config::{SettingsPaths, load_defaults};
 use nostream_core::clock::{Clock, TestClock};
 use nostream_core::nip05::Nip05Fetch;
 use nostream_core::random::SystemRandom;
+use nostream_relay::limits::Limiter;
 use nostream_services::{HttpClient, ReqwestClient, ServiceStores};
 use nostream_storage::lmdb::LmdbBackend;
 use nostream_storage::repositories::{
@@ -79,6 +80,10 @@ pub struct Fixture {
         Option<Arc<dyn nostream_storage::repositories::NotificationDeliveryLogRepository>>,
     /// The NIP-05 fetch seam, when a case scripts the verification outcome.
     pub fetch: Option<Arc<dyn Nip05Fetch>>,
+    /// The limiter to run instead of the settings' one, when a case drives its failure path.
+    pub limiter: Option<Arc<dyn Limiter>>,
+    /// The password verifier to run instead of scrypt, when a case drives the pool's wait.
+    pub login_verifier: Option<nostream_admin::state::LoginVerifier>,
     /// The scrape endpoint, when the case enables it (ADR 0021, decision 2).
     pub metrics: Option<Arc<PrometheusMetrics>>,
 }
@@ -96,6 +101,8 @@ impl Default for Fixture {
             nip05: None,
             delivery_log: None,
             fetch: None,
+            limiter: None,
+            login_verifier: None,
             metrics: None,
         }
     }
@@ -202,6 +209,8 @@ impl TestServer {
                 stores,
                 http,
                 fetch,
+                limiter: fixture.limiter,
+                login_verifier: fixture.login_verifier,
                 clock: clock.clone(),
                 grafana: GrafanaSettings::default(),
                 metrics_interval: fixture.metrics_interval,

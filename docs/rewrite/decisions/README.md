@@ -1,0 +1,18 @@
+# Decision records
+
+ADRs live in this directory as `NNNN-<slug>.md`, numbered from `0001`. Decision ids (`D<n>`)
+are allocated in order across all ADRs; each ADR's Decisions section names the ids it takes.
+
+**Allocation rule:** a job reserves its ADR number before its branch is cut; the reservation
+names the job and lives here. A later row whose number moves updates this index in the same
+commit.
+
+## Reservations
+
+| number | job | file |
+|---|---|---|
+| 0024 | job 057 | `0024-frame-queue-bytes` |
+| 0025 | job 058 | `0025-mcp-debug-log-redaction` |
+| 0026 | job 059 | `0026-eose-admission-metrics` |
+| 0027 | job 063 | `0027-admin-limiter-fail-closed` |
+| 0028 | job 064 | `0028-login-verification-wait` |

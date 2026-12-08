@@ -246,6 +246,13 @@ EWMA as the default ("I don't think we need to port the sliding-window, the EWMA
 with the settings switch keeping the sliding window selectable, as the capture's factory offers
 both. This is his decision, recorded as his.
 
+**Amended by #1190 — the slot's type, and the error arm.** The slot now holds
+`Arc<dyn nostream_relay::limits::Limiter>` and takes an injected limiter through
+`AdminStateConfig.limiter`, so a test can drive a store whose `hit` errors, and a limiter error
+refuses the request instead of answering it (ADR 0027, D21–D23). Production still passes
+`None`, so `from_settings` builds exactly what this record describes; the strategy switch and
+the refusal rule below are untouched.
+
 The refusal rule follows the capture's limiter, not the sliding window's: a refused hit **does**
 advance the rate, and a key past `ceil(period / 1000)` s starts fresh. `tests/rate_limit.rs`
 proves both (`a_refused_hit_advances_the_rate_and_a_stale_key_starts_fresh`) and proves the
@@ -263,6 +270,13 @@ is cheap.
 
 `crates/nostreamd/tests/admin_http.rs` proves the point on the real binary: a `GET /admin/session`
 answers while a login verification is still in flight.
+
+**Amended by #1188 — the wait is bounded, and the override is still first.** A login may wait at
+most `LOGIN_VERIFICATION_WAIT` (3 s) for a permit before it is refused
+`503 {"error":"Service unavailable"}` (ADR 0028, D24–D25); the pool size, the scrypt parameters
+and the permit's cover over the verification are unchanged, and the `ADMIN_PASSWORD` byte
+compare still runs before the pool is consulted. ADR 0028 D26 adds the verifier seam the bound's
+oracle drives, with production passing `None`. Everything above still holds.
 
 ### D16 — The admin audit log appends, and compacts over the cap
 

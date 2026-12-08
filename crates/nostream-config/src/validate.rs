@@ -19,12 +19,11 @@ use crate::value::{
     number_le, number_lt, to_number, truthy_opt,
 };
 
-/// `frame_queue_bytes`, the per-socket outbound queue `RelayConfig::default` sets
-/// (`crates/nostream-relay/src/relay.rs:85`): 8 MiB. Repeated here because `nostream-config`
-/// cannot depend on `nostream-relay`, and the cap's ceiling is derived from it.
-// shortcut: the 8 MiB is repeated rather than shared with `nostream-relay`; upgrade when the
-// relay's default can be named from this crate, or a test pins `frame_queue_bytes` (ADR 0009).
-const FRAME_QUEUE_BYTES: u64 = 8 * 1024 * 1024;
+/// `frame_queue_bytes`, the per-socket outbound queue `RelayConfig::default` reads: 8 MiB.
+/// The one definition — `nostream-relay` cannot be depended on from here, so the relay's
+/// default reads this constant instead of repeating it, and the cap's ceiling derives from it
+/// (ADR 0024).
+pub const FRAME_QUEUE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The largest `network.frameMemoryBudgetBytes` the validator accepts: 1 TiB.
 /// `FrameBudget::admit` bounds its counter at this value for any value — the guard
@@ -121,7 +120,9 @@ pub fn validate_document(candidate: &Value, defaults: &Value) -> Vec<Issue> {
     // is a literal the operator wrote (ADRs 0008 and 0009). Only a JSON number takes these rules:
     // `to_number` reads a null, a boolean and a numeric string as numbers too, and a wrong type is
     // the shape walk's one finding to make — two issues for one key would leave the operator to
-    // guess which to fix. A NaN is the exception: it fails both comparisons and is reported twice.
+    // guess which to fix. A NaN fails both the zero and the ceiling comparison, so the zero rule
+    // is the one that reports it and the ceiling rules skip it (`is_nan`, never `is_finite`,
+    // which would also skip an infinite value and leave it unreported) — one issue per key.
     if let Some(budget @ Value::Number(_)) =
         key_path(candidate, &["network", "frameMemoryBudgetBytes"])
         && !to_number_is_positive(Some(budget))
@@ -136,6 +137,7 @@ pub fn validate_document(candidate: &Value, defaults: &Value) -> Vec<Issue> {
     // and the whole-issue-vector test is what keeps the two in step (ADR 0009).
     if let Some(budget @ Value::Number(number)) =
         key_path(candidate, &["network", "frameMemoryBudgetBytes"])
+        && !number.as_f64().is_some_and(f64::is_nan)
         && !number_le(Some(budget), MAX_FRAME_MEMORY_BUDGET_BYTES as f64)
     {
         issues.push(Issue::new(
@@ -159,6 +161,7 @@ pub fn validate_document(candidate: &Value, defaults: &Value) -> Vec<Issue> {
     // The same word at the other end, and the same literal.
     if let Some(cap @ Value::Number(number)) =
         key_path(candidate, &["limits", "connection", "maxConnectionsPerIp"])
+        && !number.as_f64().is_some_and(f64::is_nan)
         && !number_le(Some(cap), MAX_CONNECTIONS_PER_IP as f64)
     {
         issues.push(Issue::new(

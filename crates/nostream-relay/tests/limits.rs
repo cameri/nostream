@@ -764,6 +764,27 @@ fn a_mid_codepoint_cut_at_32_bytes_does_not_panic() {
     assert_eq!(MessageClass::from_frame(&frame), MessageClass::Other);
 }
 
+#[test]
+fn a_frame_whose_prefix_is_not_ascii_is_classified_without_panicking() {
+    for frame in [
+        r#"["é"]"#,
+        r#"["éREQ"]"#,
+        r#"["REQé"]"#,
+        "é[\"REQ\"]",
+        "[\u{00a0}é\"REQ\"]",
+    ] {
+        assert_eq!(
+            MessageClass::from_frame(frame),
+            MessageClass::Other,
+            "frame {frame:?}"
+        );
+    }
+    assert_eq!(
+        MessageClass::from_frame("\u{00a0}[\"REQ\",\"café\"]"),
+        MessageClass::Req
+    );
+}
+
 /// Records every key the message level hands the store.
 #[derive(Debug, Default)]
 struct RecordingLimiter {

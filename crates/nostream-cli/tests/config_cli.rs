@@ -187,3 +187,175 @@ fn config_validate_reports_a_ceiling_and_a_schema_fault_together() {
         ]
     );
 }
+
+/// An over-ceiling document is discarded by `load`, so the relay serves the shipped default:
+/// `config get` prints that served value and names the file's in one further line (#1048).
+#[test]
+fn config_get_prints_the_served_default_over_a_discarded_document() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "network:\n  frameMemoryBudgetBytes: 1099511627777\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "network.frameMemoryBudgetBytes",
+        false,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(
+        output.lines,
+        [
+            "268435456",
+            "note: the file states 1099511627777; the served settings are the shipped defaults",
+        ]
+    );
+    assert_eq!(output.exit_code, 0);
+}
+
+/// The same discarded document under `--json`: one success line carrying both values, so the
+/// envelope contract keeps a single JSON object on stdout (#1048).
+#[test]
+fn config_get_json_prints_both_values_over_a_discarded_document() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "network:\n  frameMemoryBudgetBytes: 1099511627777\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "network.frameMemoryBudgetBytes",
+        true,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(
+        output.lines,
+        ["{\n  \"value\": 268435456,\n  \"file\": 1099511627777\n}"]
+    );
+    assert_eq!(output.exit_code, 0);
+}
+
+/// A discarded document still states most keys exactly as the shipped defaults do — through
+/// the merge, an unstated key carries the default — so the note names only the path whose
+/// value the substitution actually changed: an untouched key prints bare (#1048).
+#[test]
+fn config_get_stays_bare_for_an_untouched_key_in_a_discarded_document() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "network.frameMemoryBudgetBytes",
+        false,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(output.lines, ["268435456"]);
+    assert_eq!(output.exit_code, 0);
+}
+
+/// An `f64` field spelled as a float that equals the integral default is the same value:
+/// `serde_yaml` compares `Number` variants structurally, so `50.0` beside the served `50`
+/// must not read as a change the substitution made. The unrelated discard keeps
+/// `used_defaults` true, and the note stays off (#1048).
+#[test]
+fn config_get_stays_bare_for_a_float_spelling_of_the_integral_default() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n  event:\n    pow:\n      targetEventsPerSecond: 50.0\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "limits.event.pow.targetEventsPerSecond",
+        false,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(output.lines, ["50"]);
+    assert_eq!(output.exit_code, 0);
+}
+
+/// The same float spelling under `--json`: the scalar alone, not the `{value, file}` object —
+/// `50.0` is the served `50` written differently, not a change (#1048).
+#[test]
+fn config_get_json_stays_a_scalar_for_a_float_spelling_of_the_integral_default() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n  event:\n    pow:\n      targetEventsPerSecond: 50.0\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "limits.event.pow.targetEventsPerSecond",
+        true,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(output.lines, ["50"]);
+    assert_eq!(output.exit_code, 0);
+}
+
+/// A float spelling that genuinely changes the value still names the file's: `60.0` next to
+/// the served `50` is a difference the numeric comparison keeps (#1048).
+#[test]
+fn config_get_notes_a_float_spelling_that_changes_the_default() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n  event:\n    pow:\n      targetEventsPerSecond: 60.0\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "limits.event.pow.targetEventsPerSecond",
+        false,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(
+        output.lines,
+        [
+            "50",
+            "note: the file states 60.0; the served settings are the shipped defaults",
+        ]
+    );
+    assert_eq!(output.exit_code, 0);
+}
+
+/// The same untouched key under `--json`: the scalar alone, not the `{value, file}` object —
+/// that object appears only where the two values differ (#1048).
+#[test]
+fn config_get_json_stays_a_scalar_for_an_untouched_key_in_a_discarded_document() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "limits:\n  connection:\n    maxConnectionsPerIp: 999999999\n",
+    )
+    .expect("write");
+    let output = config::get(
+        &workspace_root(),
+        Some(directory.path()),
+        "network.frameMemoryBudgetBytes",
+        true,
+        &no_env(),
+    )
+    .expect("get");
+    assert_eq!(output.lines, ["268435456"]);
+    assert_eq!(output.exit_code, 0);
+}

@@ -314,7 +314,7 @@
 
           <section class="dashboard-section">
             <h2 class="section-title">Storage counts</h2>
-            <p class="admin-muted small mb-2">Per-kind counts use NIP-45-style filters (comma-separated kinds, optional since/until unix seconds).</p>
+            <p class="admin-muted small mb-2">Per-kind counts use NIP-45-style filters (comma-separated kinds; since/until unix seconds default to the last 24 h when omitted).</p>
             <div class="d-flex flex-wrap gap-2 mb-3 align-items-end">
               <div class="flex-grow-1">
                 <label class="form-label field-label small mb-1" for="ops-storage-kinds">Kinds</label>
@@ -338,10 +338,11 @@
                   <tr>
                     <th scope="col">Kinds</th>
                     <th scope="col">Count</th>
+                    <th scope="col">Window</th>
                   </tr>
                 </thead>
                 <tbody id="ops-storage-body">
-                  <tr><td colspan="2" class="admin-muted small">Run a query to load counts.</td></tr>
+                  <tr><td colspan="3" class="admin-muted small">Run a query to load counts.</td></tr>
                 </tbody>
               </table>
             </div>
