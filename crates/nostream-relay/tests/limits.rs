@@ -399,6 +399,11 @@ fn a_flood_from_one_prefix_does_not_refuse_another_prefix_s_client() {
         ));
     }
 
+    // The prefix holds exactly its bound: the deleted store-wide test denied that the total
+    // may pass the ceiling, and under a per-prefix cap the honest equivalent is that the
+    // store's total sits at the bound after one prefix fills it (discharge of #1189).
+    assert_eq!(limiter.key_count(), MAX_KEYS_PER_PREFIX);
+
     // The prefix is spent: the next key from it is still refused, and the refusal is the
     // verdict — a client cannot make room by minting keys.
     assert!(hit(&limiter, "2001:db8:1::1:0", 1, &config));
@@ -408,6 +413,11 @@ fn a_flood_from_one_prefix_does_not_refuse_another_prefix_s_client() {
     // is recorded.
     assert!(!hit(&limiter, "2001:db8:2::7", 1, &config));
     assert_eq!(limiter.len("2001:db8:2::7"), 1);
+
+    // And the total moved by exactly one: the foreign key took it to the bound plus one. This
+    // is the assertion the deleted store-wide test's line has as its successor — assertion 1
+    // alone would still pass under a store-wide cap, this one would not.
+    assert_eq!(limiter.key_count(), MAX_KEYS_PER_PREFIX + 1);
 }
 
 #[test]
