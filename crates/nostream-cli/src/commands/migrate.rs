@@ -49,7 +49,13 @@ pub struct MigrateOptions {
 /// `migrate pg-to-lmdb`: the copy, or the verification pass when `verify` is set.
 #[cfg(unix)]
 pub fn run(options: MigrateOptions, out: &mut dyn Write) -> Result<CommandOutput, CliError> {
-    run_with(options, out, || {}, postgres_source)
+    run_with(
+        options,
+        out,
+        || {},
+        postgres_source,
+        |root: &Path| root.to_path_buf(),
+    )
 }
 
 /// The boxed future a source provider returns: the source it dialled and built, as the trait
@@ -64,12 +70,17 @@ type SourceFuture =
 /// test reaches the interval between the pin and the store's open, which no request the command
 /// makes can block on — the same split `refuse_unsafe_target_for`'s `caller` makes for the uid
 /// branch.
+///
+/// Nothing redirects the copy's root either, so production answers the pin's root back unchanged;
+/// a test supplies a directory of its own, which is the only way the root the copy writes its
+/// manifest through becomes observable.
 #[cfg(unix)]
 fn run_with(
     options: MigrateOptions,
     out: &mut dyn Write,
     mut after_pin: impl FnMut(),
     mut source: impl FnMut(bool) -> SourceFuture,
+    mut migrate_root: impl FnMut(&Path) -> PathBuf,
 ) -> Result<CommandOutput, CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -133,6 +144,7 @@ fn run_with(
         let root = pin.root();
         let target = open_target(&root, &options.target).await?;
         pin.verify(&options.target)?;
+        let root = migrate_root(&root);
         migrate_with(source.as_ref(), &target, &root, &options, out).await
     })
 }
@@ -1973,6 +1985,7 @@ mod tests {
                 copy_store(&prepared.path().join("lmdb"), &target.join("lmdb"));
             },
             postgres_source,
+            |root: &Path| root.to_path_buf(),
         )
         .expect("the command answers rather than failing");
         assert!(
@@ -2063,6 +2076,7 @@ mod tests {
                 let source: Box<dyn MigrationSource> = Box::new(EmptySource);
                 Box::pin(async move { Ok(source) })
             },
+            |root: &Path| root.to_path_buf(),
         )
         .expect_err("the copy arm is refused by the pin under a swap");
 
@@ -2083,6 +2097,59 @@ mod tests {
         assert!(
             stepped.get(),
             "the command ran the step between the pin and the store's open"
+        );
+    }
+
+    /// The copy writes its manifest through the root the step supplies rather than the operator's
+    /// path: nothing renames the target, so the pin still verifies, and the step answers a
+    /// directory of its own — the store stays where the pin opened it while the manifest lands
+    /// under the root `migrate_with` was handed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn the_copy_arm_writes_its_manifest_through_the_root_migrate_with_receives() {
+        let temporary = tempfile::tempdir().expect("a temporary directory");
+        let target = temporary.path().join("target");
+        let moved = temporary.path().join("moved");
+        fs::create_dir(&moved).expect("the injected root is created");
+
+        let injected = std::cell::Cell::new(false);
+        let mut out = Vec::new();
+        let output = run_with(
+            MigrateOptions {
+                target: target.clone(),
+                batch_size: 1_000,
+                verify: false,
+            },
+            &mut out,
+            || {},
+            |_has_resumable_store| {
+                let source: Box<dyn MigrationSource> = Box::new(EmptySource);
+                Box::pin(async move { Ok(source) })
+            },
+            |_root: &Path| {
+                injected.set(true);
+                moved.clone()
+            },
+        )
+        .expect("the copy completes over an empty source");
+
+        assert_eq!(output.exit_code, 0, "the copy exits 0");
+        assert!(
+            fs::metadata(moved.join(MANIFEST_FILE)).is_ok(),
+            "the manifest landed under the root the copy was handed"
+        );
+        assert!(
+            fs::metadata(target.join(MANIFEST_FILE)).is_err(),
+            "and nothing was written beside the operator's path"
+        );
+        assert!(
+            fs::metadata(target.join("lmdb").join("data.mdb")).is_ok(),
+            "the store still landed through the pin"
+        );
+        assert!(
+            injected.get(),
+            "the copy arm asked for the root it writes through"
         );
     }
 }
