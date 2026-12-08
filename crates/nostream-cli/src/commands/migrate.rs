@@ -609,14 +609,24 @@ fn sum_words(limbs: &mut [u64; 4], words: &[[u8; 8]]) {
     }
 }
 
-/// A message about `root` rewritten to name the target the operator typed.
+/// A message about `root` rewritten to name the target the operator typed, with control
+/// characters in `target` escaped so a newline in `--target` cannot forge extra stderr lines.
 ///
 /// The root is the pin's descriptor spelling where procfs answers, and a descriptor number dies
 /// with this process and means nothing in the operator's shell: every message the command builds
 /// from a root-joined path passes through here first. Where the root is the target itself — no
-/// procfs, or a caller that opens the operator's own path — this replaces the text with itself.
+/// procfs, or a caller that opens the operator's own path — this still leaves the escaped
+/// target in place.
 fn operator_message(message: String, root: &Path, target: &Path) -> String {
-    message.replace(&root.display().to_string(), &target.display().to_string())
+    let escaped_root = nostream_storage::error::EscapedPath(root).to_string();
+    let escaped_target = nostream_storage::error::EscapedPath(target).to_string();
+    let translated = message.replace(&escaped_root, &escaped_target);
+    let raw_root = root.display().to_string();
+    if raw_root == escaped_root {
+        translated
+    } else {
+        translated.replace(&raw_root, &escaped_target)
+    }
 }
 
 /// The manifest's path under a target root.
@@ -740,21 +750,23 @@ fn write_manifest(root: &Path, target: &Path, manifest: &Manifest) -> Result<(),
 
     fs::rename(&temporary, &path)
         .map_err(|error| CliError::Migrate(shown(format!("{}: {error}", path.display()))))?;
-    sync_directory_of(&path, root, target)
+    sync_directory_of(&path, target)
 }
 
 /// Makes a rename inside a directory durable.
 ///
 /// A rename changes the directory, not the file, and an unsynced directory can lose that
 /// entry on power loss even though the file's own content was synced.
-fn sync_directory_of(path: &Path, root: &Path, target: &Path) -> Result<(), CliError> {
-    let shown = |message: String| operator_message(message, root, target);
+fn sync_directory_of(path: &Path, target: &Path) -> Result<(), CliError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let target_manifest = manifest_path(target);
+    let shown_parent = target_manifest.parent().unwrap_or_else(|| Path::new("."));
+    let display_parent = nostream_storage::error::EscapedPath(shown_parent);
     let directory = fs::File::open(parent)
-        .map_err(|error| CliError::Migrate(shown(format!("{}: {error}", parent.display()))))?;
+        .map_err(|error| CliError::Migrate(format!("{display_parent}: {error}")))?;
     directory
         .sync_all()
-        .map_err(|error| CliError::Migrate(shown(format!("{}: {error}", parent.display()))))
+        .map_err(|error| CliError::Migrate(format!("{display_parent}: {error}")))
 }
 
 /// The source the run reads, as the setting that named it: `db.internal:5432/nostream (from
@@ -895,34 +907,30 @@ fn probe_budget() -> Duration {
 /// before the store opens and runs this check again over what is then on disk.
 #[cfg(unix)]
 fn refuse_unsafe_target(options: &MigrateOptions) -> Result<(), CliError> {
-    refuse_unsafe_target_for(options, effective_uid())
-}
-
-/// The effective uid of this process, from `/proc/self/status`.
-///
-/// `std::fs` exposes a file's owner but not the caller's, and reading it here costs no
-/// dependency: this crate runs on Linux, where the kernel publishes it in one line.
-#[cfg(unix)]
-fn effective_uid() -> Option<u32> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|line| line.starts_with("Uid:"))?;
-    line.split_whitespace().nth(2)?.parse().ok()
+    let caller = nostream_storage::backend::effective_uid()
+        .map_err(|error| CliError::Migrate(error.to_string()))?;
+    refuse_unsafe_target_for(options, caller)
 }
 
 #[cfg(unix)]
 fn refuse_unsafe_target_for(options: &MigrateOptions, caller: Option<u32>) -> Result<(), CliError> {
-    for path in [&options.target, &store_path(&options.target)] {
-        let metadata = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(CliError::Migrate(format!("{}: {error}", path.display())));
-            }
-        };
+    use nostream_storage::error::EscapedPath;
+
+    let target_probe = nostream_storage::backend::probe_path(&options.target);
+    if let Some(metadata) = match fs::symlink_metadata(&target_probe) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(CliError::Migrate(format!(
+                "{}: {error}",
+                EscapedPath(&options.target)
+            )));
+        }
+    } {
         if metadata.file_type().is_symlink() {
             return Err(CliError::Migrate(format!(
                 "{} is a symlink: the target must be the directory the copy lands in",
-                path.display()
+                EscapedPath(&options.target)
             )));
         }
         // The owner matters as much as the mode. A directory another user owns can be
@@ -936,7 +944,7 @@ fn refuse_unsafe_target_for(options: &MigrateOptions, caller: Option<u32>) -> Re
             return Err(CliError::Migrate(format!(
                 "{} is owned by uid {}, not by the user running the copy ({caller}): the target \
                  must be a directory that user owns",
-                path.display(),
+                EscapedPath(&options.target),
                 metadata.uid()
             )));
         }
@@ -944,7 +952,7 @@ fn refuse_unsafe_target_for(options: &MigrateOptions, caller: Option<u32>) -> Re
             return Err(CliError::Migrate(format!(
                 "{} is not a directory: --target takes the store root, and the environment is \
                  created under it",
-                path.display()
+                EscapedPath(&options.target)
             )));
         }
         let mode = metadata.permissions().mode();
@@ -952,11 +960,16 @@ fn refuse_unsafe_target_for(options: &MigrateOptions, caller: Option<u32>) -> Re
             return Err(CliError::Migrate(format!(
                 "{} is writable by group or other ({:04o}): the target must be a directory only \
                  its owner can write to",
-                path.display(),
+                EscapedPath(&options.target),
                 mode & 0o7777
             )));
         }
     }
+
+    let store_dir = store_path(&options.target);
+    nostream_storage::backend::verify_existing_store_dir_for(&store_dir, caller)
+        .map_err(|error| CliError::Migrate(error.to_string()))?;
+
     // The directory that holds the target decides whether the target itself can be replaced.
     // Write permission on a directory is what allows an entry in it to be renamed away and
     // another put in its place, and it takes no ownership of the entry to do it, so the mode is
@@ -972,13 +985,13 @@ fn refuse_unsafe_target_for(options: &MigrateOptions, caller: Option<u32>) -> Re
             if metadata.file_type().is_symlink() {
                 return Err(CliError::Migrate(format!(
                     "{} is a symlink: the store's data file must be a regular file",
-                    store.display()
+                    EscapedPath(&store)
                 )));
             }
             if !metadata.is_file() {
                 return Err(CliError::Migrate(format!(
                     "{} is not a regular file: the store's data file must be one",
-                    store.display()
+                    EscapedPath(&store)
                 )));
             }
             if let Some(caller) = caller
@@ -986,14 +999,17 @@ fn refuse_unsafe_target_for(options: &MigrateOptions, caller: Option<u32>) -> Re
             {
                 return Err(CliError::Migrate(format!(
                     "{} is owned by uid {}, not by the user running the copy ({caller})",
-                    store.display(),
+                    EscapedPath(&store),
                     metadata.uid()
                 )));
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
-            return Err(CliError::Migrate(format!("{}: {error}", store.display())));
+            return Err(CliError::Migrate(format!(
+                "{}: {error}",
+                EscapedPath(&store)
+            )));
         }
     }
 
@@ -1033,9 +1049,9 @@ fn refuse_swappable_ancestry(target: &Path, caller: Option<u32>) -> Result<(), C
                         "{} is writable by group or other ({:04o}) and has no sticky bit: another \
                          user could replace {} before the store opens. Put the target under a \
                          directory only its owner can write to, or under one with the sticky bit",
-                        path.display(),
+                        nostream_storage::error::EscapedPath(&path),
                         mode & 0o7777,
-                        target.display()
+                        nostream_storage::error::EscapedPath(target)
                     )));
                 }
                 // The mode's blind spot: an ancestor's owner renames its entries whatever the
@@ -1050,15 +1066,18 @@ fn refuse_swappable_ancestry(target: &Path, caller: Option<u32>) -> Result<(), C
                         "{} is owned by uid {}, neither the user running the copy ({caller}) nor \
                          root, so its owner could replace {} before the store opens. Put the \
                          target under a directory the caller or root owns",
-                        path.display(),
+                        nostream_storage::error::EscapedPath(&path),
                         metadata.uid(),
-                        target.display()
+                        nostream_storage::error::EscapedPath(target)
                     )));
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(CliError::Migrate(format!("{}: {error}", path.display())));
+                return Err(CliError::Migrate(format!(
+                    "{}: {error}",
+                    nostream_storage::error::EscapedPath(&path)
+                )));
             }
         }
 
@@ -1105,11 +1124,13 @@ struct TargetPin {
 #[cfg(unix)]
 impl TargetPin {
     fn pin(path: &Path) -> Result<Self, CliError> {
+        use nostream_storage::error::EscapedPath;
+
         let file = fs::File::open(path)
-            .map_err(|error| CliError::Migrate(format!("{}: {error}", path.display())))?;
+            .map_err(|error| CliError::Migrate(format!("{}: {error}", EscapedPath(path))))?;
         let metadata = file
             .metadata()
-            .map_err(|error| CliError::Migrate(format!("{}: {error}", path.display())))?;
+            .map_err(|error| CliError::Migrate(format!("{}: {error}", EscapedPath(path))))?;
         Ok(Self {
             handle: file,
             path: path.to_path_buf(),
@@ -1129,12 +1150,15 @@ impl TargetPin {
     }
 
     fn verify(&self, path: &Path) -> Result<(), CliError> {
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|error| CliError::Migrate(format!("{}: {error}", path.display())))?;
+        use nostream_storage::error::EscapedPath;
+
+        let probe = nostream_storage::backend::probe_path(path);
+        let metadata = fs::symlink_metadata(&probe)
+            .map_err(|error| CliError::Migrate(format!("{}: {error}", EscapedPath(path))))?;
         if metadata.dev() != self.dev || metadata.ino() != self.ino {
             return Err(CliError::Migrate(format!(
                 "{} was replaced between check and open: expected inode {} on device {}, found inode {} on device {}",
-                path.display(),
+                EscapedPath(path),
                 self.ino,
                 self.dev,
                 metadata.ino(),
@@ -1177,7 +1201,12 @@ fn create_target(options: &MigrateOptions) -> Result<TargetPin, CliError> {
         .recursive(true)
         .mode(0o700)
         .create(&options.target)
-        .map_err(|error| CliError::Migrate(format!("{}: {error}", options.target.display())))?;
+        .map_err(|error| {
+            CliError::Migrate(format!(
+                "{}: {error}",
+                nostream_storage::error::EscapedPath(&options.target)
+            ))
+        })?;
 
     refuse_unsafe_target(options)?;
     TargetPin::pin(&options.target)
@@ -1194,7 +1223,13 @@ fn create_target(options: &MigrateOptions) -> Result<TargetPin, CliError> {
 
 /// The line and exit code a verify answers when the target has no manifest.
 fn no_manifest(target: &Path, out: &mut dyn Write) -> Result<CommandOutput, CliError> {
-    writeln!(out, "No manifest at {}", manifest_path(target).display()).map_err(write_failed)?;
+    let manifest = manifest_path(target);
+    writeln!(
+        out,
+        "No manifest at {}",
+        nostream_storage::error::EscapedPath(&manifest)
+    )
+    .map_err(write_failed)?;
     Ok(CommandOutput {
         lines: Vec::new(),
         exit_code: 1,
@@ -1203,12 +1238,14 @@ fn no_manifest(target: &Path, out: &mut dyn Write) -> Result<CommandOutput, CliE
 
 /// The line and exit code a verify answers when the target has a manifest but no store.
 fn no_store(options: &MigrateOptions, out: &mut dyn Write) -> Result<CommandOutput, CliError> {
+    let store = store_path(&options.target);
+    let manifest = manifest_path(&options.target);
     writeln!(
         out,
         "No store at {}: a re-run resumes once the store is back. To start over, use a fresh \
          --target, or remove {} and the store together",
-        store_path(&options.target).display(),
-        manifest_path(&options.target).display()
+        nostream_storage::error::EscapedPath(&store),
+        nostream_storage::error::EscapedPath(&manifest)
     )
     .map_err(write_failed)?;
     Ok(CommandOutput {
@@ -1273,11 +1310,13 @@ fn check_resume_store(
     options: &MigrateOptions,
 ) -> Result<(), CliError> {
     if existing.is_some_and(|manifest| manifest.records_progress()) && !store_present(options) {
+        let store = store_path(&options.target);
+        let manifest = manifest_path(&options.target);
         return Err(CliError::Migrate(format!(
             "No store at {}: the manifest records progress, so a re-run resumes once the store is \
              back. To start over, use a fresh --target, or remove {} and the store together",
-            store_path(&options.target).display(),
-            manifest_path(&options.target).display()
+            nostream_storage::error::EscapedPath(&store),
+            nostream_storage::error::EscapedPath(&manifest)
         )));
     }
     Ok(())
@@ -1429,7 +1468,10 @@ mod tests {
     fn a_symlinked_data_file_is_refused() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let store = directory.path().join("lmdb");
-        fs::create_dir(&store).expect("the store directory is made");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&store)
+            .expect("the store directory is made");
         let elsewhere = directory.path().join("elsewhere");
         fs::write(&elsewhere, b"not a store").expect("the target file is written");
         std::os::unix::fs::symlink(&elsewhere, store.join("data.mdb"))
@@ -1440,9 +1482,45 @@ mod tests {
             batch_size: 1_000,
             verify: true,
         };
-        let error = refuse_unsafe_target_for(&options, effective_uid())
-            .expect_err("a linked data file is refused");
+        let caller = nostream_storage::backend::effective_uid().expect("effective uid");
+        let error =
+            refuse_unsafe_target_for(&options, caller).expect_err("a linked data file is refused");
         assert!(error.to_string().contains("is a symlink"), "{error}");
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn operator_message_escapes_control_characters_in_translated_target() {
+        let root = Path::new("/proc/self/fd/9");
+        let target = Path::new("/tmp/mig\nforged: ok\x1b[31m");
+        let translated = operator_message(
+            "/proc/self/fd/9/lmdb: has mode 0755: the store directory must admit no group or \
+             other access (0700)"
+                .to_owned(),
+            root,
+            target,
+        );
+        assert_eq!(translated.lines().count(), 1, "{translated:?}");
+        assert!(!translated.chars().any(char::is_control), "{translated:?}");
+        assert!(translated.contains(r"/tmp/mig\nforged: ok\u{1b}[31m/lmdb"));
+
+        // `sync_directory_of` formats the operator-side manifest parent directly so interior `//`,
+        // trailing `/.`, and newlines stay escaped without exposing any pinned descriptor.
+        let missing = Path::new("/tmp/nostream-missing-dir-sync/a//mig\nforged/.");
+        let sync_error =
+            sync_directory_of(&manifest_path(Path::new("/proc/self/fd/999999")), missing)
+                .expect_err("nonexistent descriptor directory fails");
+        let sync_rendered = sync_error.to_string();
+        assert_eq!(sync_rendered.lines().count(), 1, "{sync_rendered:?}");
+        assert!(
+            !sync_rendered.chars().any(char::is_control),
+            "{sync_rendered:?}"
+        );
+        assert!(
+            sync_rendered.contains(r"/tmp/nostream-missing-dir-sync/a//mig\nforged:")
+                && !sync_rendered.contains("/proc/self/fd"),
+            "{sync_rendered:?}"
+        );
     }
 
     /// The directory's owner decides whether it can be swapped for another one, and it is
@@ -1468,8 +1546,9 @@ mod tests {
         let error = refuse_unsafe_target_for(&options, Some(other))
             .expect_err("a uid that does not own this directory is refused");
         assert!(error.to_string().contains("is owned by uid"), "{error}");
+        let caller = nostream_storage::backend::effective_uid().expect("effective uid");
         assert!(
-            refuse_unsafe_target_for(&options, effective_uid()).is_ok(),
+            refuse_unsafe_target_for(&options, caller).is_ok(),
             "the user who owns it is allowed, and /proc names them"
         );
     }
@@ -1491,16 +1570,17 @@ mod tests {
             verify: false,
         };
 
+        let caller = nostream_storage::backend::effective_uid().expect("effective uid");
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o777))
             .expect("the shared directory is opened");
-        let error = refuse_unsafe_target_for(&options, effective_uid())
+        let error = refuse_unsafe_target_for(&options, caller)
             .expect_err("a target a group or other user can swap is refused");
         assert!(error.to_string().contains("no sticky bit"), "{error}");
 
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777))
             .expect("the sticky bit is set");
         assert!(
-            refuse_unsafe_target_for(&options, effective_uid()).is_ok(),
+            refuse_unsafe_target_for(&options, caller).is_ok(),
             "a sticky holder is the shape /tmp has, and is allowed"
         );
     }
@@ -1588,11 +1668,19 @@ mod tests {
             0o700,
             "the target is private to its owner, whatever the umask says"
         );
-        assert_eq!(
-            Some(metadata.uid()),
-            effective_uid(),
-            "and it belongs to the user who ran the copy"
-        );
+        let caller = nostream_storage::backend::effective_uid().expect("effective uid");
+        if Path::new("/proc/self/status").exists() {
+            assert_eq!(
+                Some(metadata.uid()),
+                caller,
+                "and it belongs to the user who ran the copy"
+            );
+        } else {
+            assert_eq!(
+                caller, None,
+                "without /proc/self/status, effective_uid reports None"
+            );
+        }
     }
 
     /// The resume path's store check and the writable open that follows it run in one process,
@@ -1776,6 +1864,13 @@ mod tests {
     /// path, and a second open of one path with different flags is refused.
     #[allow(clippy::expect_used)]
     fn copy_store(from: &Path, into: &Path) {
+        #[cfg(unix)]
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(into)
+            .expect("the copied store directory is made");
+        #[cfg(not(unix))]
         fs::create_dir_all(into).expect("the copied store directory is made");
         for entry in fs::read_dir(from).expect("the store directory reads") {
             let entry = entry.expect("an entry reads");

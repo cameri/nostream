@@ -517,3 +517,405 @@ async fn the_lmdb_backend_coerces_to_all_nine_trait_objects() {
     let _: &dyn NotificationDeliveryLogRepository = &backend;
     let _: &dyn NotificationOutboxRepository = &backend;
 }
+
+#[cfg(all(feature = "lmdb", unix))]
+#[tokio::test]
+async fn a_store_directory_that_admits_group_or_other_access_is_refused() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    use nostream_storage::{LmdbBackend, LmdbEnv, StorageError, StoreDirectoryIssue, backend};
+
+    let loose_root = tempfile::tempdir().expect("tempdir");
+    let loose_store = backend::store_dir(loose_root.path());
+    std::fs::create_dir(&loose_store).expect("create loose store dir");
+    std::fs::set_permissions(&loose_store, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod 0755");
+
+    let error = LmdbBackend::open(loose_root.path())
+        .await
+        .expect_err("0755 store directory must be refused by LmdbBackend::open");
+    assert!(
+        matches!(
+            error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::GroupOrOtherAccess { mode: 0o755 },
+            } if path == &loose_store
+        ),
+        "unexpected error: {error:?}"
+    );
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains(&loose_store.display().to_string()),
+        "error must name the store path: {rendered}"
+    );
+    assert!(
+        rendered.contains("0755"),
+        "error must name the directory mode: {rendered}"
+    );
+    assert!(
+        !backend::store_exists(loose_root.path()),
+        "refused open must not create data.mdb"
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&loose_store)
+            .expect("loose store metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755,
+        "refused open must not silently chmod the directory"
+    );
+
+    let env_error = LmdbEnv::open(&loose_store, 1 << 20)
+        .expect_err("0755 store directory must be refused by LmdbEnv::open");
+    assert!(
+        matches!(
+            env_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::GroupOrOtherAccess { mode: 0o755 },
+            } if path == &loose_store
+        ),
+        "unexpected LmdbEnv::open error: {env_error:?}"
+    );
+
+    for bad_mode in [
+        0o750, 0o740, 0o720, 0o710, 0o705, 0o704, 0o702, 0o701, 0o777, 0o2755,
+    ] {
+        std::fs::set_permissions(&loose_store, std::fs::Permissions::from_mode(bad_mode))
+            .expect("chmod bad mode");
+        let actual_mode = std::fs::symlink_metadata(&loose_store)
+            .expect("store metadata")
+            .permissions()
+            .mode()
+            & 0o7777;
+        let error = LmdbEnv::open(&loose_store, 1 << 20)
+            .expect_err("any group or other permission bit must be refused");
+        assert!(
+            matches!(
+                error,
+                StorageError::InsecureStoreDirectory {
+                    ref path,
+                    issue: StoreDirectoryIssue::GroupOrOtherAccess { mode },
+                } if path == &loose_store && mode == actual_mode
+            ),
+            "unexpected error for mode {bad_mode:04o}: {error:?}"
+        );
+    }
+
+    // Copy only `data.mdb` (no `lock.mdb`) so refusal proves LMDB never recreated `lock.mdb`,
+    // and writable recovery afterwards proves heed never cached a `READ_ONLY` env (`BadOpenOptions`).
+    let seeded_root = tempfile::tempdir().expect("seeded tempdir");
+    let _seeded = LmdbBackend::open(seeded_root.path())
+        .await
+        .expect("seeded store opens");
+    let copied_root = tempfile::tempdir().expect("copied tempdir");
+    let copied_store = backend::store_dir(copied_root.path());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&copied_store)
+        .expect("create copied store dir");
+    std::fs::copy(
+        backend::store_file(seeded_root.path()),
+        backend::store_file(copied_root.path()),
+    )
+    .expect("copy data.mdb only");
+    std::fs::set_permissions(&copied_store, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod copied store 0755");
+
+    let existing_error = LmdbBackend::open_existing(copied_root.path())
+        .await
+        .expect_err("0755 store directory must be refused by LmdbBackend::open_existing");
+    assert!(
+        matches!(
+            existing_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::GroupOrOtherAccess { mode: 0o755 },
+            } if path == &copied_store
+        ),
+        "unexpected open_existing error: {existing_error:?}"
+    );
+    let existing_rendered = existing_error.to_string();
+    assert!(existing_rendered.contains(&copied_store.display().to_string()));
+    assert!(existing_rendered.contains("0755"));
+    assert!(
+        !copied_store.join("lock.mdb").exists(),
+        "refused open_existing must not let LMDB recreate lock.mdb"
+    );
+
+    let env_existing_error = LmdbEnv::open_existing(&copied_store, 1 << 20)
+        .expect_err("0755 store directory must be refused by LmdbEnv::open_existing");
+    assert!(
+        matches!(
+            env_existing_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::GroupOrOtherAccess { mode: 0o755 },
+            } if path == &copied_store
+        ),
+        "unexpected LmdbEnv::open_existing error: {env_existing_error:?}"
+    );
+    assert!(
+        !copied_store.join("lock.mdb").exists(),
+        "refused LmdbEnv::open_existing must not let LMDB recreate lock.mdb"
+    );
+
+    std::fs::set_permissions(&copied_store, std::fs::Permissions::from_mode(0o700))
+        .expect("restore copied store to 0700");
+    LmdbBackend::open(copied_root.path())
+        .await
+        .expect("writable open succeeds after 0700 fix, proving refused read-only open never touched heed's registry");
+
+    let readonly_root = tempfile::tempdir().expect("readonly tempdir");
+    let readonly_store = backend::store_dir(readonly_root.path());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&readonly_store)
+        .expect("create readonly store dir");
+    std::fs::copy(
+        backend::store_file(seeded_root.path()),
+        backend::store_file(readonly_root.path()),
+    )
+    .expect("copy data.mdb");
+    std::fs::set_permissions(&readonly_store, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod readonly store 0755");
+    LmdbBackend::open_existing(readonly_root.path())
+        .await
+        .expect_err("0755 readonly copy must be refused");
+    std::fs::set_permissions(&readonly_store, std::fs::Permissions::from_mode(0o700))
+        .expect("restore readonly store to 0700");
+    LmdbBackend::open_existing(readonly_root.path())
+        .await
+        .expect("fixing the mode to 0700 lets open_existing succeed");
+
+    let newline_parent = tempfile::tempdir().expect("newline tempdir");
+    let newline_root = newline_parent.path().join("store\nforged: ok");
+    let newline_store = backend::store_dir(&newline_root);
+    std::fs::create_dir_all(&newline_store).expect("create newline store dir");
+    std::fs::set_permissions(&newline_store, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod newline store 0755");
+    let newline_error = LmdbBackend::open(&newline_root)
+        .await
+        .expect_err("newline-bearing 0755 store must be refused");
+    let newline_rendered = newline_error.to_string();
+    assert_eq!(
+        newline_rendered.lines().count(),
+        1,
+        "rendered error must stay on one line: {newline_rendered:?}"
+    );
+    assert!(
+        !newline_rendered.chars().any(char::is_control),
+        "rendered error must escape control characters: {newline_rendered:?}"
+    );
+    assert!(newline_rendered.contains(r"store\nforged: ok"));
+
+    let seeded_store = backend::store_dir(seeded_root.path());
+    std::fs::set_permissions(&seeded_store, std::fs::Permissions::from_mode(0o755))
+        .expect("widen already-opened store to 0755");
+    let reopen_error = LmdbBackend::open(seeded_root.path())
+        .await
+        .expect_err("widening an already-opened store must still be refused on reopen");
+    assert!(
+        matches!(
+            reopen_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::GroupOrOtherAccess { mode: 0o755 },
+            } if path == &seeded_store
+        ),
+        "unexpected reopen error: {reopen_error:?}"
+    );
+
+    let setgid_root = tempfile::tempdir().expect("setgid tempdir");
+    let setgid_store = backend::store_dir(setgid_root.path());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&setgid_store)
+        .expect("create store dir");
+    std::fs::set_permissions(&setgid_store, std::fs::Permissions::from_mode(0o2700))
+        .expect("set 02700");
+    LmdbBackend::open(setgid_root.path())
+        .await
+        .expect("02700 carries no group/other access and must still open");
+}
+
+#[cfg(all(feature = "lmdb", unix))]
+#[tokio::test]
+async fn a_symlinked_store_directory_is_refused() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    use nostream_storage::{LmdbBackend, LmdbEnv, StorageError, StoreDirectoryIssue, backend};
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let target = tempfile::tempdir().expect("target tempdir");
+    let real_store = target.path().join("real-lmdb");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&real_store)
+        .expect("create 0700 target dir");
+
+    let link_store = backend::store_dir(root.path());
+    std::os::unix::fs::symlink(&real_store, &link_store).expect("create symlink");
+
+    let open_error = LmdbBackend::open(root.path())
+        .await
+        .expect_err("symlinked store directory must be refused by LmdbBackend::open");
+    assert!(
+        matches!(
+            open_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::Symlink,
+            } if path == &link_store
+        ),
+        "unexpected open error: {open_error:?}"
+    );
+    assert!(
+        std::fs::read_dir(&real_store)
+            .expect("read real store")
+            .next()
+            .is_none(),
+        "refused open must not create files inside the symlink target"
+    );
+
+    let existing_error = LmdbBackend::open_existing(root.path())
+        .await
+        .expect_err("symlinked store directory must be refused by LmdbBackend::open_existing");
+    assert!(
+        matches!(
+            existing_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::Symlink,
+            } if path == &link_store
+        ),
+        "unexpected open_existing error: {existing_error:?}"
+    );
+
+    let trailing_slash = PathBuf::from(format!("{}/", link_store.display()));
+    let trailing_dot = link_store.join(".");
+    for variant in [&trailing_slash, &trailing_dot] {
+        let error = LmdbEnv::open(variant, 1 << 20)
+            .expect_err("trailing slash/dot on a symlink must still be refused by open");
+        assert!(
+            matches!(
+                error,
+                StorageError::InsecureStoreDirectory {
+                    issue: StoreDirectoryIssue::Symlink,
+                    ..
+                }
+            ),
+            "unexpected open error for {}: {error:?}",
+            variant.display()
+        );
+        let error = LmdbEnv::open_existing(variant, 1 << 20)
+            .expect_err("trailing slash/dot on a symlink must still be refused by open_existing");
+        assert!(
+            matches!(
+                error,
+                StorageError::InsecureStoreDirectory {
+                    issue: StoreDirectoryIssue::Symlink,
+                    ..
+                }
+            ),
+            "unexpected open_existing error for {}: {error:?}",
+            variant.display()
+        );
+    }
+
+    let dangling_root = tempfile::tempdir().expect("dangling tempdir");
+    let dangling_target = dangling_root.path().join("missing-target");
+    let dangling_store = backend::store_dir(dangling_root.path());
+    std::os::unix::fs::symlink(&dangling_target, &dangling_store).expect("create dangling symlink");
+
+    let dangling_open_error = LmdbBackend::open(dangling_root.path())
+        .await
+        .expect_err("dangling symlink must be refused by open");
+    assert!(
+        matches!(
+            dangling_open_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::Symlink,
+            } if path == &dangling_store
+        ),
+        "unexpected dangling open error: {dangling_open_error:?}"
+    );
+    assert!(
+        !dangling_target.exists(),
+        "refusing a dangling symlink must not create its target"
+    );
+
+    let dangling_existing_error = LmdbEnv::open_existing(&dangling_store, 1 << 20)
+        .expect_err("dangling symlink must be refused by open_existing");
+    assert!(
+        matches!(
+            dangling_existing_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::Symlink,
+            } if path == &dangling_store
+        ),
+        "unexpected dangling open_existing error: {dangling_existing_error:?}"
+    );
+}
+
+#[cfg(feature = "lmdb")]
+#[tokio::test]
+async fn a_non_directory_store_path_is_refused() {
+    use nostream_storage::{LmdbBackend, StorageError, StoreDirectoryIssue, backend};
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let file_store = backend::store_dir(root.path());
+    std::fs::write(&file_store, b"not a directory").expect("write regular file");
+
+    let open_error = LmdbBackend::open(root.path())
+        .await
+        .expect_err("regular file at store path must be refused by open");
+    assert!(
+        matches!(
+            open_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::NotADirectory,
+            } if path == &file_store
+        ),
+        "unexpected open error: {open_error:?}"
+    );
+
+    let existing_error = LmdbBackend::open_existing(root.path())
+        .await
+        .expect_err("regular file at store path must be refused by open_existing");
+    assert!(
+        matches!(
+            existing_error,
+            StorageError::InsecureStoreDirectory {
+                ref path,
+                issue: StoreDirectoryIssue::NotADirectory,
+            } if path == &file_store
+        ),
+        "unexpected open_existing error: {existing_error:?}"
+    );
+}
+
+#[cfg(feature = "lmdb")]
+#[test]
+fn open_existing_on_a_missing_store_directory_keeps_the_open_lmdb_error() {
+    use nostream_storage::{LmdbEnv, StorageError, backend};
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let missing_store = backend::store_dir(root.path());
+
+    let error = LmdbEnv::open_existing(&missing_store, 1 << 20)
+        .expect_err("missing store directory must fail open_existing");
+    assert!(
+        matches!(error, StorageError::OpenLmdb { ref path, .. } if path == &missing_store),
+        "unexpected error: {error:?}"
+    );
+    assert!(
+        !missing_store.exists(),
+        "open_existing must not create a missing directory"
+    );
+}

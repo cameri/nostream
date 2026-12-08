@@ -33,6 +33,25 @@ drift waiting to happen, and neither had a consumer: `data_dir` now returns
 `Option<PathBuf>` — `Some(root/lmdb)` for LMDB, `None` for Postgres — and the LMDB backend
 opens `<root>/lmdb` itself.
 
+## The store directory is verified before mapping (#1303)
+
+`LmdbEnv::open` requests mode `0700` via `DirBuilder::mode(0o700)` on Unix when creating a
+missing store directory, and both `LmdbEnv::open` and `LmdbEnv::open_existing` verify any
+existing directory through `backend::verify_store_dir` before heed maps it: symlinks (including trailing `/` or `/.` via `probe_path`),
+non-directories, foreign owners (read from raw `/proc/self/status` bytes validating all four
+`Uid:` fields, failing closed via `StorageError::EffectiveUid` when `/proc/self/status` exists
+but cannot be read or parsed), and any group or other access bits (`mode & 0o077 != 0`) are
+**refused** rather than silently `chmod`ed. Refusal avoids adopting a pre-placed directory and
+works uniformly on read-only `open_existing`. Displayed paths escape control, line-separator,
+and bidi override characters via `EscapedPath`. `migrate pg-to-lmdb` shares `verify_existing_store_dir_for`,
+`effective_uid`, `probe_path`, and `EscapedPath` while keeping its `0o022` check on `--target`,
+its ancestor walk, and its directory pin. Special mode bits such as an inherited setgid bit
+(`02700`) remain accepted when group and other carry no access bits. Deliberate limits:
+`verify_store_dir` judges the store directory itself rather than ancestors, skips owner
+comparison only when `/proc/self/status` returns `NotFound` (avoiding adding `rustix`/`libc`
+to `[workspace.dependencies]`, matching ADR 0013 D6), and leaves the path-level TOCTOU window
+inherent in `heed` canonicalising the path before `mdb_env_open`.
+
 ## Metadata lives in LMDB databases of its own
 
 The eight tail tables are 22 named databases in the same environment (D2): one primary

@@ -1,6 +1,78 @@
 //! The storage error type.
 
+use std::fmt;
+use std::path::Path;
+
 use thiserror::Error;
+
+/// Formats a path with control, line-separator, and bidi override characters escaped.
+#[derive(Debug, Clone, Copy)]
+pub struct EscapedPath<'a>(pub &'a Path);
+
+fn needs_escape(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+impl fmt::Display for EscapedPath<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for ch in self.0.to_string_lossy().chars() {
+            if needs_escape(ch) {
+                write!(formatter, "{}", ch.escape_default())?;
+            } else {
+                write!(formatter, "{ch}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Why an existing LMDB store directory was refused before opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreDirectoryIssue {
+    /// The store directory path itself is a symbolic link rather than a real directory.
+    Symlink,
+    /// The store directory path exists but is not a directory.
+    NotADirectory,
+    /// The store directory is owned by a different user than the running process.
+    WrongOwner { owner: u32, caller: u32 },
+    /// The store directory's mode admits group or other access (`mode & 0o077 != 0`).
+    GroupOrOtherAccess { mode: u32 },
+}
+
+impl fmt::Display for StoreDirectoryIssue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Symlink => write!(
+                formatter,
+                "is a symlink: the store directory must be a real directory"
+            ),
+            Self::NotADirectory => write!(
+                formatter,
+                "is not a directory: the store directory must be a directory"
+            ),
+            Self::WrongOwner { owner, caller } => write!(
+                formatter,
+                "is owned by uid {owner}, not by the running user (uid {caller}): the store \
+                 directory must be owned by this user"
+            ),
+            Self::GroupOrOtherAccess { mode } => write!(
+                formatter,
+                "has mode {mode:04o}: the store directory must admit no group or other access \
+                 (0700)"
+            ),
+        }
+    }
+}
 
 /// Errors raised by `nostream-storage`.
 #[derive(Debug, Error)]
@@ -62,7 +134,10 @@ pub enum StorageError {
 
     /// An LMDB environment could not be opened at the requested path.
     #[cfg(feature = "lmdb")]
-    #[error("failed to open the lmdb environment at {path}: {source}")]
+    #[error(
+        "failed to open the lmdb environment at {}: {source}",
+        EscapedPath(path)
+    )]
     OpenLmdb {
         path: std::path::PathBuf,
         #[source]
@@ -106,8 +181,24 @@ pub enum StorageError {
     },
 
     /// The environment's data directory could not be created.
-    #[error("failed to create {path}: {source}")]
+    #[error("failed to create {}: {source}", EscapedPath(path))]
     CreateDirectory {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The store directory failed verification before opening.
+    #[error("{}: {issue}", EscapedPath(path))]
+    InsecureStoreDirectory {
+        path: std::path::PathBuf,
+        issue: StoreDirectoryIssue,
+    },
+
+    /// The process's effective user id could not be read or parsed.
+    #[cfg(feature = "lmdb")]
+    #[error("failed to read effective uid from {}: {source}", EscapedPath(path))]
+    EffectiveUid {
         path: std::path::PathBuf,
         #[source]
         source: std::io::Error,
@@ -193,5 +284,128 @@ mod tests {
             "4000 events were deleted before the failure: events.value holds a value the row type \
              cannot represent: expected value"
         );
+    }
+
+    #[test]
+    fn an_insecure_store_directory_names_the_path_and_reason() {
+        let path = std::path::PathBuf::from("/var/lib/nostream/lmdb");
+
+        let mode_error = StorageError::InsecureStoreDirectory {
+            path: path.clone(),
+            issue: StoreDirectoryIssue::GroupOrOtherAccess { mode: 0o755 },
+        };
+        assert_eq!(
+            mode_error.to_string(),
+            "/var/lib/nostream/lmdb: has mode 0755: the store directory must admit no group or \
+             other access (0700)"
+        );
+
+        let setgid_mode_error = StorageError::InsecureStoreDirectory {
+            path: path.clone(),
+            issue: StoreDirectoryIssue::GroupOrOtherAccess { mode: 0o2755 },
+        };
+        assert!(setgid_mode_error.to_string().contains("has mode 2755"));
+
+        let symlink_error = StorageError::InsecureStoreDirectory {
+            path: path.clone(),
+            issue: StoreDirectoryIssue::Symlink,
+        };
+        assert!(symlink_error.to_string().contains("is a symlink"));
+
+        let non_dir_error = StorageError::InsecureStoreDirectory {
+            path: path.clone(),
+            issue: StoreDirectoryIssue::NotADirectory,
+        };
+        assert!(non_dir_error.to_string().contains("is not a directory"));
+
+        let owner_error = StorageError::InsecureStoreDirectory {
+            path,
+            issue: StoreDirectoryIssue::WrongOwner {
+                owner: 1000,
+                caller: 0,
+            },
+        };
+        assert!(
+            owner_error
+                .to_string()
+                .contains("is owned by uid 1000, not by the running user (uid 0)")
+        );
+
+        let control_path =
+            std::path::PathBuf::from("/tmp/store\nnostreamd: ready\r\x1b[31m\u{2028}\u{202e}/lmdb");
+        let control_error = StorageError::InsecureStoreDirectory {
+            path: control_path.clone(),
+            issue: StoreDirectoryIssue::GroupOrOtherAccess { mode: 0o755 },
+        };
+        let rendered = control_error.to_string();
+        assert_eq!(
+            rendered.lines().count(),
+            1,
+            "control characters in paths must not forge extra lines: {rendered:?}"
+        );
+        assert!(
+            !rendered.chars().any(needs_escape),
+            "no raw control, line-separator, or bidi characters may reach terminal output: \
+             {rendered:?}"
+        );
+        assert!(
+            rendered.contains(r"/tmp/store\nnostreamd: ready\r\u{1b}[31m\u{2028}\u{202e}/lmdb")
+        );
+        assert!(
+            matches!(
+                control_error,
+                StorageError::InsecureStoreDirectory { ref path, .. } if path == &control_path
+            ),
+            "typed error retains the original PathBuf"
+        );
+    }
+
+    #[cfg(feature = "lmdb")]
+    #[test]
+    fn open_lmdb_error_escapes_control_and_bidi_characters_in_path() {
+        let normal = StorageError::OpenLmdb {
+            path: std::path::PathBuf::from("/var/lib/nostream/lmdb"),
+            source: heed::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not found",
+            )),
+        };
+        assert_eq!(
+            normal.to_string(),
+            "failed to open the lmdb environment at /var/lib/nostream/lmdb: not found"
+        );
+
+        let control = StorageError::OpenLmdb {
+            path: std::path::PathBuf::from("/tmp/store\nforged\u{202e}/lmdb"),
+            source: heed::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "denied",
+            )),
+        };
+        let rendered = control.to_string();
+        assert_eq!(rendered.lines().count(), 1, "{rendered:?}");
+        assert!(!rendered.chars().any(needs_escape), "{rendered:?}");
+        assert!(rendered.contains(r"/tmp/store\nforged\u{202e}/lmdb"));
+
+        let uid_error = StorageError::EffectiveUid {
+            path: std::path::PathBuf::from("/proc/self/status"),
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        };
+        assert_eq!(
+            uid_error.to_string(),
+            "failed to read effective uid from /proc/self/status: denied"
+        );
+
+        let create_error = StorageError::CreateDirectory {
+            path: std::path::PathBuf::from("/tmp/store\nforged\u{202e}/lmdb"),
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        };
+        let create_rendered = create_error.to_string();
+        assert_eq!(create_rendered.lines().count(), 1, "{create_rendered:?}");
+        assert!(
+            !create_rendered.chars().any(needs_escape),
+            "{create_rendered:?}"
+        );
+        assert!(create_rendered.contains(r"/tmp/store\nforged\u{202e}/lmdb"));
     }
 }
