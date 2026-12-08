@@ -43,7 +43,9 @@ non-directories, foreign owners (read from raw `/proc/self/status` bytes validat
 but cannot be read or parsed), and any group or other access bits (`mode & 0o077 != 0`) are
 **refused** rather than silently `chmod`ed. Refusal avoids adopting a pre-placed directory and
 works uniformly on read-only `open_existing`. Displayed paths escape control, line-separator,
-and bidi override characters via `EscapedPath`. `migrate pg-to-lmdb` shares `verify_existing_store_dir_for`,
+and bidi override characters via `EscapedPath`, and on Unix walk the path as bytes so invalid
+UTF-8 renders as `\xNN` rather than `U+FFFD` — two distinct directories must never draw the
+same refusal line. `migrate pg-to-lmdb` shares `verify_existing_store_dir_for`,
 `effective_uid`, `probe_path`, and `EscapedPath` while keeping its `0o022` check on `--target`,
 its ancestor walk, and its directory pin. Special mode bits such as an inherited setgid bit
 (`02700`) remain accepted when group and other carry no access bits. Deliberate limits:

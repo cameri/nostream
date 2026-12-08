@@ -6,6 +6,9 @@ use std::path::Path;
 use thiserror::Error;
 
 /// Formats a path with control, line-separator, and bidi override characters escaped.
+///
+/// On Unix the path is walked as bytes, so invalid UTF-8 is escaped as `\xNN` instead of
+/// collapsing to `U+FFFD`: two distinct directories must never render alike in a refusal.
 #[derive(Debug, Clone, Copy)]
 pub struct EscapedPath<'a>(pub &'a Path);
 
@@ -23,16 +26,37 @@ fn needs_escape(ch: char) -> bool {
         )
 }
 
+fn write_escaped_char(formatter: &mut fmt::Formatter<'_>, ch: char) -> fmt::Result {
+    if needs_escape(ch) {
+        write!(formatter, "{}", ch.escape_default())
+    } else {
+        write!(formatter, "{ch}")
+    }
+}
+
 impl fmt::Display for EscapedPath<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for ch in self.0.to_string_lossy().chars() {
-            if needs_escape(ch) {
-                write!(formatter, "{}", ch.escape_default())?;
-            } else {
-                write!(formatter, "{ch}")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+
+            for chunk in self.0.as_os_str().as_bytes().utf8_chunks() {
+                for ch in chunk.valid().chars() {
+                    write_escaped_char(formatter, ch)?;
+                }
+                for byte in chunk.invalid() {
+                    write!(formatter, "\\x{byte:02x}")?;
+                }
             }
+            Ok(())
         }
-        Ok(())
+        #[cfg(not(unix))]
+        {
+            for ch in self.0.to_string_lossy().chars() {
+                write_escaped_char(formatter, ch)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -407,5 +431,27 @@ mod tests {
             "{create_rendered:?}"
         );
         assert!(create_rendered.contains(r"/tmp/store\nforged\u{202e}/lmdb"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn escaped_path_keeps_two_invalid_byte_paths_distinct() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let one = EscapedPath(Path::new(OsStr::from_bytes(b"/tmp/store\xff/lmdb")));
+        let other = EscapedPath(Path::new(OsStr::from_bytes(b"/tmp/store\xfe/lmdb")));
+
+        assert_eq!(one.to_string(), r"/tmp/store\xff/lmdb");
+        assert_eq!(other.to_string(), r"/tmp/store\xfe/lmdb");
+        assert_ne!(
+            one.to_string(),
+            other.to_string(),
+            "lossy rendering would make two distinct directories indistinguishable"
+        );
+        assert!(
+            !one.to_string().chars().any(char::is_control),
+            "an invalid byte must not reach the terminal raw"
+        );
     }
 }
