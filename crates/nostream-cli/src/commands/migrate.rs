@@ -620,12 +620,28 @@ fn sum_words(limbs: &mut [u64; 4], words: &[[u8; 8]]) {
 fn operator_message(message: String, root: &Path, target: &Path) -> String {
     let escaped_root = nostream_storage::error::EscapedPath(root).to_string();
     let escaped_target = nostream_storage::error::EscapedPath(target).to_string();
-    let translated = message.replace(&escaped_root, &escaped_target);
     let raw_root = root.display().to_string();
     if raw_root == escaped_root {
-        translated
-    } else {
-        translated.replace(&raw_root, &escaped_target)
+        return message.replace(&escaped_root, &escaped_target);
+    }
+    // One left-to-right pass over the original. A message may carry either spelling of the
+    // root, and a root ending in a literal backslash makes the raw spelling a prefix of the
+    // escaped one — so the longest spelling wins at each position and nothing already
+    // replaced is ever scanned again. Replacing twice would double that backslash.
+    let mut rewritten = String::with_capacity(message.len());
+    let mut rest = message.as_str();
+    loop {
+        let next = [escaped_root.as_str(), raw_root.as_str()]
+            .iter()
+            .filter_map(|needle| Some((rest.find(needle)?, needle.len())))
+            .min_by_key(|(at, len)| (*at, usize::MAX - len));
+        let Some((at, len)) = next else {
+            rewritten.push_str(rest);
+            return rewritten;
+        };
+        rewritten.push_str(&rest[..at]);
+        rewritten.push_str(&escaped_target);
+        rest = &rest[at + len..];
     }
 }
 
@@ -1521,6 +1537,27 @@ mod tests {
                 && !sync_rendered.contains("/proc/self/fd"),
             "{sync_rendered:?}"
         );
+    }
+
+    #[test]
+    fn operator_message_translates_a_root_with_a_literal_backslash_once() {
+        // No procfs: the root is the operator's own path, so both spellings overlap — the raw
+        // `/tmp/backup\` is a prefix of the escaped `/tmp/backup\\`. A second pass would match
+        // that prefix inside the already-translated text and leave three backslashes.
+        let root = Path::new("/tmp/backup\\");
+        let translated = operator_message(
+            "/tmp/backup\\\\/lmdb: has mode 0755: the store directory must admit no group or \
+             other access (0700)"
+                .to_owned(),
+            root,
+            root,
+        );
+        assert_eq!(
+            translated,
+            "/tmp/backup\\\\/lmdb: has mode 0755: the store directory must admit no group or \
+             other access (0700)"
+        );
+        assert!(!translated.contains(r"\\\"), "{translated:?}");
     }
 
     /// The directory's owner decides whether it can be swapped for another one, and it is
