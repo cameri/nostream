@@ -585,6 +585,21 @@ describe('PeeringBuyerService', () => {
     expect(invoiceRepository.listStalePaying).to.have.been.calledOnce
   })
 
+  it('continues the pass when a wallet lookup never answers', async () => {
+    const clock = sandbox.useFakeTimers({ now: now.getTime() })
+    invoiceRepository.listStalePaying.resolves([
+      invoice({ status: PeeringInvoiceStatus.PAYING }),
+    ])
+    paymentsService.getInvoiceFromPaymentsProcessor = sandbox.stub().returns(new Promise(() => undefined))
+
+    const recovering = service.recover(now)
+    await clock.tickAsync(10_000)
+
+    expect(await recovering).to.equal(0)
+    expect(invoiceRepository.transitionStale).not.to.have.been.called
+    expect(invoiceRepository.update).not.to.have.been.called
+  })
+
   it('still records a payment when the notification outbox fails', async () => {
     notificationOutboxRepository.enqueue.rejects(new Error('outbox down'))
 

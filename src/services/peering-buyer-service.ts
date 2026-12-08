@@ -6,7 +6,7 @@ import {
   PaymentsProcessorOutcomeUnknownError,
 } from '../@types/clients'
 import { Event } from '../@types/event'
-import { InvoiceStatus } from '../@types/invoice'
+import { Invoice, InvoiceStatus } from '../@types/invoice'
 import { OperatorNotificationEventType } from '../@types/operator-notifications'
 import {
   PeeringAdvertisement,
@@ -41,6 +41,7 @@ import {
 const logger = createLogger('peering-buyer-service')
 
 const RECOVERY_PAGE_SIZE = 100
+const RECOVERY_LOOKUP_TIMEOUT_MS = 10_000
 
 const tagValues = (event: Event, name: string): string[] =>
   event.tags.filter((tag) => tag[0] === name && typeof tag[1] === 'string').map((tag) => tag[1])
@@ -318,12 +319,34 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     return changed
   }
 
+  /**
+   * A processor that never answers must not hold the shared recovery pass.
+   * Rejecting here reaches recoverInvoice's catch, which leaves the invoice
+   * unchanged in PAYING so the pass can continue and clear.
+   */
+  private async lookupInvoiceForRecovery(invoice: PeeringInvoice): Promise<Partial<Invoice>> {
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([
+        this.paymentsService.getInvoiceFromPaymentsProcessor(invoice.paymentHash, 'outgoing'),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`peering invoice lookup timed out after ${RECOVERY_LOOKUP_TIMEOUT_MS}ms`)),
+            RECOVERY_LOOKUP_TIMEOUT_MS,
+          )
+          timer.unref()
+        }),
+      ])
+    } finally {
+      if (timer) {
+        clearTimeout(timer)
+      }
+    }
+  }
+
   private async recoverInvoice(invoice: PeeringInvoice, now: Date): Promise<PeeringInvoice> {
     try {
-      const result = await this.paymentsService.getInvoiceFromPaymentsProcessor(
-        invoice.paymentHash,
-        'outgoing',
-      )
+      const result = await this.lookupInvoiceForRecovery(invoice)
       if (result.status === InvoiceStatus.COMPLETED) {
         const paid = invoice.paymentAttemptId
           ? await this.invoiceRepository.transitionAttempt(
