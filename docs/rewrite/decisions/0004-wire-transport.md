@@ -154,6 +154,15 @@ Refusal yields `limited`, which is precisely the outcome a flooding client is tr
 escape, so it is strictly safer; the cost is that a brand-new key is limited while the
 store is full.
 
+**Amended by #1189** (ADR 0029, D27–D30): the ceiling is per prefix per store from here on.
+A key is refused only when its own address network holds `MAX_STORE_KEYS` live keys — a `/64`
+for an IPv6 address, a `/24` for an IPv4 one, the embedded `/24` for a v4-mapped address, and
+the whole key where the key's leading segment is not an address — and the store tracks at
+most `MAX_STORE_KEYS` live prefixes. Refuse-rather-displace stands; nothing else below moves
+except the arithmetic it spells out, which reads per prefix: one prefix's full sliding store
+is 65,536 × 720 entries, and a store's formal ceiling is that times the prefixes it tracks
+(`0029-rate-limiter-per-prefix-bound.md`).
+
 Two limits worth recording rather than discovering in production:
 
 - **The ceiling bounds keys, not bytes.** It is per store, and there are four stores. The
