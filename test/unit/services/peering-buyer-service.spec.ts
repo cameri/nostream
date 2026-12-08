@@ -87,6 +87,7 @@ describe('PeeringBuyerService', () => {
         invoice({ ...changes, status: to, paymentAttemptId: attemptId }),
       ),
       list: sandbox.stub().resolves([]),
+      listStalePaying: sandbox.stub().resolves([]),
       reserveBudget: sandbox.stub().resolves(250_000_000n),
       releaseBudget: sandbox.stub().resolves(),
       listBudgets: sandbox.stub().resolves([]),
@@ -428,7 +429,7 @@ describe('PeeringBuyerService', () => {
   })
 
   it('recovers a paying invoice from the wallet result', async () => {
-    invoiceRepository.list.resolves([invoice({ status: PeeringInvoiceStatus.PAYING })])
+    invoiceRepository.listStalePaying.resolves([invoice({ status: PeeringInvoiceStatus.PAYING })])
     paymentsService.getInvoiceFromPaymentsProcessor = sandbox.stub().resolves({ status: 'completed' })
 
     expect(await service.recover(now)).to.equal(1)
@@ -447,7 +448,7 @@ describe('PeeringBuyerService', () => {
   })
 
   it('releases and holds a paying invoice the wallet reports expired', async () => {
-    invoiceRepository.list.resolves([
+    invoiceRepository.listStalePaying.resolves([
       invoice({
         status: PeeringInvoiceStatus.PAYING,
         autoPaid: true,
@@ -487,7 +488,7 @@ describe('PeeringBuyerService', () => {
   })
 
   it('leaves a newer attempt alone when an old recovery finds the invoice expired', async () => {
-    invoiceRepository.list.resolves([
+    invoiceRepository.listStalePaying.resolves([
       invoice({
         status: PeeringInvoiceStatus.PAYING,
         paymentAttemptId: 'attempt-1',
@@ -509,7 +510,7 @@ describe('PeeringBuyerService', () => {
   })
 
   it('releases the windows returned by the claim, not the stale snapshot', async () => {
-    invoiceRepository.list.resolves([
+    invoiceRepository.listStalePaying.resolves([
       invoice({ status: PeeringInvoiceStatus.PAYING, paymentAttemptId: 'attempt-1' }),
     ])
     paymentsService.getInvoiceFromPaymentsProcessor = sandbox.stub().resolves({ status: 'expired' })
@@ -532,7 +533,7 @@ describe('PeeringBuyerService', () => {
       budgetPeriodStart: now,
       budgetPeriodEnd: new Date(now.getTime() + 60_000),
     })
-    invoiceRepository.list.resolves([snapshot])
+    invoiceRepository.listStalePaying.resolves([snapshot])
     paymentsService.getInvoiceFromPaymentsProcessor = sandbox.stub().resolves({ status: 'expired' })
     invoiceRepository.transitionStale.onFirstCall().resolves(
       invoice({
@@ -546,6 +547,27 @@ describe('PeeringBuyerService', () => {
     expect(await service.recover(now)).to.equal(1)
     expect(await service.recover(now)).to.equal(0)
     expect(invoiceRepository.releaseBudget).to.have.been.calledOnce
+  })
+
+  it('reconciles every stale paying invoice when more than 100 are stuck', async () => {
+    const stale = Array.from({ length: 101 }, (_, index) =>
+      invoice({
+        paymentHash: `stale-${index.toString().padStart(3, '0')}`,
+        status: PeeringInvoiceStatus.PAYING,
+        paymentActivityAt: new Date(now.getTime() - 3_600_000 - index * 1_000),
+      }),
+    )
+    invoiceRepository.listStalePaying.onFirstCall().resolves(stale.slice(0, 100))
+    invoiceRepository.listStalePaying.onSecondCall().resolves(stale.slice(100))
+    paymentsService.getInvoiceFromPaymentsProcessor = sandbox.stub().resolves({ status: 'expired' })
+
+    expect(await service.recover(now)).to.equal(101)
+
+    expect(invoiceRepository.listStalePaying).to.have.been.calledTwice
+    expect(invoiceRepository.listStalePaying.secondCall.args[2]).to.deep.equal({
+      paymentActivityAt: stale[99].paymentActivityAt,
+      paymentHash: stale[99].paymentHash,
+    })
   })
 
   it('still records a payment when the notification outbox fails', async () => {

@@ -15,7 +15,11 @@ import {
   PeeringInvoiceReason,
   PeeringInvoiceStatus,
 } from '../@types/peering'
-import { INotificationOutboxRepository, IPeeringInvoiceRepository } from '../@types/repositories'
+import {
+  INotificationOutboxRepository,
+  IPeeringInvoiceRepository,
+  PeeringInvoiceCursor,
+} from '../@types/repositories'
 import { IPaymentsService, IPeeringBuyerService } from '../@types/services'
 import { PeeringPeer, Settings } from '../@types/settings'
 import { EventKinds, EventTags } from '../constants/base'
@@ -35,6 +39,8 @@ import {
 } from '../utils/peering-billing'
 
 const logger = createLogger('peering-buyer-service')
+
+const RECOVERY_PAGE_SIZE = 100
 
 const tagValues = (event: Event, name: string): string[] =>
   event.tags.filter((tag) => tag[0] === name && typeof tag[1] === 'string').map((tag) => tag[1])
@@ -261,14 +267,38 @@ export class PeeringBuyerService implements IPeeringBuyerService {
   }
 
   public async recover(now = new Date()): Promise<number> {
-    const paying = await this.invoiceRepository.list([PeeringInvoiceStatus.PAYING], 100)
+    const staleBefore = new Date(now.getTime() - PEERING_PAYMENT_SETTLE_GRACE_SECONDS * 1000)
     let changed = 0
+    let cursor: PeeringInvoiceCursor | undefined
 
-    for (const invoice of paying) {
-      const recovered = await this.recoverInvoice(invoice, now)
-      if (recovered.status !== invoice.status) {
-        changed++
+    for (;;) {
+      const paying = await this.invoiceRepository.listStalePaying(staleBefore, RECOVERY_PAGE_SIZE, cursor)
+
+      for (const invoice of paying) {
+        const recovered = await this.recoverInvoice(invoice, now)
+        if (recovered.status !== invoice.status) {
+          changed++
+        }
       }
+
+      const last = paying[paying.length - 1]
+      if (paying.length < RECOVERY_PAGE_SIZE || !last) {
+        break
+      }
+
+      const next: PeeringInvoiceCursor = {
+        paymentActivityAt: last.paymentActivityAt ?? null,
+        paymentHash: last.paymentHash,
+      }
+      const activity = next.paymentActivityAt?.getTime() ?? null
+      const previousActivity = cursor?.paymentActivityAt?.getTime() ?? null
+      if (cursor && cursor.paymentHash === next.paymentHash && previousActivity === activity) {
+        // A page that cannot advance would otherwise hold this pass forever.
+        logger.warn('peering recovery page did not advance past %s', next.paymentHash)
+        break
+      }
+
+      cursor = next
     }
 
     return changed

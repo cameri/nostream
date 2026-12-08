@@ -133,6 +133,16 @@ export interface IPeeringAttestationRepository {
   save(attestation: PeeringAttestation, client?: DatabaseClient): Promise<PeeringAttestation>
 }
 
+/**
+ * The last row a page of stale paying invoices ended on. Pages are ordered by
+ * `(payment_activity_at, payment_hash)` with null activity first, and the next
+ * one starts strictly after this.
+ */
+export interface PeeringInvoiceCursor {
+  paymentActivityAt: Date | null
+  paymentHash: string
+}
+
 export interface IPeeringInvoiceRepository {
   /** Inserts once per payment hash; returns the stored row and whether it was new. */
   insertIfNew(invoice: PeeringInvoice, client?: DatabaseClient): Promise<{ inserted: boolean; invoice: PeeringInvoice }>
@@ -195,6 +205,11 @@ export interface IPeeringInvoiceRepository {
     client?: DatabaseClient,
   ): Promise<PeeringInvoice | undefined>
   list(statuses?: PeeringInvoiceStatus[], limit?: number): Promise<PeeringInvoice[]>
+  /**
+   * One page of PAYING invoices idle since `staleBefore`, oldest activity first.
+   * Pass the last row of a page as `after` to continue.
+   */
+  listStalePaying(staleBefore: Date, limit: number, after?: PeeringInvoiceCursor): Promise<PeeringInvoice[]>
   /** Atomically adds `amount` when the resulting spend stays inside `limit`. */
   reserveBudget(
     scope: string,
