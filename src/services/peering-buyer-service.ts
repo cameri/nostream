@@ -74,6 +74,8 @@ interface ReserveResult {
 }
 
 export class PeeringBuyerService implements IPeeringBuyerService {
+  private recoveryPass?: Promise<number>
+
   public constructor(
     private readonly dbClient: DatabaseClient,
     private readonly invoiceRepository: IPeeringInvoiceRepository,
@@ -266,7 +268,19 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     return claimed
   }
 
-  public async recover(now = new Date()): Promise<number> {
+  public recover(now = new Date()): Promise<number> {
+    if (this.recoveryPass) {
+      return this.recoveryPass
+    }
+
+    this.recoveryPass = this.runRecovery(now).finally(() => {
+      this.recoveryPass = undefined
+    })
+
+    return this.recoveryPass
+  }
+
+  private async runRecovery(now: Date): Promise<number> {
     const staleBefore = new Date(now.getTime() - PEERING_PAYMENT_SETTLE_GRACE_SECONDS * 1000)
     let changed = 0
     let cursor: PeeringInvoiceCursor | undefined

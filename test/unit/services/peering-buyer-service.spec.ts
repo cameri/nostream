@@ -570,6 +570,21 @@ describe('PeeringBuyerService', () => {
     })
   })
 
+  it('runs one recovery pass at a time', async () => {
+    let resolvePage!: (rows: PeeringInvoice[]) => void
+    const page = new Promise<PeeringInvoice[]>((resolve) => {
+      resolvePage = resolve
+    })
+    invoiceRepository.listStalePaying.onFirstCall().returns(page)
+
+    const first = service.recover(now)
+    const second = service.recover(now)
+    resolvePage([])
+
+    expect(await Promise.all([first, second])).to.deep.equal([0, 0])
+    expect(invoiceRepository.listStalePaying).to.have.been.calledOnce
+  })
+
   it('still records a payment when the notification outbox fails', async () => {
     notificationOutboxRepository.enqueue.rejects(new Error('outbox down'))
 
