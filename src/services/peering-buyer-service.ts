@@ -120,6 +120,19 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     const invoice = stored.invoice
 
     if (!stored.inserted) {
+      if (stored.peerMismatch || event.pubkey.toLowerCase() !== invoice.peerPubkey.toLowerCase()) {
+        logger.warn(
+          'peer %s republished payment hash %s owned by %s',
+          peerPubkey,
+          invoice.paymentHash,
+          invoice.peerPubkey,
+        )
+        // The unique key is the payment hash, so this cannot become a second
+        // row. Hold the existing invoice only while it is still undecided; a
+        // paid or in-flight invoice must not be disturbed by another peer.
+        return this.hold(invoice, PeeringInvoiceReason.UNKNOWN_PEER, [PeeringInvoiceStatus.RECEIVED])
+      }
+
       return invoice.status === PeeringInvoiceStatus.PAYING ? this.recoverInvoice(invoice, now) : invoice
     }
 
