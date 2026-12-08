@@ -16,6 +16,7 @@
 //! scripts set (`ewma-rate-limiter.ts:22`, `sliding-window-rate-limiter.ts:43`).
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 
 use nostream_config::settings::{
@@ -151,13 +152,15 @@ struct SlidingEntry {
     step: u64,
 }
 
-/// The most keys one store holds.
+/// The most live keys one store holds per prefix, and the most prefixes it tracks.
 ///
-/// A key that arrives when the store is full is **refused**, and its hit counts as limited:
-/// displacement would let a client that mints keys free a live key — its own, or a third
-/// party's — and a refusal yields `limited`, which is the outcome a flooding client is trying
-/// to escape. Every level has a store of its own, so a flood at one level cannot fill
-/// another's.
+/// A key that arrives when its own prefix is at the ceiling — or when the store already
+/// tracks this many prefixes — is **refused**, and its hit counts as limited: displacement
+/// would let a client that mints keys free a live key — its own, or a third party's — and a
+/// refusal yields `limited`, which is the outcome a flooding client is trying to escape. The
+/// bound is per prefix, so one network's key minting cannot spend the keys the clients behind
+/// another network share (ADR 0029). Every level has a store of its own, so a flood at one
+/// level cannot fill another's.
 pub const MAX_STORE_KEYS: usize = 65_536;
 
 /// How often a store reclaims keys, as a floor on how often one pass may run.
@@ -176,11 +179,74 @@ pub const MAX_STORE_KEYS: usize = 65_536;
 /// weigh before adding a fifth store or chunking the pass.
 pub const SWEEP_INTERVAL_MS: u64 = 1_000;
 
+/// The IPv6 prefix a key is bounded by: its first 64 bits, the smallest network normally
+/// delegated to one host (ADR 0029, D28).
+const IPV6_PREFIX_BITS: usize = 64;
+
+/// The IPv4 prefix a key is bounded by: its first 24 bits (ADR 0029, D28).
+const IPV4_PREFIX_BITS: usize = 24;
+
+/// The prefix a store bounds `key` by (ADR 0029, D28).
+///
+/// The key's leading run of colon-separated segments in which every character is a hex digit
+/// or a dot is exactly its address segment in every shipped shape: each word that follows it
+/// — `connection`, `message`, `events`, `invites`, `admin-<scope>`, a frame class — carries a
+/// character outside that alphabet. The run is then parsed as an address:
+///
+/// - an IPv6 address is bounded by its first 64 bits, a `/64`;
+/// - an IPv4 address by its first 24 bits, a `/24`;
+/// - the IPv4-mapped `::ffff:a.b.c.d` by its **embedded IPv4 `/24`**, never the all-zero
+///   `/64` its first 64 bits give — the mapped and unmapped spellings of one address land in
+///   the same prefix;
+/// - anything that does not parse — a pubkey, or the admin's verbatim `remoteIpHeader` value
+///   — is the whole key, verbatim. It carries its level word, so it cannot collide with an
+///   address-derived prefix, and two distinct keys never share a prefix this way.
+///
+/// It never panics: it is string and address arithmetic with nothing to index.
+pub fn key_prefix(key: &str) -> String {
+    let address = key
+        .split(':')
+        .take_while(|segment| {
+            segment
+                .chars()
+                .all(|character| character.is_ascii_hexdigit() || character == '.')
+        })
+        .collect::<Vec<_>>()
+        .join(":");
+
+    match address.parse::<IpAddr>() {
+        Ok(IpAddr::V6(address)) => match address.to_ipv4_mapped() {
+            Some(embedded) => ipv4_prefix(embedded),
+            None => {
+                let bits = address.octets();
+                let keep = IPV6_PREFIX_BITS / 8;
+                let mut network = [0u8; 16];
+                network[..keep].copy_from_slice(&bits[..keep]);
+                format!("{}/{}", Ipv6Addr::from(network), IPV6_PREFIX_BITS)
+            }
+        },
+        Ok(IpAddr::V4(address)) => ipv4_prefix(address),
+        Err(_) => key.to_owned(),
+    }
+}
+
+/// The `/24` `address` sits in.
+fn ipv4_prefix(address: Ipv4Addr) -> String {
+    let bits = address.octets();
+    let keep = IPV4_PREFIX_BITS / 8;
+    let mut network = [0u8; 4];
+    network[..keep].copy_from_slice(&bits[..keep]);
+    format!("{}/{}", Ipv4Addr::from(network), IPV4_PREFIX_BITS)
+}
+
 /// A keyed store with the TTL the capture's Redis sets: expired keys are reclaimed, and the
 /// map is capped so no client-chosen key can grow it without bound.
 #[derive(Debug)]
 struct Store<V> {
     entries: HashMap<String, V>,
+    /// How many live keys each prefix holds (ADR 0029, D29). A prefix leaves the map when its
+    /// count reaches zero, so the map's length is the number of live prefixes.
+    prefixes: HashMap<String, usize>,
     next_sweep_ms: u64,
 }
 
@@ -188,6 +254,7 @@ impl<V> Store<V> {
     fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            prefixes: HashMap::new(),
             next_sweep_ms: 0,
         }
     }
@@ -197,20 +264,52 @@ impl<V> Store<V> {
     /// The sweep runs at most once per [`SWEEP_INTERVAL_MS`], however long the caller's
     /// window is — so a store at its ceiling costs one pass per interval and not one per
     /// refused hit, which a client that floods keys would otherwise buy with every message.
-    /// The pass is what prefers a lapsed key over a live one; a store still full after it
-    /// refuses the new key rather than displacing a live one, and `false` is the caller's cue
-    /// to answer the hit as limited.
+    /// The pass is what prefers a lapsed key over a live one; after it, a key is refused only
+    /// when its own prefix holds [`MAX_STORE_KEYS`] live keys — or, for a prefix the store
+    /// does not track yet, when it already tracks that many prefixes (ADR 0029, D27 and
+    /// D29). A refused key is never a displaced one, and `false` is the caller's cue to
+    /// answer the hit as limited.
     fn admit(&mut self, key: &str, now_ms: u64, is_live: impl Fn(&V) -> bool) -> bool {
         if now_ms >= self.next_sweep_ms {
             self.sweep(now_ms, is_live);
         }
 
-        self.entries.contains_key(key) || self.entries.len() < MAX_STORE_KEYS
+        if self.entries.contains_key(key) {
+            return true;
+        }
+
+        match self.prefixes.get(&key_prefix(key)) {
+            Some(&count) => count < MAX_STORE_KEYS,
+            None => self.prefixes.len() < MAX_STORE_KEYS,
+        }
     }
 
-    /// One pass over the map, dropping every entry past its own window.
+    /// Records `value` under `key`, counting the key's prefix when the entry is new: the
+    /// count follows what the map holds, not what `admit` let through, so a strategy that
+    /// refuses a hit without recording it spends no prefix (ADR 0029, D29).
+    fn record(&mut self, key: &str, value: V) {
+        if self.entries.insert(key.to_owned(), value).is_none() {
+            *self.prefixes.entry(key_prefix(key)).or_insert(0) += 1;
+        }
+    }
+
+    /// One pass over the map, dropping every entry past its own window and the prefix count
+    /// of each key it reclaims, so a lapsed prefix leaves the map with the last key it held.
     fn sweep(&mut self, now_ms: u64, is_live: impl Fn(&V) -> bool) {
-        self.entries.retain(|_, value| is_live(value));
+        let prefixes = &mut self.prefixes;
+        self.entries.retain(|key, value| {
+            let live = is_live(value);
+            if !live {
+                let prefix = key_prefix(key);
+                if let Some(count) = prefixes.get_mut(&prefix) {
+                    *count = count.saturating_sub(1);
+                }
+                if prefixes.get(&prefix).is_some_and(|count| *count == 0) {
+                    prefixes.remove(&prefix);
+                }
+            }
+            live
+        });
         self.next_sweep_ms = now_ms.saturating_add(SWEEP_INTERVAL_MS);
     }
 }
@@ -284,15 +383,19 @@ impl SlidingWindowRateLimiter {
             return Ok(true);
         }
 
-        let sliding = store
-            .entries
-            .entry(key.to_owned())
-            .or_insert_with(|| SlidingKey {
-                period_ms: config.period_ms,
-                entries: Vec::new(),
-            });
-        sliding.period_ms = config.period_ms;
-        sliding.entries.push(SlidingEntry { at_ms: now, step });
+        if let Some(sliding) = store.entries.get_mut(key) {
+            sliding.period_ms = config.period_ms;
+            sliding.entries.push(SlidingEntry { at_ms: now, step });
+        } else {
+            *store.prefixes.entry(key_prefix(key)).or_insert(0) += 1;
+            store.entries.insert(
+                key.to_owned(),
+                SlidingKey {
+                    period_ms: config.period_ms,
+                    entries: vec![SlidingEntry { at_ms: now, step }],
+                },
+            );
+        }
 
         Ok(false)
     }
@@ -370,7 +473,7 @@ impl EwmaRateLimiter {
         if !store.admit(key, now, |entry| {
             now.saturating_sub(entry.at_ms) < entry.ttl_ms
         }) {
-            // A full store of live keys refuses the new one, and the refusal is the verdict.
+            // A prefix full of live keys refuses the new one, and the refusal is the verdict.
             return Ok(true);
         }
 
@@ -387,8 +490,8 @@ impl EwmaRateLimiter {
         let lambda = std::f64::consts::LN_2 / config.period_ms as f64;
         let rate = old_rate * (-lambda * delta_t).exp() + step as f64;
 
-        store.entries.insert(
-            key.to_owned(),
+        store.record(
+            key,
             EwmaEntry {
                 rate,
                 at_ms: now,

@@ -24,7 +24,7 @@ use nostream_core::{Event, Kind, KindSelector, Pubkey};
 use nostream_relay::error::RelayError;
 use nostream_relay::limits::{
     EwmaRateLimiter, Limiter, MAX_STORE_KEYS, MessageClass, RateLimitConfig, RateLimits,
-    SlidingWindowRateLimiter, backoff_ms, kind_selector_matches,
+    SlidingWindowRateLimiter, backoff_ms, key_prefix, kind_selector_matches,
 };
 use nostream_relay::testing::{FailingLimiter, Fixture, settings};
 
@@ -381,26 +381,88 @@ fn an_expired_ewma_key_is_reclaimed_instead_of_kept_for_the_process_lifetime() {
 }
 
 #[test]
-fn a_flood_of_new_keys_never_grows_a_store_past_its_ceiling() {
+fn a_flood_from_one_prefix_does_not_refuse_another_prefix_s_client() {
     let (_, limiter) = sliding(BASE);
     let config = RateLimitConfig {
         period_ms: 1_000_000,
         rate: 3,
     };
 
+    // One /64 mints the whole bound — 65,536 live keys — as `::0` … `::ffff`. Hex, because a
+    // decimal group above `ffff` is not a hextet and would land whole-key prefixes instead.
     for index in 0..MAX_STORE_KEYS {
-        assert!(!hit(&limiter, &format!("k{index}"), 1, &config));
+        assert!(!hit(
+            &limiter,
+            &format!("2001:db8:1::{index:x}"),
+            1,
+            &config
+        ));
     }
 
-    // Past the ceiling every new key is refused, and the refusal is the verdict: a client
-    // cannot make room by minting keys, and it cannot reach the store by pretending the
-    // refusal did not happen.
-    for index in MAX_STORE_KEYS..(MAX_STORE_KEYS + 1_000) {
-        assert!(hit(&limiter, &format!("k{index}"), 1, &config));
-    }
+    // The prefix is spent: the next key from it is still refused, and the refusal is the
+    // verdict — a client cannot make room by minting keys.
+    assert!(hit(&limiter, "2001:db8:1::1:0", 1, &config));
+    assert_eq!(limiter.len("2001:db8:1::1:0"), 0);
 
-    assert_eq!(limiter.key_count(), MAX_STORE_KEYS);
-    assert_eq!(limiter.len(&format!("k{}", MAX_STORE_KEYS + 1)), 0);
+    // A client from another /64 was never in this prefix's way: it is admitted, and its hit
+    // is recorded.
+    assert!(!hit(&limiter, "2001:db8:2::7", 1, &config));
+    assert_eq!(limiter.len("2001:db8:2::7"), 1);
+}
+
+#[test]
+fn the_prefix_is_the_address_network_a_key_is_bounded_by() {
+    // An IPv6 key is bounded by its first 64 bits.
+    let prefix = key_prefix("2001:db8:1::5:connection:60000");
+    assert_eq!(prefix, "2001:db8:1::/64");
+    assert_eq!(key_prefix("2001:db8:1::99:connection:1000"), prefix);
+    assert_eq!(key_prefix("2001:db8:1::1"), prefix);
+    assert_ne!(key_prefix("2001:db8:2::5"), prefix);
+
+    // An IPv4 key is bounded by its first 24 bits — a /24: two addresses in one network
+    // share a prefix, and another network does not.
+    let prefix = key_prefix("10.1.2.3:connection:1000");
+    assert_eq!(prefix, "10.1.2.0/24");
+    assert_eq!(key_prefix("10.1.2.99:connection:1000"), prefix);
+    assert_eq!(key_prefix("10.1.2.99"), prefix);
+    assert_ne!(key_prefix("10.1.3.1:connection:1000"), prefix);
+
+    // The mapped spelling of one address is its embedded IPv4's /24, never the all-zero /64
+    // its first 64 bits give: a mapped and an unmapped client share one prefix.
+    assert_eq!(key_prefix("::ffff:10.1.2.3:admin-login:900000"), prefix);
+    assert_eq!(key_prefix("10.1.2.3:admin-login:900000"), prefix);
+    assert_ne!(
+        key_prefix("::ffff:10.1.2.3:admin-login:900000"),
+        key_prefix("::ffff:10.1.3.3:admin-login:900000")
+    );
+}
+
+#[test]
+fn a_key_that_is_not_an_address_is_its_own_prefix_verbatim() {
+    // A run that does not parse is not a prefix; the whole key is, level word and all, so it
+    // cannot collide with the /24 of a key that does.
+    assert_eq!(
+        key_prefix("1.2.3:connection:60000"),
+        "1.2.3:connection:60000"
+    );
+    assert_eq!(key_prefix("1.2.3"), "1.2.3");
+    assert_ne!(key_prefix("1.2.3:connection:60000"), key_prefix("1.2.3"));
+    assert_ne!(
+        key_prefix("1.2.3:connection:60000"),
+        key_prefix("1.2.3.4:connection:60000")
+    );
+
+    // A pubkey is not an address, so an event key is its own prefix.
+    let key = format!("{}:events:60000", "ab".repeat(32));
+    assert_eq!(key_prefix(&key), key);
+
+    // The admin's verbatim `remoteIpHeader` value can be any string: two distinct values are
+    // two prefixes, and neither panics.
+    assert_ne!(
+        key_prefix("crafted-header:admin-login:900000"),
+        key_prefix("other-header:admin-login:900000")
+    );
+    assert_eq!(key_prefix("garbage"), "garbage");
 }
 
 #[test]
