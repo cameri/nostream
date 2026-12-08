@@ -17,3 +17,4 @@ commit.
 | 0027 | job 063 | `0027-admin-limiter-fail-closed` |
 | 0028 | job 064 | `0028-login-verification-wait` |
 | 0029 | job 062 | `0029-rate-limiter-per-prefix-bound` |
+| 0030 | job 066 | `0030-nip05-egress-embedding-forms` |
