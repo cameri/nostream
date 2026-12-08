@@ -48,7 +48,7 @@ pub mod repositories;
 #[cfg(feature = "lmdb")]
 pub use backend::LmdbEnv;
 pub use backend::data_dir;
-pub use error::StorageError;
+pub use error::{StorageError, StoreDirectoryIssue};
 #[cfg(feature = "lmdb")]
 pub use lmdb::{LmdbBackend, MapUsage};
 pub use opened::Repositories;

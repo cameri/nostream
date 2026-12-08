@@ -2763,17 +2763,25 @@ fn a_symlinked_target_is_refused() {
     let link = root.path().join("link");
     std::os::unix::fs::symlink(&real, &link).expect("the link is planted");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
-        .args(["migrate", "pg-to-lmdb", "--target"])
-        .arg(&link)
-        .env_clear()
-        .env("DB_URI", "not-a-url")
-        .output()
-        .expect("the binary runs");
+    let link_slash = std::path::PathBuf::from(format!("{}/", link.display()));
+    let link_dot = link.join(".");
+    for variant in [&link, &link_slash, &link_dot] {
+        let output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+            .args(["migrate", "pg-to-lmdb", "--target"])
+            .arg(variant)
+            .env_clear()
+            .env("DB_URI", "not-a-url")
+            .output()
+            .expect("the binary runs");
 
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("is a symlink"), "{stderr}");
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("is a symlink"),
+            "{}: {stderr}",
+            variant.display()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3350,7 +3358,14 @@ fn a_store_that_will_not_open_names_the_target_not_the_descriptor() {
     let target = directory.path().join("target");
     std::fs::create_dir(&target).expect("the target is created");
     let store = target.join("lmdb");
-    std::fs::create_dir(&store).expect("the store directory is made");
+    {
+        use std::os::unix::fs::DirBuilderExt;
+
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&store)
+            .expect("the store directory is made");
+    }
     std::fs::write(store.join("data.mdb"), b"not an lmdb file").expect("the file is written");
     // A complete manifest, so both pre-checks pass and the run reaches the store's open.
     write_manifest_fixture(&target, true);
@@ -3370,7 +3385,166 @@ fn a_store_that_will_not_open_names_the_target_not_the_descriptor() {
         "the failure names the store the operator named: {stderr}"
     );
     assert!(
+        stderr.contains("failed to open the lmdb environment at"),
+        "the failure must come from heed opening the invalid data.mdb, not an early directory refusal: {stderr}"
+    );
+    assert!(
         !stderr.contains("/proc/self/fd"),
         "and never the descriptor: {stderr}"
+    );
+}
+
+#[test]
+fn a_0755_store_child_under_a_0755_target_is_refused_before_contacting_the_source() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = directory.path().join("target");
+    std::fs::create_dir(&target).expect("create target");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod target 0755");
+    let store = target.join("lmdb");
+    std::fs::create_dir(&store).expect("create store child");
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod store 0755");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--target"])
+        .arg(&target)
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&store.display().to_string()) && stderr.contains("0755"),
+        "preflight must refuse the 0755 lmdb child before checking the source: {stderr}"
+    );
+    assert!(
+        !stderr.contains("DB_URI"),
+        "source validation must not supersede the store-directory refusal: {stderr}"
+    );
+
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod store 0700");
+    let control = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--target"])
+        .arg(&target)
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+    assert_eq!(control.status.code(), Some(1));
+    let control_stderr = String::from_utf8_lossy(&control.stderr);
+    assert!(
+        control_stderr.contains("DB_URI"),
+        "a 0755 parent with a 0700 lmdb child must pass preflight to source validation: {control_stderr}"
+    );
+
+    let newline_target = directory.path().join("target\nforged: ok");
+    let newline_store = newline_target.join("lmdb");
+    std::fs::create_dir_all(&newline_store).expect("create newline target");
+    std::fs::set_permissions(&newline_target, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod newline target 0755");
+    std::fs::set_permissions(&newline_store, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod newline store 0755");
+
+    let newline_output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--target"])
+        .arg(&newline_target)
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+    assert_eq!(newline_output.status.code(), Some(1));
+    let newline_stderr = String::from_utf8_lossy(&newline_output.stderr);
+    assert_eq!(newline_stderr.lines().count(), 1, "{newline_stderr:?}");
+    assert!(
+        newline_stderr.contains(r"target\nforged: ok/lmdb") && newline_stderr.contains("0755"),
+        "{newline_stderr:?}"
+    );
+
+    std::fs::set_permissions(&newline_target, std::fs::Permissions::from_mode(0o777))
+        .expect("chmod newline target 0777");
+    let parent_output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--target"])
+        .arg(&newline_target)
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+    assert_eq!(parent_output.status.code(), Some(1));
+    let parent_stderr = String::from_utf8_lossy(&parent_output.stderr);
+    assert_eq!(parent_stderr.lines().count(), 1, "{parent_stderr:?}");
+    assert!(
+        parent_stderr.contains(r"target\nforged: ok") && parent_stderr.contains("0777"),
+        "{parent_stderr:?}"
+    );
+
+    std::fs::set_permissions(&newline_target, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod newline target 0700");
+    std::fs::set_permissions(&newline_store, std::fs::Permissions::from_mode(0o700))
+        .expect("chmod newline store 0700");
+
+    let no_store_verify = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--verify", "--target"])
+        .arg(&newline_target)
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+    assert_eq!(no_store_verify.status.code(), Some(1));
+    let no_store_stdout = String::from_utf8_lossy(&no_store_verify.stdout);
+    assert_eq!(no_store_stdout.lines().count(), 1, "{no_store_stdout:?}");
+    assert!(
+        no_store_stdout.contains("No store at ")
+            && no_store_stdout.contains(r"target\nforged: ok/lmdb")
+            && no_store_stdout.contains(r"target\nforged: ok/migration-manifest.json"),
+        "{no_store_stdout:?}"
+    );
+
+    write_manifest_fixture(&newline_target, false);
+    let mut partial = manifest(&newline_target);
+    partial["tables"]["events"]["rows"] = json!(1);
+    std::fs::write(
+        newline_target.join("migration-manifest.json"),
+        serde_json::to_vec(&partial).expect("serialise partial manifest"),
+    )
+    .expect("write partial manifest");
+
+    let no_store_resume = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--target"])
+        .arg(&newline_target)
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+    assert_eq!(no_store_resume.status.code(), Some(1));
+    let no_store_stderr = String::from_utf8_lossy(&no_store_resume.stderr);
+    assert_eq!(no_store_stderr.lines().count(), 1, "{no_store_stderr:?}");
+    assert!(
+        no_store_stderr.contains("No store at ")
+            && no_store_stderr.contains(r"target\nforged: ok/lmdb")
+            && no_store_stderr.contains(r"target\nforged: ok/migration-manifest.json"),
+        "{no_store_stderr:?}"
+    );
+
+    std::fs::remove_file(newline_target.join("migration-manifest.json"))
+        .expect("remove partial manifest");
+    std::fs::write(newline_store.join("data.mdb"), b"").expect("create placeholder data.mdb");
+
+    let no_manifest = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--verify", "--target"])
+        .arg(&newline_target)
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+    assert_eq!(no_manifest.status.code(), Some(1));
+    let no_manifest_stdout = String::from_utf8_lossy(&no_manifest.stdout);
+    assert_eq!(
+        no_manifest_stdout.lines().count(),
+        1,
+        "{no_manifest_stdout:?}"
+    );
+    assert!(
+        no_manifest_stdout.contains("No manifest at ")
+            && no_manifest_stdout.contains(r"target\nforged: ok/migration-manifest.json"),
+        "{no_manifest_stdout:?}"
     );
 }
