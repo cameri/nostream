@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import axios, { AxiosError } from 'axios'
 import { z } from 'zod'
 
@@ -7,6 +8,7 @@ import { Nip11Result } from './types'
 
 const MAX_RESPONSE_BYTES = 256 * 1024
 const MAX_REDIRECTS = 1
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
 const nip11LimitationSchema = z
   .object({
@@ -47,8 +49,9 @@ export const isBlockedNip11Address = isBlockedAddress
 export const safeNip11Lookup = createSafeLookup('NIP-11')
 
 /**
- * Reject redirect targets that would turn relay probing into an SSRF primitive.
- * Mirrors the NIP-05 verification guard in src/utils/nip05.ts.
+ * Reject NIP-11 fetch targets that would turn relay probing into an SSRF primitive.
+ * Mirrors the NIP-05 verification guard in src/utils/nip05.ts. This only inspects the
+ * URL: assertSafeNip11Target also resolves the host before a request is made.
  */
 export const isNip11FetchTargetSafe = (targetUrl: string): boolean => {
   let parsed: URL
@@ -67,58 +70,104 @@ export const isNip11FetchTargetSafe = (targetUrl: string): boolean => {
     return false
   }
 
-  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (ipv4) {
-    const [a, b] = ipv4.slice(1, 3).map(Number)
-    if (
-      a === 10 ||
-      a === 127 ||
-      a === 0 ||
-      a >= 224 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    ) {
-      return false
-    }
+  // URL.hostname keeps the brackets around an IPv6 literal.
+  const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+
+  // NIP-11 fetch targets should be hostnames, so refuse IPv6 literals outright.
+  if (isIP(bareHost) === 6) {
+    return false
   }
 
-  // IPv6 literal: URL.hostname is unbracketed (e.g. "::1"); NIP-11 fetch targets should not be IP literals.
-  if (host.includes(':')) {
+  // Node skips `lookup` for an IP literal, so judge IPv4 literals against the shared blocklist here.
+  if (isIP(bareHost) === 4 && isBlockedAddress(bareHost)) {
     return false
   }
 
   return true
 }
 
-export const createNodeNip11Fetcher = (): Nip11Fetcher => ({
-  fetch: async (url, timeoutMs) => {
-    if (!isNip11FetchTargetSafe(url)) {
-      throw new Error(`refused unsafe NIP-11 fetch target: ${url}`)
+/**
+ * Reject a NIP-11 URL that is unsafe to request. Besides the syntactic check, resolve the
+ * host so a name whose A/AAAA records point at a private address is refused before the
+ * request is made. The connection-time `lookup` repeats the check for redirect hops.
+ */
+export const assertSafeNip11Target = async (targetUrl: string): Promise<void> => {
+  if (!isNip11FetchTargetSafe(targetUrl)) {
+    throw new Error(`refused unsafe NIP-11 fetch target: ${targetUrl}`)
+  }
+
+  const host = new URL(targetUrl).hostname.toLowerCase()
+  const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+
+  // IP literals skip Node's lookup; isNip11FetchTargetSafe already judged them.
+  if (isIP(bareHost)) {
+    return
+  }
+
+  await safeNip11Lookup(bareHost, {})
+}
+
+export interface FetchNip11DocumentOptions {
+  timeoutMs: number
+  maxContentBytes: number
+}
+
+/**
+ * Fetch a NIP-11 document, following at most one redirect. Redirects are handled here
+ * instead of by axios so every hop is checked with assertSafeNip11Target, including a
+ * target hostname that resolves to a private address.
+ */
+export const fetchNip11Document = async (url: string, options: FetchNip11DocumentOptions): Promise<unknown> => {
+  let target = url
+
+  for (let redirects = 0; ; redirects++) {
+    await assertSafeNip11Target(target)
+
+    const response = await axios.get(target, {
+      timeout: options.timeoutMs,
+      headers: { Accept: 'application/nostr+json' },
+      responseType: 'json',
+      validateStatus: (status) => status === 200 || REDIRECT_STATUSES.has(status),
+      // Redirects are followed below so each hop is resolved and checked first.
+      maxRedirects: 0,
+      maxContentLength: options.maxContentBytes,
+      maxBodyLength: options.maxContentBytes,
+      // Direct egress: a proxy would resolve/connect on our behalf and
+      // bypass safeNip11Lookup's private-address rejection.
+      proxy: false,
+      lookup: safeNip11Lookup,
+    })
+
+    if (response.status === 200) {
+      return response.data
+    }
+
+    const location = response.headers.location
+    if (typeof location !== 'string' || location.length === 0) {
+      throw new Error(`NIP-11 request failed with status ${response.status}`)
+    }
+
+    if (redirects >= MAX_REDIRECTS) {
+      throw new Error(`NIP-11 request exceeded the ${MAX_REDIRECTS}-redirect limit`)
     }
 
     try {
-      const response = await axios.get(url, {
-        timeout: timeoutMs,
-        headers: { Accept: 'application/nostr+json' },
-        responseType: 'json',
-        validateStatus: (status) => status === 200,
-        maxRedirects: MAX_REDIRECTS,
-        maxContentLength: MAX_RESPONSE_BYTES,
-        maxBodyLength: MAX_RESPONSE_BYTES,
-        // Direct egress: a proxy would resolve/connect on our behalf and
-        // bypass safeNip11Lookup's private-address rejection.
-        proxy: false,
-        lookup: safeNip11Lookup,
-        beforeRedirect: (options: { href?: string; protocol?: string; hostname?: string }) => {
-          const href = options.href ?? `${options.protocol ?? ''}//${options.hostname ?? ''}`
-          if (!isNip11FetchTargetSafe(href)) {
-            throw new Error(`refused redirect to unsafe target: ${href}`)
-          }
-        },
+      target = new URL(location, target).toString()
+    } catch {
+      throw new Error(`refused redirect to invalid NIP-11 target: ${location}`)
+    }
+  }
+}
+
+export const createNodeNip11Fetcher = (): Nip11Fetcher => ({
+  fetch: async (url, timeoutMs) => {
+    try {
+      const data = await fetchNip11Document(url, {
+        timeoutMs,
+        maxContentBytes: MAX_RESPONSE_BYTES,
       })
 
-      const parsed = nip11DocumentSchema.safeParse(response.data)
+      const parsed = nip11DocumentSchema.safeParse(data)
       if (!parsed.success) {
         const reason = parsed.error.issues.map((issue) => issue.message).join('; ')
         throw new Error(`invalid NIP-11 document: ${reason}`)
@@ -130,7 +179,7 @@ export const createNodeNip11Fetcher = (): Nip11Fetcher => ({
         : undefined
 
       return {
-        statusCode: response.status,
+        statusCode: 200,
         name: parsed.data.name,
         pubkey: parsed.data.pubkey,
         supportedNips: parsed.data.supported_nips,

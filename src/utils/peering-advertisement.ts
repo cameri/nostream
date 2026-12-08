@@ -1,9 +1,8 @@
-import axios from 'axios'
 import { z } from 'zod'
 import { AdvertisedPeeringScope, PeeringAdvertisement } from '../@types/peering'
 import { EventKindsRange, PeeringTerm } from '../@types/settings'
 import { MAX_PEERING_KIND } from './peering-scope'
-import { isNip11FetchTargetSafe, safeNip11Lookup } from './relay-probe/nip11-probe'
+import { fetchNip11Document } from './relay-probe/nip11-probe'
 import { parseProbeTarget } from './relay-probe/target'
 
 const MAX_NIP11_RESPONSE_BYTES = 256 * 1024
@@ -151,32 +150,13 @@ export const fetchPeeringAdvertisement = async (
   const timeoutMs = options.timeoutMs ?? DEFAULT_NIP11_TIMEOUT_MS
   const url = nip11UrlForRelay(relayUrl)
 
-  if (!isNip11FetchTargetSafe(url)) {
-    throw new Error(`unable to read peering advertisement from ${relayUrl}: refused unsafe NIP-11 fetch target`)
-  }
-
   try {
-    const response = await axios.get(url, {
-      timeout: timeoutMs,
-      headers: { Accept: 'application/nostr+json' },
-      responseType: 'json',
-      validateStatus: (status) => status === 200,
-      maxRedirects: 1,
-      maxContentLength: MAX_NIP11_RESPONSE_BYTES,
-      maxBodyLength: MAX_NIP11_RESPONSE_BYTES,
-      // Direct egress so safeNip11Lookup actually sees the peer host. A proxy
-      // would resolve the destination itself and bypass the private-address check.
-      proxy: false,
-      lookup: safeNip11Lookup,
-      beforeRedirect: (redirect: { href?: string; protocol?: string; hostname?: string }) => {
-        const href = redirect.href ?? `${redirect.protocol ?? ''}//${redirect.hostname ?? ''}`
-        if (!isNip11FetchTargetSafe(href)) {
-          throw new Error(`refused redirect to unsafe NIP-11 target: ${href}`)
-        }
-      },
+    const data = await fetchNip11Document(url, {
+      timeoutMs,
+      maxContentBytes: MAX_NIP11_RESPONSE_BYTES,
     })
 
-    return parsePeeringAdvertisement(response.data)
+    return parsePeeringAdvertisement(data)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`unable to read peering advertisement from ${relayUrl}: ${message}`)
