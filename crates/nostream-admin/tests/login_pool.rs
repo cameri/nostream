@@ -41,9 +41,12 @@ impl Gate {
     fn verifier(&self) -> LoginVerifier {
         let gate = self.clone();
         Arc::new(move |_password: &str, _stored: &str| {
-            gate.entered.fetch_add(1, Ordering::SeqCst);
             let (lock, released) = &*gate.inner;
+            // Counted under the lock, so an observed entry means this verifier holds the gate and
+            // is about to park: a `release()` cannot land between the count and the `wait` and let
+            // the verifier through without the notification.
             let mut open = lock.lock().unwrap();
+            gate.entered.fetch_add(1, Ordering::SeqCst);
             while !*open {
                 open = released.wait(open).unwrap();
             }
@@ -264,7 +267,9 @@ async fn the_admin_password_override_skips_the_pool() {
 
 /// Dropping the guard releases a verifier already parked in `Condvar::wait` — the property that
 /// keeps a panic between the first request and the test's own release from hanging the binary at
-/// runtime shutdown.
+/// runtime shutdown. The counter is incremented under the gate's lock, so an observed entry is a
+/// verifier that is about to park: a `release()` whose `notify_all()` went missing leaves this
+/// test red at `GUARD` instead of passing because the verifier had not reached the wait yet.
 #[test]
 fn dropping_the_guard_releases_a_parked_verification() {
     let gate = Gate::default();
