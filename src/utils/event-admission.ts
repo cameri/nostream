@@ -356,7 +356,7 @@ export const getUserAdmissionError = async (
     cacheSubscriptionPlan(context.cache, event.pubkey, subscription?.planId, accessEndsAt, now)
   }
 
-  cacheSet(context.cache, cacheKey, CacheAdmissionState.ADMITTED, admittedTtl)
+  return cacheAdmitted(context, event.pubkey, cacheKey, admittedTtl, notAdmittedReason)
 }
 
 export const getNip05VerificationError = async (
@@ -430,6 +430,63 @@ const readSubscription = (event: Event, context: EventAdmissionContext): Promise
   }
 
   return context.userSubscriptionRepository?.findByPubkey(event.pubkey) ?? Promise.resolve(undefined)
+}
+
+/**
+ * Caches an admitted verdict, then reads the admission again.
+ *
+ * A leave request revokes the admission and then deletes the cached verdict. A
+ * verdict read before that and cached after it would outlive the leave by its
+ * whole ttl, so once the entry is written the admission is read once more: if
+ * it is gone, the entry is deleted and the sender is turned away. Whatever
+ * order the leave and this write fall in, the leave's delete or this check
+ * removes the entry. When the second read fails the entry cannot be vouched
+ * for, so it is deleted too and the sender is told to retry.
+ */
+const cacheAdmitted = async (
+  context: EventAdmissionContext,
+  pubkey: string,
+  cacheKey: string,
+  ttl: number,
+  notAdmittedReason: string,
+): Promise<string | undefined> => {
+  const cache = context.cache
+  if (!cache) {
+    return
+  }
+
+  try {
+    await cache.setKey(cacheKey, CacheAdmissionState.ADMITTED, ttl)
+  } catch (error) {
+    // Nothing was cached, so there is nothing that can outlive a leave.
+    logger('unable to cache %s: %o', cacheKey, error)
+    return
+  }
+
+  let admitted: boolean
+  try {
+    admitted = Boolean((await context.userRepository?.findByPubkey(pubkey))?.isAdmitted)
+  } catch (error) {
+    logger('unable to read the admission of %s again: %o', pubkey, error)
+    await removeAdmittedEntry(cache, cacheKey)
+    return 'error: unable to check admission, please retry'
+  }
+
+  if (admitted) {
+    return
+  }
+
+  await removeAdmittedEntry(cache, cacheKey)
+
+  return notAdmittedReason
+}
+
+const removeAdmittedEntry = async (cache: ICacheAdapter, cacheKey: string): Promise<void> => {
+  try {
+    await cache.deleteKey(cacheKey)
+  } catch (error) {
+    logger('unable to remove the admitted entry %s: %o', cacheKey, error)
+  }
 }
 
 const cacheSet = (cache: ICacheAdapter | undefined, key: string, value: string, ttl: number): void => {

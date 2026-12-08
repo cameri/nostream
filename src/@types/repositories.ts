@@ -154,6 +154,8 @@ export interface IPeeringInvoiceRepository {
       >
     >,
     client?: DatabaseClient,
+    /** When set, only update a row currently in one of these states. */
+    onlyFrom?: PeeringInvoiceStatus[],
   ): Promise<PeeringInvoice | undefined>
   /** Atomically moves one row from an allowed state; undefined when another writer won. */
   claim(
@@ -202,14 +204,6 @@ export interface IPeeringInvoiceRepository {
     limitMsats: bigint,
     client: DatabaseClient,
   ): Promise<bigint | undefined>
-  /** Adds manual spend even when it exceeds the auto-pay limit. */
-  addBudgetSpend(
-    scope: string,
-    periodStart: Date,
-    periodEnd: Date,
-    amountMsats: bigint,
-    client: DatabaseClient,
-  ): Promise<bigint>
   releaseBudget(scope: string, periodStart: Date, amountMsats: bigint, client: DatabaseClient): Promise<void>
   /** Current and recent budget counters for the admin console. */
   listBudgets(): Promise<PeeringBudgetUsage[]>

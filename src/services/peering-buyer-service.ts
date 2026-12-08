@@ -23,6 +23,7 @@ import { Transaction } from '../database/transaction'
 import { createLogger } from '../factories/logger-factory'
 import { decodeBolt11 } from '../utils/bolt11'
 import { getPublicKey, getRelayPrivateKey } from '../utils/event'
+import { fetchPeeringAdvertisement } from '../utils/peering-advertisement'
 import { findConfiguredPeeringPeer, parsePeeringPeerPubkey } from '../utils/peering-auth'
 import {
   PEERING_INVOICE_TAG,
@@ -154,7 +155,7 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     return this.pay(invoice, peerBudget, expected.periodSeconds, expiresAt, true, now)
   }
 
-  public async approve(paymentHash: string, now = new Date()): Promise<PeeringInvoice> {
+  public async approve(paymentHash: string, now?: Date): Promise<PeeringInvoice> {
     let invoice = await this.invoiceRepository.findByHash(paymentHash)
     if (!invoice) {
       throw new Error(`peering invoice ${paymentHash} not found`)
@@ -165,10 +166,63 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     }
 
     if (invoice.status === PeeringInvoiceStatus.PAYING) {
-      invoice = await this.recoverInvoice(invoice, now)
+      invoice = await this.recoverInvoice(invoice, now ?? new Date())
     }
     if (invoice.status === PeeringInvoiceStatus.PAID) {
       return invoice
+    }
+    // A payment attempt that recovery could not resolve must keep running.
+    // Only a row awaiting a decision may be approved or marked held.
+    if (invoice.status !== PeeringInvoiceStatus.HELD && invoice.status !== PeeringInvoiceStatus.FAILED) {
+      throw new Error(`peering invoice ${paymentHash} is not awaiting approval`)
+    }
+
+    // A hold can sit for days. Re-check the trust envelope against the peer as
+    // it is configured now, not as it was when the invoice first arrived.
+    const peer = findConfiguredPeeringPeer(this.settings(), invoice.peerPubkey)
+    if (!peer) {
+      return this.hold(invoice, PeeringInvoiceReason.UNKNOWN_PEER, [
+        PeeringInvoiceStatus.HELD,
+        PeeringInvoiceStatus.FAILED,
+      ])
+    }
+
+    if (invoice.expiresAt && invoice.expiresAt.getTime() <= (now ?? new Date()).getTime()) {
+      return this.hold(invoice, PeeringInvoiceReason.EXPIRED, [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED])
+    }
+
+    let advertisement
+    try {
+      advertisement = await fetchPeeringAdvertisement(peer.relayUrl)
+    } catch (error) {
+      logger('unable to revalidate peering invoice %s against current terms: %o', paymentHash, error)
+      // Fail closed: keep the row held rather than paying an unverified price.
+      throw new Error(`unable to verify the current peering terms for ${invoice.peerPubkey}`)
+    }
+
+    let expected
+    try {
+      expected = resolvePeeringTerm(advertisement.terms)
+    } catch (error) {
+      logger('peer %s advertised an invalid term: %o', invoice.peerPubkey, error)
+      return this.hold(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH, [
+        PeeringInvoiceStatus.HELD,
+        PeeringInvoiceStatus.FAILED,
+      ])
+    }
+
+    if (!expected || expected.amountMsats !== invoice.amountMsats) {
+      return this.hold(invoice, PeeringInvoiceReason.AMOUNT_MISMATCH, [
+        PeeringInvoiceStatus.HELD,
+        PeeringInvoiceStatus.FAILED,
+      ])
+    }
+
+    // The advertisement read can outlive the hold. Use a fresh clock here when
+    // the caller did not inject one for deterministic tests.
+    const approvedAt = now ?? new Date()
+    if (invoice.expiresAt && invoice.expiresAt.getTime() <= approvedAt.getTime()) {
+      return this.hold(invoice, PeeringInvoiceReason.EXPIRED, [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED])
     }
 
     const attemptId = randomUUID()
@@ -177,24 +231,15 @@ export class PeeringBuyerService implements IPeeringBuyerService {
       [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED],
       PeeringInvoiceStatus.PAYING,
       attemptId,
-      { autoPaid: false, reason: null },
+      { autoPaid: false, reason: null, termPeriodSeconds: expected.periodSeconds },
     )
     if (!claimed) {
       throw new Error(`peering invoice ${paymentHash} is not awaiting approval`)
     }
 
-    const peer = findConfiguredPeeringPeer(this.settings(), invoice.peerPubkey)
-    const peerBudget = resolvePeeringBudget(peer?.budget)
+    const peerBudget = resolvePeeringBudget(peer.budget)
 
-    return this.settle(
-      claimed,
-      peerBudget,
-      claimed.termPeriodSeconds ?? null,
-      false,
-      now,
-      undefined,
-      attemptId,
-    )
+    return this.settle(claimed, peerBudget, expected.periodSeconds, false, approvedAt, undefined, attemptId)
   }
 
   public async reject(paymentHash: string): Promise<PeeringInvoice> {
@@ -440,13 +485,30 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     }
   }
 
-  private async hold(invoice: PeeringInvoice, reason: PeeringInvoiceReason): Promise<PeeringInvoice> {
-    const updated = await this.invoiceRepository.update(invoice.paymentHash, {
-      status: PeeringInvoiceStatus.HELD,
-      reason,
-      autoPaid: false,
-      termPeriodSeconds: invoice.termPeriodSeconds ?? null,
-    })
+  /**
+   * Holds a row, optionally only while it is still awaiting a decision.
+   * Approval validates the peer over the network, so another writer (usually a
+   * second approval) may claim the invoice while that read is in flight.
+   */
+  private async hold(
+    invoice: PeeringInvoice,
+    reason: PeeringInvoiceReason,
+    onlyFrom?: PeeringInvoiceStatus[],
+  ): Promise<PeeringInvoice> {
+    const updated = await this.invoiceRepository.update(
+      invoice.paymentHash,
+      {
+        status: PeeringInvoiceStatus.HELD,
+        reason,
+        autoPaid: false,
+        termPeriodSeconds: invoice.termPeriodSeconds ?? null,
+      },
+      undefined,
+      onlyFrom,
+    )
+    if (!updated) {
+      return (await this.invoiceRepository.findByHash(invoice.paymentHash)) ?? invoice
+    }
 
     await this.notify(OperatorNotificationEventType.PEERING_INVOICE_FAILED, {
       paymentHash: invoice.paymentHash,
@@ -455,7 +517,7 @@ export class PeeringBuyerService implements IPeeringBuyerService {
       reason,
     })
 
-    return updated ?? { ...invoice, status: PeeringInvoiceStatus.HELD, reason }
+    return updated
   }
 
   private async pay(
@@ -769,54 +831,36 @@ export class PeeringBuyerService implements IPeeringBuyerService {
       await transaction.begin()
       started = true
 
+      // Approval is the operator's decision to pay, not a way around the
+      // spend control. Both auto-pay and manual approval are limit-checked.
       if (peerBudget && peerWindow) {
         const peerScope = `peer:${invoice.peerPubkey.toLowerCase()}`
-        if (auto) {
-          const peerSpent = await this.invoiceRepository.reserveBudget(
-            peerScope,
-            peerWindow.start,
-            peerWindow.end,
-            invoice.amountMsats,
-            peerBudget.amountMsats,
-            transaction.transaction,
-          )
-          if (peerSpent === undefined) {
-            await transaction.rollback()
-            return { reserved: false, peerBudget, peerWindow, globalBudget, globalWindow }
-          }
-        } else {
-          await this.invoiceRepository.addBudgetSpend(
-            peerScope,
-            peerWindow.start,
-            peerWindow.end,
-            invoice.amountMsats,
-            transaction.transaction,
-          )
+        const peerSpent = await this.invoiceRepository.reserveBudget(
+          peerScope,
+          peerWindow.start,
+          peerWindow.end,
+          invoice.amountMsats,
+          peerBudget.amountMsats,
+          transaction.transaction,
+        )
+        if (peerSpent === undefined) {
+          await transaction.rollback()
+          return { reserved: false, peerBudget, peerWindow, globalBudget, globalWindow }
         }
       }
 
       if (globalBudget && globalWindow) {
-        if (auto) {
-          const globalSpent = await this.invoiceRepository.reserveBudget(
-            'global',
-            globalWindow.start,
-            globalWindow.end,
-            invoice.amountMsats,
-            globalBudget.amountMsats,
-            transaction.transaction,
-          )
-          if (globalSpent === undefined) {
-            await transaction.rollback()
-            return { reserved: false, peerBudget, peerWindow, globalBudget, globalWindow }
-          }
-        } else {
-          await this.invoiceRepository.addBudgetSpend(
-            'global',
-            globalWindow.start,
-            globalWindow.end,
-            invoice.amountMsats,
-            transaction.transaction,
-          )
+        const globalSpent = await this.invoiceRepository.reserveBudget(
+          'global',
+          globalWindow.start,
+          globalWindow.end,
+          invoice.amountMsats,
+          globalBudget.amountMsats,
+          transaction.transaction,
+        )
+        if (globalSpent === undefined) {
+          await transaction.rollback()
+          return { reserved: false, peerBudget, peerWindow, globalBudget, globalWindow }
         }
       }
 

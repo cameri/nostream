@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 
-import { PeeringInvoiceStatus } from '../../../src/@types/peering'
+import { PeeringInvoiceReason, PeeringInvoiceStatus } from '../../../src/@types/peering'
 import { PeeringInvoiceRepository } from '../../../src/repositories/peering-invoice-repository'
 import { createRecordingKnex } from './recording-knex'
 
@@ -113,6 +113,49 @@ describe('PeeringInvoiceRepository', () => {
     expect((bindings[5] as Date).getTime()).to.equal(now.getTime())
     expect((bindings[6] as Date).getTime()).to.equal(now.getTime() + 60_000)
     expect(bindings[7]).to.equal(60)
+  })
+
+  it('updates only while the invoice is in an allowed state', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+    recording.respondWith([{ ...row, status: 'held', reason: 'expired' }])
+
+    const result = await repository.update(
+      'hash-1',
+      { status: PeeringInvoiceStatus.HELD, reason: PeeringInvoiceReason.EXPIRED },
+      undefined,
+      [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED],
+    )
+
+    expect(result?.status).to.equal(PeeringInvoiceStatus.HELD)
+    expect(result?.reason).to.equal(PeeringInvoiceReason.EXPIRED)
+    expect(recording.queries[0].sql).to.include('"status" in')
+  })
+
+  it('does not update a row outside the allowed states', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+    recording.respondWith([])
+
+    const result = await repository.update(
+      'hash-1',
+      { status: PeeringInvoiceStatus.HELD, reason: PeeringInvoiceReason.EXPIRED },
+      undefined,
+      [PeeringInvoiceStatus.HELD, PeeringInvoiceStatus.FAILED],
+    )
+
+    expect(result).to.be.undefined
+    expect(recording.queries[0].sql).to.include('"status" in')
+  })
+
+  it('does not update when the allowed state list is empty', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+
+    const result = await repository.update('hash-1', { status: PeeringInvoiceStatus.HELD }, undefined, [])
+
+    expect(result).to.be.undefined
+    expect(recording.queries).to.be.empty
   })
 
   it('claims a state transition atomically', async () => {
@@ -269,30 +312,23 @@ describe('PeeringInvoiceRepository', () => {
     expect(recording.queries[0].sql.toLowerCase()).to.include('filter (where status =')
   })
 
-  it('records manual spend, releases it and reads budget rows', async () => {
+  it('releases spend and reads budget rows', async () => {
     const recording = createRecordingKnex()
     const repository = new PeeringInvoiceRepository(recording.db)
-    recording.respondWith(
-      [{ spent_msats: '500000000' }],
-      1,
-      [{ scope: `peer:${peerPubkey}`, period_start: now, period_end: now, spent_msats: '500000000' }],
-    )
+    recording.respondWith(1, [
+      { scope: `peer:${peerPubkey}`, period_start: now, period_end: now, spent_msats: '500000000' },
+    ])
 
-    const spent = await repository.addBudgetSpend(`peer:${peerPubkey}`, now, now, 250_000_000n, recording.db)
     await repository.releaseBudget(`peer:${peerPubkey}`, now, 250_000_000n, recording.db)
     const rows = await repository.listBudgets()
 
-    expect(spent).to.equal(500_000_000n)
     expect(rows[0].spentMsats).to.equal(500_000_000n)
   })
 
-  it('rejects negative manual spend and release amounts', async () => {
+  it('rejects a negative release amount', async () => {
     const recording = createRecordingKnex()
     const repository = new PeeringInvoiceRepository(recording.db)
 
-    expect(await rejection(repository.addBudgetSpend(`peer:${peerPubkey}`, now, now, -1n, recording.db))).to.equal(
-      'budget spend amount must be non-negative',
-    )
     expect(await rejection(repository.releaseBudget(`peer:${peerPubkey}`, now, -1n, recording.db))).to.equal(
       'budget release amount must be non-negative',
     )
