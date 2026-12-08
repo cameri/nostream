@@ -338,14 +338,24 @@ export class PeeringBuyerService implements IPeeringBuyerService {
    * unchanged in PAYING so the pass can continue and clear.
    */
   private async lookupInvoiceForRecovery(invoice: PeeringInvoice): Promise<Partial<Invoice>> {
+    // NWC enforces its own configured reply window. Do not undercut it: a
+    // 30-second wallet that answers at 12 seconds is still a valid answer.
+    const settings = this.settings()
+    const nwcReplyTimeoutMs =
+      settings.payments?.processor === 'nwc' ? settings.paymentsProcessors?.nwc?.replyTimeoutMs : undefined
+    const timeoutMs =
+      typeof nwcReplyTimeoutMs === 'number' && nwcReplyTimeoutMs > 0
+        ? Math.max(RECOVERY_LOOKUP_TIMEOUT_MS, nwcReplyTimeoutMs)
+        : RECOVERY_LOOKUP_TIMEOUT_MS
+
     let timer: NodeJS.Timeout | undefined
     try {
       return await Promise.race([
         this.paymentsService.getInvoiceFromPaymentsProcessor(invoice.paymentHash, 'outgoing'),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
-            () => reject(new Error(`peering invoice lookup timed out after ${RECOVERY_LOOKUP_TIMEOUT_MS}ms`)),
-            RECOVERY_LOOKUP_TIMEOUT_MS,
+            () => reject(new Error(`peering invoice lookup timed out after ${timeoutMs}ms`)),
+            timeoutMs,
           )
           timer.unref()
         }),

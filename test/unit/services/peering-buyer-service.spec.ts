@@ -625,6 +625,27 @@ describe('PeeringBuyerService', () => {
     expect(invoiceRepository.listStalePaying).to.have.been.calledOnce
   })
 
+  it('waits for a slow NWC reply inside its configured window', async () => {
+    settings.payments!.processor = 'nwc'
+    settings.paymentsProcessors = { nwc: { replyTimeoutMs: 30_000, invoiceExpirySeconds: 3_600 } }
+    const clock = sandbox.useFakeTimers({ now: now.getTime() })
+    invoiceRepository.listStalePaying.resolves([invoice({ status: PeeringInvoiceStatus.PAYING })])
+    let resolveLookup!: (result: { status: string }) => void
+    paymentsService.getInvoiceFromPaymentsProcessor = sandbox.stub().returns(
+      new Promise((resolve) => {
+        resolveLookup = resolve
+      }),
+    )
+
+    const recovering = service.recover(now)
+    await clock.tickAsync(12_000)
+    resolveLookup({ status: 'pending' })
+
+    expect(await recovering).to.equal(0)
+    expect(invoiceRepository.transitionStale).not.to.have.been.called
+    expect(invoiceRepository.update).not.to.have.been.called
+  })
+
   it('continues the pass when a wallet lookup never answers', async () => {
     const clock = sandbox.useFakeTimers({ now: now.getTime() })
     invoiceRepository.listStalePaying.resolves([
