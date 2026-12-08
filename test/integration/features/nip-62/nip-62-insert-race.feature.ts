@@ -67,6 +67,9 @@ const waitUntilFlagChangeIsBlocked = async (state: Race): Promise<void> => {
   const startedAt = Date.now()
 
   while (Date.now() - startedAt < WAIT_FOR_LOCK_TIMEOUT_MS) {
+    // pg_stat_activity is read from a snapshot that lasts for the transaction, so a backend that connected after the
+    // first read stays out of the later ones until the snapshot is dropped.
+    await state.transaction?.raw('SELECT pg_stat_clear_snapshot()')
     const result = await state.transaction?.raw(
       "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ? = ANY(pg_blocking_pids(pid))",
       [state.transactionPid],
