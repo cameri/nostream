@@ -19,6 +19,7 @@ type Race = {
   userRepository: UserRepository
   author: Author
   transaction?: Knex.Transaction
+  transactionPid?: number
   flagChange?: Promise<unknown>
   flagChangeDone: boolean
 }
@@ -58,7 +59,27 @@ After(async function () {
   await state?.flagChange?.catch(() => undefined)
 })
 
-const settle = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds))
+const WAIT_FOR_LOCK_TIMEOUT_MS = 10_000
+
+// Reads the lock state through the open transaction, so it does not take a third pooled connection. Waiting for a
+// fixed time instead would pass a flag change that has not reached the database yet, with or without the lock.
+const waitUntilFlagChangeIsBlocked = async (state: Race): Promise<void> => {
+  const startedAt = Date.now()
+
+  while (Date.now() - startedAt < WAIT_FOR_LOCK_TIMEOUT_MS) {
+    const result = await state.transaction?.raw(
+      "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND ? = ANY(pg_blocking_pids(pid))",
+      [state.transactionPid],
+    )
+    if (result?.rows.length) {
+      return
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+
+  throw new Error('the flag change never waited for the insert in flight')
+}
 
 Given('an author with a stored account', async function () {
   const db = getMasterDbClient()
@@ -80,6 +101,7 @@ Given('an event of the author is being inserted in an open transaction', async f
   state.transaction = await state.db.transaction()
   const inserted = await state.transaction('events').insert(eventRow(event)).returning('event_id')
   expect(inserted).to.have.length(1)
+  state.transactionPid = (await state.transaction.raw('SELECT pg_backend_pid() AS pid')).rows[0].pid
 })
 
 When("the author's flag change starts", async function () {
@@ -88,8 +110,7 @@ When("the author's flag change starts", async function () {
   state.flagChange = state.userRepository.setVanished(state.author.pubkey, true).then(() => {
     state.flagChangeDone = true
   })
-  // A flag change that does not have to wait would be done within this time.
-  await settle(500)
+  await waitUntilFlagChangeIsBlocked(state)
 })
 
 Given('the author is flagged as vanished', async function () {
