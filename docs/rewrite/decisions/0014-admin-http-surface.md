@@ -232,7 +232,7 @@ live rather than a dead branch.
 The first cut kept a private `HashMap<key, VecDeque<instant>>` in `AdminState`. It was wrong in
 three ways the shared type cannot be: it recorded refused hits (EWMA stores the new rate before
 the verdict, the sliding window records only allowed ones), it never evicted a key (the shared
-store caps at `MAX_STORE_KEYS` = 65,536 and sweeps on admit), and it hard-coded one strategy while
+store caps its keys and sweeps on admit), and it hard-coded one strategy while
 the capture selects one from settings. **The lesson is the shared type**: the two strategies
 exist behind one trait, and what confines the rule is the concrete `RateLimiter` that
 `from_settings` builds — the trait alone admits any implementor (the test double implements it),
