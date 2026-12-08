@@ -99,7 +99,7 @@ export interface IPeeringBuyerService {
   list(statuses?: PeeringInvoiceStatus[], limit?: number): Promise<PeeringInvoice[]>
   /** Spend, remaining budget and invoice counts for the current period. */
   budgetSummary(now?: Date): Promise<PeeringBudgetSummary[]>
-  /** Finishes invoices left in PAYING by a restart, before retrying anything. */
+  /** Reconciles every PAYING invoice past the settle grace, oldest activity first. */
   recover(now?: Date): Promise<number>
 }
 

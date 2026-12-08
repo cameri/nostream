@@ -6,7 +6,7 @@ import {
   PaymentsProcessorOutcomeUnknownError,
 } from '../@types/clients'
 import { Event } from '../@types/event'
-import { InvoiceStatus } from '../@types/invoice'
+import { Invoice, InvoiceStatus } from '../@types/invoice'
 import { OperatorNotificationEventType } from '../@types/operator-notifications'
 import {
   PeeringAdvertisement,
@@ -15,7 +15,11 @@ import {
   PeeringInvoiceReason,
   PeeringInvoiceStatus,
 } from '../@types/peering'
-import { INotificationOutboxRepository, IPeeringInvoiceRepository } from '../@types/repositories'
+import {
+  INotificationOutboxRepository,
+  IPeeringInvoiceRepository,
+  PeeringInvoiceCursor,
+} from '../@types/repositories'
 import { IPaymentsService, IPeeringBuyerService } from '../@types/services'
 import { PeeringPeer, Settings } from '../@types/settings'
 import { EventKinds, EventTags } from '../constants/base'
@@ -35,6 +39,9 @@ import {
 } from '../utils/peering-billing'
 
 const logger = createLogger('peering-buyer-service')
+
+const RECOVERY_PAGE_SIZE = 100
+const RECOVERY_LOOKUP_TIMEOUT_MS = 10_000
 
 const tagValues = (event: Event, name: string): string[] =>
   event.tags.filter((tag) => tag[0] === name && typeof tag[1] === 'string').map((tag) => tag[1])
@@ -68,6 +75,8 @@ interface ReserveResult {
 }
 
 export class PeeringBuyerService implements IPeeringBuyerService {
+  private recoveryPass?: Promise<number>
+
   public constructor(
     private readonly dbClient: DatabaseClient,
     private readonly invoiceRepository: IPeeringInvoiceRepository,
@@ -273,26 +282,94 @@ export class PeeringBuyerService implements IPeeringBuyerService {
     return claimed
   }
 
-  public async recover(now = new Date()): Promise<number> {
-    const paying = await this.invoiceRepository.list([PeeringInvoiceStatus.PAYING], 100)
-    let changed = 0
+  public recover(now = new Date()): Promise<number> {
+    if (this.recoveryPass) {
+      return this.recoveryPass
+    }
 
-    for (const invoice of paying) {
-      const recovered = await this.recoverInvoice(invoice, now)
-      if (recovered.status !== invoice.status) {
-        changed++
+    this.recoveryPass = this.runRecovery(now).finally(() => {
+      this.recoveryPass = undefined
+    })
+
+    return this.recoveryPass
+  }
+
+  private async runRecovery(now: Date): Promise<number> {
+    const staleBefore = new Date(now.getTime() - PEERING_PAYMENT_SETTLE_GRACE_SECONDS * 1000)
+    let changed = 0
+    let cursor: PeeringInvoiceCursor | undefined
+
+    for (;;) {
+      const paying = await this.invoiceRepository.listStalePaying(staleBefore, RECOVERY_PAGE_SIZE, cursor)
+
+      for (const invoice of paying) {
+        const recovered = await this.recoverInvoice(invoice, now)
+        if (recovered.status !== invoice.status) {
+          changed++
+        }
       }
+
+      const last = paying[paying.length - 1]
+      if (paying.length < RECOVERY_PAGE_SIZE || !last) {
+        break
+      }
+
+      const next: PeeringInvoiceCursor = {
+        paymentActivityAt: last.paymentActivityAt ?? null,
+        paymentHash: last.paymentHash,
+      }
+      const activity = next.paymentActivityAt?.getTime() ?? null
+      const previousActivity = cursor?.paymentActivityAt?.getTime() ?? null
+      if (cursor && cursor.paymentHash === next.paymentHash && previousActivity === activity) {
+        // A page that cannot advance would otherwise hold this pass forever.
+        logger.warn('peering recovery page did not advance past %s', next.paymentHash)
+        break
+      }
+
+      cursor = next
     }
 
     return changed
   }
 
+  /**
+   * A processor that never answers must not hold the shared recovery pass.
+   * Rejecting here reaches recoverInvoice's catch, which leaves the invoice
+   * unchanged in PAYING so the pass can continue and clear.
+   */
+  private async lookupInvoiceForRecovery(invoice: PeeringInvoice): Promise<Partial<Invoice>> {
+    // NWC enforces its own configured reply window. Do not undercut it: a
+    // 30-second wallet that answers at 12 seconds is still a valid answer.
+    const settings = this.settings()
+    const nwcReplyTimeoutMs =
+      settings.payments?.processor === 'nwc' ? settings.paymentsProcessors?.nwc?.replyTimeoutMs : undefined
+    const timeoutMs =
+      typeof nwcReplyTimeoutMs === 'number' && nwcReplyTimeoutMs > 0
+        ? Math.max(RECOVERY_LOOKUP_TIMEOUT_MS, nwcReplyTimeoutMs)
+        : RECOVERY_LOOKUP_TIMEOUT_MS
+
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([
+        this.paymentsService.getInvoiceFromPaymentsProcessor(invoice.paymentHash, 'outgoing'),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`peering invoice lookup timed out after ${timeoutMs}ms`)),
+            timeoutMs,
+          )
+          timer.unref()
+        }),
+      ])
+    } finally {
+      if (timer) {
+        clearTimeout(timer)
+      }
+    }
+  }
+
   private async recoverInvoice(invoice: PeeringInvoice, now: Date): Promise<PeeringInvoice> {
     try {
-      const result = await this.paymentsService.getInvoiceFromPaymentsProcessor(
-        invoice.paymentHash,
-        'outgoing',
-      )
+      const result = await this.lookupInvoiceForRecovery(invoice)
       if (result.status === InvoiceStatus.COMPLETED) {
         const paid = invoice.paymentAttemptId
           ? await this.invoiceRepository.transitionAttempt(
