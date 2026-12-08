@@ -22,6 +22,7 @@
 
 use nostream_config::{DiscardedStoreSelection, LoadOutcome};
 use nostream_core::EventStoreBackend;
+use nostream_storage::error::EscapedStr;
 use nostream_storage::event_store::configured_backend;
 
 use crate::error::DaemonError;
@@ -36,7 +37,9 @@ pub fn apply_settings_gate(outcome: &LoadOutcome, check: bool) -> Result<(), Dae
     }
 
     for issue in &outcome.issues {
-        eprintln!("{issue}");
+        // An unknown key reaches `Issue`'s path verbatim, so the whole rendering is escaped:
+        // a newline in a key name must not forge a line here.
+        eprintln!("{}", EscapedStr(&issue.to_string()));
     }
     if check {
         return Err(DaemonError::InvalidSettings {
@@ -46,14 +49,16 @@ pub fn apply_settings_gate(outcome: &LoadOutcome, check: bool) -> Result<(), Dae
     if let Some(selection) = &outcome.discarded_store_selection {
         let backend = configured_backend(&outcome.settings);
         if !keeps_backend(selection, backend) {
+            // The path and value are operator-controlled: escaped, the refusal is one line.
             match &selection.value {
                 Some(value) => eprintln!(
-                    "nostreamd: refusing to start: the rejected settings document sets {}={value}; the shipped defaults would serve {backend}",
-                    selection.path
+                    "nostreamd: refusing to start: the rejected settings document sets {}={}; the shipped defaults would serve {backend}",
+                    EscapedStr(&selection.path),
+                    EscapedStr(value)
                 ),
                 None => eprintln!(
                     "nostreamd: refusing to start: the rejected settings document sets {}; the shipped defaults would serve {backend}",
-                    selection.path
+                    EscapedStr(&selection.path)
                 ),
             }
             return Err(DaemonError::InvalidSettings {

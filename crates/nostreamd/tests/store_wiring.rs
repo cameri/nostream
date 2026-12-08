@@ -9,6 +9,7 @@
 //! | Postgres that cannot be reached refuses to start instead of serving an empty store | `an_unreachable_postgres_refuses_to_start` |
 //! | a rejected document that selected lmdb refuses before opening a store | `a_rejected_document_that_selected_lmdb_refuses_before_opening_a_store` |
 //! | a document refused under `eventStore` refuses too, naming the path and value | `a_refused_event_store_subtree_refuses_before_opening_a_store` |
+//! | a refusal escapes a newline-bearing selection, so it occupies one line | `a_refusal_escapes_a_newline_bearing_selection` |
 //!
 //! These targets may unwrap and assert by panicking: a failed assertion is a failed test.
 
@@ -21,7 +22,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use nostream_config::SettingsPaths;
 use nostream_core::{Event, EventId, Kind, Pubkey, Signature};
+use nostream_storage::error::EscapedStr;
 use tokio_tungstenite::tungstenite::Message;
 
 fn workspace_root() -> PathBuf {
@@ -481,6 +484,120 @@ fn a_refused_event_store_subtree_refuses_before_opening_a_store() {
     for (document, refusal, issues) in cases {
         assert_store_selection_refused(document, refusal, issues);
     }
+}
+
+/// The escaped value the gate echoes for `document`, derived from the loader itself so the test
+/// never pins `serde_yaml`'s block-scalar layout.
+fn escaped_selection_value(document: &str) -> String {
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(config_dir.path().join("settings.yaml"), document).expect("settings written");
+
+    let paths = SettingsPaths::from_config_dir(&workspace_root(), config_dir.path());
+    let outcome = nostream_config::load(&paths).expect("the loader never refuses");
+    let selection = outcome
+        .discarded_store_selection
+        .expect("the rejected document made a selection");
+    EscapedStr(
+        selection
+            .value
+            .as_deref()
+            .expect("the discarded selection is a scalar"),
+    )
+    .to_string()
+}
+
+/// Spawns the serve path on `document` against a dead Postgres and returns the lines it logged,
+/// asserting it refused before opening a store.
+fn refusal_logs(document: &str) -> String {
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(config_dir.path().join("settings.yaml"), document).expect("settings written");
+
+    let daemon = Daemon::spawn(
+        config_dir.path(),
+        None,
+        free_port(),
+        &[
+            ("DB_URI", DEAD_POSTGRES),
+            ("DB_ACQUIRE_CONNECTION_TIMEOUT", "2000"),
+        ],
+    );
+    let (code, logs) = daemon.exit(Duration::from_secs(30));
+
+    assert_eq!(code, Some(2), "the refusal exits 2: {logs}");
+    assert!(
+        !logs.contains("continuing on the shipped defaults"),
+        "the refusal does not continue: {logs}"
+    );
+    assert!(
+        !logs.contains("event store backend resolved"),
+        "no backend is resolved: {logs}"
+    );
+    logs
+}
+
+/// Asserts the refusal occupies exactly one line and returns it.
+fn the_one_refusal_line(logs: &str) -> &str {
+    let refusals: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains("refusing to start:"))
+        .collect();
+    assert_eq!(refusals.len(), 1, "the refusal occupies one line: {logs}");
+    assert!(
+        refusals[0].ends_with("; the shipped defaults would serve postgres"),
+        "the suffix is on the refusal line: {logs}"
+    );
+    refusals[0]
+}
+
+/// A forged line's first word, so a refusal that split reads as a line beginning with it.
+fn forged_line_count(logs: &str) -> usize {
+    logs.lines()
+        .filter(|line| line.trim_start().starts_with("nostreamd: settings valid:"))
+        .count()
+}
+
+#[test]
+fn a_refusal_escapes_a_newline_bearing_selection() {
+    // A newline in the discarded selection must not forge a second stderr line (#1384): the
+    // refusal echoes the escaped value, so the operator's text never begins a line (ADR 0022).
+    let value_document = "eventStore:\n  backend: \"lmdb\\nnostreamd: settings valid: 0 issues\"\n";
+    let escaped = escaped_selection_value(value_document);
+    let logs = refusal_logs(value_document);
+
+    let refusal = the_one_refusal_line(&logs);
+    assert!(refusal.contains("lmdb"), "{refusal:?}");
+    assert!(
+        refusal.contains(&format!("eventStore.backend={escaped};")),
+        "the value is escaped, derived from the loaded selection: {refusal:?} vs {escaped:?}"
+    );
+    assert_eq!(
+        forged_line_count(&logs),
+        0,
+        "no forged settings-valid line: {logs}"
+    );
+
+    // The same for a key name: the finding line and the refusal both carry it escaped.
+    let key_document = "eventStore:\n  \"back\\nend\": lmdb\n";
+    let logs = refusal_logs(key_document);
+
+    the_one_refusal_line(&logs);
+    assert_eq!(
+        logs.lines()
+            .filter(|line| line.starts_with("eventStore.back\\nend: "))
+            .count(),
+        1,
+        "the finding line is one escaped line: {logs}"
+    );
+    assert_eq!(
+        logs.matches("eventStore.back\\nend").count(),
+        2,
+        "the key appears on the finding line and the refusal line: {logs}"
+    );
+    assert_eq!(
+        forged_line_count(&logs),
+        0,
+        "no forged settings-valid line: {logs}"
+    );
 }
 
 /// Creates a scratch database migrated to the schema and returns its URL.
