@@ -412,7 +412,10 @@
       return
     }
 
-    networkHealthSync.innerHTML = `<span class="prompt-char">&gt;</span> probes: ${message}`
+    const prompt = document.createElement('span')
+    prompt.className = 'prompt-char'
+    prompt.textContent = '>'
+    networkHealthSync.replaceChildren(prompt, document.createTextNode(` probes: ${message}`))
   }
 
   const probeCheckStatusClass = (status, options = {}) => {
@@ -758,10 +761,25 @@
       }
 
       if (!response.ok) {
-        setNetworkHealthSyncLine('manual probe failed')
+        const payload = await response.json().catch(() => null)
+        const invalid = Array.isArray(payload?.invalid)
+          ? payload.invalid.map((item) => String(item).trim()).filter(Boolean)
+          : []
+        const detail = invalid.length > 0 ? ` (${invalid.join(', ')})` : ''
+        const reason =
+          typeof payload?.error === 'string' && payload.error.trim()
+            ? `${payload.error.trim()}${detail}`
+            : `manual probe failed (${response.status})`
+        setNetworkHealthSyncLine(reason)
+        if (networkHealthEmpty) {
+          networkHealthEmpty.textContent = reason
+        }
         return
       }
 
+      if (networkHealthEmpty) {
+        networkHealthEmpty.textContent = 'No external probe results yet.'
+      }
       networkHealthHistoryPinned = false
       selectedNetworkHealthRunAt = null
       await refreshNetworkHealth()
