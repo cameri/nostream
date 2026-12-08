@@ -6,7 +6,7 @@ import {
   PeeringInvoiceReason,
   PeeringInvoiceStatus,
 } from '../@types/peering'
-import { IPeeringInvoiceRepository } from '../@types/repositories'
+import { IPeeringInvoiceRepository, PeeringInvoiceCursor } from '../@types/repositories'
 import { createLogger } from '../factories/logger-factory'
 import { fromBuffer, toBuffer } from '../utils/transform'
 
@@ -320,6 +320,49 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
     const query = this.dbClient<DBPeeringInvoice>('peering_invoices').orderBy('created_at', 'desc').limit(limit)
     if (statuses?.length) {
       query.whereIn('status', statuses)
+    }
+
+    const rows = await query
+    return rows.map(fromRow)
+  }
+
+  /**
+   * Stuck payments are the oldest ones. Order by last wallet activity so a
+   * capped page never hides them, and page by `(payment_activity_at,
+   * payment_hash)` so a pass can walk the whole backlog.
+   */
+  public async listStalePaying(
+    staleBefore: Date,
+    limit: number,
+    after?: PeeringInvoiceCursor,
+  ): Promise<PeeringInvoice[]> {
+    const query = this.dbClient<DBPeeringInvoice>('peering_invoices')
+      .where('status', PeeringInvoiceStatus.PAYING)
+      .where((stale) => stale.whereNull('payment_activity_at').orWhere('payment_activity_at', '<', staleBefore))
+      .orderBy([
+        { column: 'payment_activity_at', order: 'asc', nulls: 'first' },
+        { column: 'payment_hash', order: 'asc' },
+      ])
+      .limit(limit)
+
+    if (after) {
+      query.where((builder) => {
+        if (after.paymentActivityAt === null) {
+          builder
+            .where((nulls) =>
+              nulls.whereNull('payment_activity_at').andWhere('payment_hash', '>', after.paymentHash),
+            )
+            .orWhereNotNull('payment_activity_at')
+        } else {
+          builder
+            .where('payment_activity_at', '>', after.paymentActivityAt)
+            .orWhere((same) =>
+              same
+                .where('payment_activity_at', '=', after.paymentActivityAt)
+                .andWhere('payment_hash', '>', after.paymentHash),
+            )
+        }
+      })
     }
 
     const rows = await query

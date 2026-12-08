@@ -290,6 +290,54 @@ describe('PeeringInvoiceRepository', () => {
     expect(recording.queries[0].sql).to.include('limit')
   })
 
+  it('lists stale paying invoices oldest-first past the settle grace', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+    recording.respondWith([row])
+
+    const result = await repository.listStalePaying(new Date(now.getTime() - 300_000), 10)
+
+    expect(result).to.have.length(1)
+    const sql = recording.queries[0].sql
+    expect(sql).to.include('"status" =')
+    expect(sql).to.include('"payment_activity_at" is null')
+    expect(sql).to.include('"payment_activity_at" <')
+    expect(sql).to.include('order by "payment_activity_at" asc nulls first')
+    expect(sql).to.include('"payment_hash" asc')
+  })
+
+  it('resumes a stale paying page after the last row', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+    recording.respondWith([row])
+
+    await repository.listStalePaying(new Date(now.getTime() - 300_000), 10, {
+      paymentActivityAt: now,
+      paymentHash: 'hash-0',
+    })
+
+    const sql = recording.queries[0].sql
+    expect(sql).to.include('"payment_activity_at" >')
+    expect(sql).to.include('"payment_activity_at" =')
+    expect(sql).to.include('"payment_hash" >')
+  })
+
+  it('resumes a stale paying page after the null-activity rows', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+    recording.respondWith([row])
+
+    await repository.listStalePaying(new Date(now.getTime() - 300_000), 10, {
+      paymentActivityAt: null,
+      paymentHash: 'hash-0',
+    })
+
+    const sql = recording.queries[0].sql
+    expect(sql).to.include('"payment_activity_at" is null')
+    expect(sql).to.include('"payment_activity_at" is not null')
+    expect(sql).to.include('"payment_hash" >')
+  })
+
   it('throws when a duplicate row disappears before the fallback read', async () => {
     const recording = createRecordingKnex()
     const repository = new PeeringInvoiceRepository(recording.db)

@@ -9,6 +9,12 @@ import { Settings } from '../../@types/settings'
 
 const logger = createLogger('lnbits-payments-processor-factory')
 
+/**
+ * A stalled LNbits request must not hold the shared peering recovery pass
+ * forever. The client default is no timeout at all.
+ */
+export const LNBITS_REQUEST_TIMEOUT_MS = 10_000
+
 const getLNbitsAxiosConfig = (settings: Settings): CreateAxiosDefaults<any> => {
   if (!process.env.LNBITS_API_KEY) {
     throw new Error('LNBITS_API_KEY must be set to an invoice or admin key.')
@@ -21,6 +27,7 @@ const getLNbitsAxiosConfig = (settings: Settings): CreateAxiosDefaults<any> => {
     },
     baseURL: path(['paymentsProcessors', 'lnbits', 'baseURL'], settings),
     maxRedirects: 1,
+    timeout: LNBITS_REQUEST_TIMEOUT_MS,
   }
 }
 
