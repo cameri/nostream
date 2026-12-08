@@ -66,7 +66,7 @@ pub async fn handle(
     RequestSettings(settings): RequestSettings,
 ) -> HandlerResult {
     let path = state.dashboard_path();
-    let template = std::fs::read_to_string(&path).map_err(|source| {
+    let template = tokio::fs::read_to_string(&path).await.map_err(|source| {
         HandlerError(crate::error::AdminError::Io {
             path: path.clone(),
             source,

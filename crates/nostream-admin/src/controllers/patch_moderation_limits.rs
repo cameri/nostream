@@ -12,14 +12,14 @@ use serde_json::json;
 
 use crate::controllers::admin_auth_middleware::Session;
 use crate::controllers::admin_json_body_middleware::{
-    JsonBody, invalid_request, moderation_limits_patch,
+    JsonBody, ModerationLimitsPatch, invalid_request, moderation_limits_patch,
 };
 use crate::controllers::admin_rate_limit_middleware::AdminRateLimited;
 use crate::controllers::post_moderation_actions::{moderation_error_response, persist};
 use crate::controllers::request_context::ClientInfo;
 use crate::controllers::with_admin_controller_request_handler::{HandlerResult, json_response};
 use crate::state::AdminState;
-use crate::utils::moderation::read_limits;
+use crate::utils::moderation::{ModerationError, ModerationLimits, read_limits};
 
 pub async fn handle(
     State(state): State<Arc<AdminState>>,
@@ -34,6 +34,31 @@ pub async fn handle(
 
     // The current limits, the patch, the validation and the save are one step.
     let _guard = state.lock_settings().await;
+    let saved = state
+        .blocking(move |state| update_locked(state, patch, &client.address))
+        .await??;
+    let (next, payload) = match saved {
+        Ok(saved) => saved,
+        Err(error) => return Ok(moderation_error_response(error)),
+    };
+    state.enqueue_settings_changed(payload).await;
+
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "ok": true, "limits": next }),
+    ))
+}
+
+/// The update's file steps, on the blocking pool under the caller's lock (#1214): the current
+/// limits, the patch and [`persist`]. The new limits come back with the `settings.changed`
+/// payload.
+#[allow(clippy::type_complexity)]
+fn update_locked(
+    state: &AdminState,
+    patch: ModerationLimitsPatch,
+    remote_address: &str,
+) -> Result<Result<(ModerationLimits, serde_json::Value), ModerationError>, crate::error::AdminError>
+{
     let (merged, defaults) = state.merged_document()?;
     let current = read_limits(&merged);
     // `mergeAdminModerationLimitsPatch`: a list the patch carries replaces the stored one, and
@@ -65,21 +90,13 @@ pub async fn handle(
         },
     };
 
-    if let Err(error) = persist(
-        &state,
+    Ok(persist(
+        state,
         &defaults,
         &next,
         "moderation.limits.updated",
         None,
-        &client.address,
+        remote_address,
     )
-    .await
-    {
-        return Ok(moderation_error_response(error));
-    }
-
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "ok": true, "limits": next }),
-    ))
+    .map(|payload| (next, payload)))
 }

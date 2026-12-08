@@ -34,6 +34,35 @@ pub async fn handle(
 
     // The whole read → merge → validate → write sequence runs under the settings write lock.
     let _guard = state.lock_settings().await;
+    let address = client.address.clone();
+    let saved = state
+        .blocking(move |state| update_locked(state, &patch, &address))
+        .await??;
+    let notifications = match saved {
+        Ok(notifications) => notifications,
+        Err(refusal) => return Ok(refusal),
+    };
+    state
+        .enqueue_settings_changed(json!({
+            "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
+            "remoteAddress": client.address,
+        }))
+        .await;
+
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "ok": true, "notifications": notifications }),
+    ))
+}
+
+/// The update's file steps, on the blocking pool under the caller's lock (#1214): read,
+/// merge, validate, save, audit, and the saved block read back for the answer. A validation
+/// refusal comes back as the response to send.
+fn update_locked(
+    state: &AdminState,
+    patch: &nostream_config::notifications::AdminNotificationsPatch,
+    remote_address: &str,
+) -> Result<Result<serde_json::Value, axum::response::Response>, crate::error::AdminError> {
     let settings = state.settings()?;
     let defaults = state.defaults_document()?;
     let configured = settings
@@ -42,7 +71,7 @@ pub async fn handle(
         .and_then(|admin| admin.notifications.clone());
     let current =
         nostream_config::notifications::get_merged_admin_notifications(configured.as_ref(), None);
-    let next = nostream_config::notifications::merge_admin_notifications_patch(&current, &patch);
+    let next = nostream_config::notifications::merge_admin_notifications_patch(&current, patch);
 
     let next_document = serde_yaml::to_value(&next).map_err(|error| {
         crate::error::AdminError::Internal(format!("notifications to YAML: {error}"))
@@ -57,7 +86,7 @@ pub async fn handle(
     let merged_next = nostream_config::merge(&defaults, &user);
     let issues = nostream_config::validate_document(&merged_next, &defaults);
     if !issues.is_empty() {
-        return Ok(validation_failed(&issues));
+        return Ok(Err(validation_failed(&issues)));
     }
 
     state.save_user_settings(&user)?;
@@ -65,25 +94,17 @@ pub async fn handle(
         "timestamp": crate::state::iso8601(state.clock().now_ms()),
         "action": "settings.updated",
         "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
-        "remoteAddress": client.address,
+        "remoteAddress": remote_address,
     }));
     crate::controllers::post_login::record_audit(
-        &state,
+        state,
         "notifications.updated",
-        &client.address,
+        remote_address,
         None,
     );
-    state
-        .enqueue_settings_changed(json!({
-            "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
-            "remoteAddress": client.address,
-        }))
-        .await;
 
     let settings = state.settings()?;
-    let notifications = crate::controllers::get_notifications::redacted_notifications(&settings)?;
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "ok": true, "notifications": notifications }),
+    Ok(Ok(
+        crate::controllers::get_notifications::redacted_notifications(&settings)?,
     ))
 }

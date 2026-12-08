@@ -435,6 +435,19 @@ impl AdminState {
         self.runtime.settings_write.lock().await
     }
 
+    /// Runs file work on the blocking pool, so a slow disk stalls this request and not the
+    /// runtime thread every other request shares (#1214). A write route calls it while it
+    /// holds [`lock_settings`](Self::lock_settings), which keeps its steps one step.
+    pub async fn blocking<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&AdminState) -> T + Send + 'static,
+    ) -> Result<T, AdminError> {
+        let state = Arc::clone(self);
+        tokio::task::spawn_blocking(move || work(&state))
+            .await
+            .map_err(|error| AdminError::Internal(format!("a blocking admin task failed: {error}")))
+    }
+
     /// The admin audit file: `<config>/admin-audit.jsonl` (D9).
     pub fn audit_log_path(&self) -> PathBuf {
         self.paths.config_base_dir.join("admin-audit.jsonl")
@@ -457,6 +470,10 @@ impl AdminState {
     }
 
     /// The merged, validated settings, read per request (D8).
+    ///
+    /// This read blocks the caller's thread, and it is left that way on purpose: every
+    /// handler reads the settings, from two small files the page cache holds, and the write
+    /// routes that do far more file work run it on [`blocking`](Self::blocking) (#1214).
     pub fn settings(&self) -> Result<Settings, AdminError> {
         let defaults = self.defaults_document()?;
         let user = self.user_document()?;

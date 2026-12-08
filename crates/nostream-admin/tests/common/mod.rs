@@ -86,6 +86,8 @@ pub struct Fixture {
     pub login_verifier: Option<nostream_admin::state::LoginVerifier>,
     /// The scrape endpoint, when the case enables it (ADR 0021, decision 2).
     pub metrics: Option<Arc<PrometheusMetrics>>,
+    /// The console's resources tree, when a case serves its own files.
+    pub resources_root: Option<PathBuf>,
 }
 
 impl Default for Fixture {
@@ -104,6 +106,7 @@ impl Default for Fixture {
             limiter: None,
             login_verifier: None,
             metrics: None,
+            resources_root: None,
         }
     }
 }
@@ -204,7 +207,7 @@ impl TestServer {
         let state = Arc::new(AdminState::with_random(
             AdminStateConfig {
                 paths: SettingsPaths::from_config_dir(&repo_root(), &config_dir),
-                resources_root: resources_root(),
+                resources_root: fixture.resources_root.unwrap_or_else(resources_root),
                 secret: fixture.secret,
                 stores,
                 http,

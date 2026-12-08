@@ -23,20 +23,21 @@ use crate::utils::moderation::{
 };
 
 /// Writes the limits into the user document, validates the merged result, saves it with a
-/// backup, appends one settings-audit line, records **one** admin audit entry carrying
-/// `detail`, and enqueues the `settings.changed` row — the capture's
-/// `saveModerationLimitsFromRequest`, which both moderation routes share.
+/// backup, appends one settings-audit line and records **one** admin audit entry carrying
+/// `detail` — the capture's `saveModerationLimitsFromRequest`, which both moderation routes
+/// share. It returns the `settings.changed` payload for the caller to enqueue.
 ///
 /// The caller holds the settings write lock, so the read, the change, the validation and the
-/// save are one step.
-pub async fn persist(
+/// save are one step, and runs this on the blocking pool, because every step is file work
+/// (#1214).
+pub fn persist(
     state: &AdminState,
     defaults: &serde_yaml::Value,
     limits: &ModerationLimits,
     action: &str,
     detail: Option<serde_json::Value>,
     remote_address: &str,
-) -> Result<(), ModerationError> {
+) -> Result<serde_json::Value, ModerationError> {
     let normalized = normalize(limits)?;
     let user = write_limits(
         &state.user_document().map_err(|error| {
@@ -69,13 +70,10 @@ pub async fn persist(
     crate::controllers::post_login::record_audit(state, action, remote_address, detail);
     // The ordinary settings-change message, so the operator's `settings.changed` toggle
     // governs these alerts as it governs every other settings write.
-    state
-        .enqueue_settings_changed(json!({
-            "changes": changes,
-            "remoteAddress": remote_address,
-        }))
-        .await;
-    Ok(())
+    Ok(json!({
+        "changes": changes,
+        "remoteAddress": remote_address,
+    }))
 }
 
 pub async fn handle(
@@ -94,12 +92,38 @@ pub async fn handle(
 
     // The current limits, the change, the validation and the save are one step.
     let _guard = state.lock_settings().await;
+    let fields = ActionFields { pubkey, ip };
+    let saved = state
+        .blocking(move |state| act_locked(state, action, &fields, &client.address))
+        .await??;
+    let (next, payload) = match saved {
+        Ok(saved) => saved,
+        Err(error) => return Ok(moderation_error_response(error)),
+    };
+    state.enqueue_settings_changed(payload).await;
+
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "ok": true, "limits": next }),
+    ))
+}
+
+/// The action's file steps, on the blocking pool under the caller's lock (#1214): the
+/// current limits, the change and [`persist`]. The new limits come back with the
+/// `settings.changed` payload.
+#[allow(clippy::type_complexity)]
+fn act_locked(
+    state: &AdminState,
+    action: ModerationAction,
+    fields: &ActionFields,
+    remote_address: &str,
+) -> Result<Result<(ModerationLimits, serde_json::Value), ModerationError>, crate::error::AdminError>
+{
     let (merged, defaults) = state.merged_document()?;
     let current = read_limits(&merged);
-    let fields = ActionFields { pubkey, ip };
-    let next = match apply_action(&current, action, &fields) {
+    let next = match apply_action(&current, action, fields) {
         Ok(next) => next,
-        Err(error) => return Ok(moderation_error_response(error)),
+        Err(error) => return Ok(Err(error)),
     };
 
     let detail = json!({
@@ -107,23 +131,15 @@ pub async fn handle(
         "pubkey": fields.pubkey,
         "ip": fields.ip,
     });
-    if let Err(error) = persist(
-        &state,
+    Ok(persist(
+        state,
         &defaults,
         &next,
         "moderation.action",
         Some(detail),
-        &client.address,
+        remote_address,
     )
-    .await
-    {
-        return Ok(moderation_error_response(error));
-    }
-
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "ok": true, "limits": next }),
-    ))
+    .map(|payload| (next, payload)))
 }
 
 /// The capture's two failure shapes: `Validation failed` with issues, or a bare message.

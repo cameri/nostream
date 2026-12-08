@@ -29,12 +29,19 @@ pub async fn handle(
 
     // The restored document replaces the user file, so it takes the settings write lock.
     let _guard = state.lock_settings().await;
+    state
+        .blocking(move |state| restore_locked(state, &filename, &client.address))
+        .await?
+}
+
+/// The restore's file steps, on the blocking pool under the caller's lock (#1214).
+fn restore_locked(state: &AdminState, filename: &str, remote_address: &str) -> HandlerResult {
     let defaults = state.defaults_document()?;
 
     match nostream_config::store::restore_backup(
         state.paths(),
         &defaults,
-        &filename,
+        filename,
         state.now_utc(),
     ) {
         Ok(_) => {
@@ -42,12 +49,12 @@ pub async fn handle(
                 "timestamp": crate::state::iso8601(state.clock().now_ms()),
                 "action": "settings.restored",
                 "filename": filename,
-                "remoteAddress": client.address,
+                "remoteAddress": remote_address,
             }));
             crate::controllers::post_login::record_audit(
-                &state,
+                state,
                 "settings.restored",
-                &client.address,
+                remote_address,
                 None,
             );
             Ok(json_response(

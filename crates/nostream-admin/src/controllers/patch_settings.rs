@@ -85,7 +85,7 @@ fn apply_changes(
 /// `remote_address` is the HTTP caller's address, and the empty string for a caller that has
 /// none: the audit's `remoteAddress` is then omitted rather than written blank.
 pub async fn apply(
-    state: &AdminState,
+    state: &Arc<AdminState>,
     body: &Map<String, Value>,
     remote_address: &str,
 ) -> Result<SettingsWrite, crate::error::AdminError> {
@@ -99,12 +99,31 @@ pub async fn apply(
     // The whole read → change → validate → write sequence runs under the settings write
     // lock, so a concurrent save cannot land between this request's read and its write.
     let _guard = state.lock_settings().await;
+    let remote_address = remote_address.to_owned();
+    let (write, outbox_payload) = state
+        .blocking(move |state| write_locked(state, &changes, list_form, &remote_address))
+        .await??;
+    if let Some(payload) = outbox_payload {
+        state.enqueue_settings_changed(payload).await;
+    }
+    Ok(write)
+}
+
+/// The locked steps that touch files: read, guard, merge, validate, save, audit. They run on
+/// the blocking pool (#1214); the `settings.changed` payload of a write comes back so the
+/// caller enqueues it under the same lock.
+fn write_locked(
+    state: &AdminState,
+    changes: &[SettingsChange],
+    list_form: bool,
+    remote_address: &str,
+) -> Result<(SettingsWrite, Option<Value>), crate::error::AdminError> {
     let (merged, defaults) = state.merged_document()?;
 
     // The path guards, before anything is written: a write-protected path first, then the
     // schema check (Value 14).
     let mut issues = Vec::new();
-    for change in &changes {
+    for change in changes {
         if nostream_config::redaction::is_write_protected_settings_path(&change.path) {
             issues.push(nostream_config::Issue::new(
                 change.path.clone(),
@@ -121,18 +140,24 @@ pub async fn apply(
         }
     }
     if !issues.is_empty() {
-        return Ok(SettingsWrite::Refused {
-            status: StatusCode::BAD_REQUEST,
-            body: validation_failed_body(&issues),
-        });
+        return Ok((
+            SettingsWrite::Refused {
+                status: StatusCode::BAD_REQUEST,
+                body: validation_failed_body(&issues),
+            },
+            None,
+        ));
     }
 
     let user = state.user_document()?;
-    let Ok((next_user, next_merged)) = apply_changes(&user, &merged, &changes) else {
-        return Ok(SettingsWrite::Refused {
-            status: StatusCode::BAD_REQUEST,
-            body: invalid_request_body(),
-        });
+    let Ok((next_user, next_merged)) = apply_changes(&user, &merged, changes) else {
+        return Ok((
+            SettingsWrite::Refused {
+                status: StatusCode::BAD_REQUEST,
+                body: invalid_request_body(),
+            },
+            None,
+        ));
     };
 
     // The paths of the request were checked above, but a change to a path that holds a
@@ -145,18 +170,24 @@ pub async fn apply(
             .into_iter()
             .map(|path| nostream_config::Issue::new(path, "Path is write-protected"))
             .collect();
-        return Ok(SettingsWrite::Refused {
-            status: StatusCode::BAD_REQUEST,
-            body: validation_failed_body(&issues),
-        });
+        return Ok((
+            SettingsWrite::Refused {
+                status: StatusCode::BAD_REQUEST,
+                body: validation_failed_body(&issues),
+            },
+            None,
+        ));
     }
 
     let validation = nostream_config::validate_document(&next_merged, &defaults);
     if !validation.is_empty() {
-        return Ok(SettingsWrite::Refused {
-            status: StatusCode::BAD_REQUEST,
-            body: validation_failed_body(&validation),
-        });
+        return Ok((
+            SettingsWrite::Refused {
+                status: StatusCode::BAD_REQUEST,
+                body: validation_failed_body(&validation),
+            },
+            None,
+        ));
     }
 
     state.save_user_settings(&next_user)?;
@@ -186,7 +217,6 @@ pub async fn apply(
     with_remote_address(&mut outbox_payload, remote_address);
     let _ = state.append_settings_audit(settings_audit);
     crate::controllers::post_login::record_audit(state, "settings.updated", remote_address, None);
-    state.enqueue_settings_changed(outbox_payload).await;
 
     let body = match updated.as_slice() {
         [only] if !list_form => json!({
@@ -197,7 +227,7 @@ pub async fn apply(
         }),
         _ => json!({ "ok": true, "changes": updated }),
     };
-    Ok(SettingsWrite::Written(body))
+    Ok((SettingsWrite::Written(body), Some(outbox_payload)))
 }
 
 /// Adds `remoteAddress` to a record, and leaves the key out when there is none — the same
