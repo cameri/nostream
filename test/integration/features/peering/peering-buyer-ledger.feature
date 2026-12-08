@@ -4,3 +4,7 @@ Feature: Buyer invoice ledger
   Scenario: The ledger dedupes and budgets stop at their limit
     When the buyer ingests one invoice twice and reserves against a 1000 msat budget
     Then the ledger has one row with two sightings and the second reservation is refused
+
+  Scenario: A duplicate hash from another peer is not another sighting
+    When the buyer ingests one invoice and then the same hash from a different peer
+    Then the ledger keeps the first peer's row with one sighting

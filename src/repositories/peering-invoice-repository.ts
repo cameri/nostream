@@ -75,7 +75,7 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
   public async insertIfNew(
     invoice: PeeringInvoice,
     client: DatabaseClient = this.dbClient,
-  ): Promise<{ inserted: boolean; invoice: PeeringInvoice }> {
+  ): Promise<{ inserted: boolean; invoice: PeeringInvoice; peerMismatch: boolean }> {
     const rows = await client<DBPeeringInvoice>('peering_invoices')
       .insert(toRow(invoice))
       .onConflict('payment_hash')
@@ -83,12 +83,18 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
       .returning('*')
 
     if (rows.length > 0) {
-      return { inserted: true, invoice: fromRow(rows[0]) }
+      return { inserted: true, invoice: fromRow(rows[0]), peerMismatch: false }
     }
 
     const existing = await this.findByHash(invoice.paymentHash, client)
     if (!existing) {
       throw new Error(`Unable to load peering invoice ${invoice.paymentHash}`)
+    }
+
+    // A second peer must not claim (or inflate) another peer's row. Leave the
+    // stored row alone and let the buyer service hold it for review.
+    if (existing.peerPubkey.toLowerCase() !== invoice.peerPubkey.toLowerCase()) {
+      return { inserted: false, invoice: existing, peerMismatch: true }
     }
 
     const now = new Date()
@@ -101,12 +107,13 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
       .returning('*')
 
     if (updatedRows.length > 0) {
-      return { inserted: false, invoice: fromRow(updatedRows[0]) }
+      return { inserted: false, invoice: fromRow(updatedRows[0]), peerMismatch: false }
     }
 
     return {
       inserted: false,
       invoice: (await this.findByHash(invoice.paymentHash, client)) ?? existing,
+      peerMismatch: false,
     }
   }
 

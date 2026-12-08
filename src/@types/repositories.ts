@@ -134,8 +134,15 @@ export interface IPeeringAttestationRepository {
 }
 
 export interface IPeeringInvoiceRepository {
-  /** Inserts once per payment hash; returns the stored row and whether it was new. */
-  insertIfNew(invoice: PeeringInvoice, client?: DatabaseClient): Promise<{ inserted: boolean; invoice: PeeringInvoice }>
+  /**
+   * Inserts once per payment hash; returns the stored row and whether it was new.
+   * `peerMismatch` is set when a different peer already owns the hash, in which
+   * case the stored row is returned untouched and its seen count is not bumped.
+   */
+  insertIfNew(
+    invoice: PeeringInvoice,
+    client?: DatabaseClient,
+  ): Promise<{ inserted: boolean; invoice: PeeringInvoice; peerMismatch: boolean }>
   findByHash(paymentHash: string, client?: DatabaseClient): Promise<PeeringInvoice | undefined>
   update(
     paymentHash: string,

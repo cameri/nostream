@@ -47,6 +47,59 @@ When(
     this.parameters.ledgerSecond = await repository.reserveBudget(scope, now, new Date(now.getTime() + 60_000), 600n, BigInt(limit), db)
   },
 )
+When(
+  'the buyer ingests one invoice and then the same hash from a different peer',
+  async function (this: World<Record<string, any>>) {
+    const db = getMasterDbClient()
+    const repository = new PeeringInvoiceRepository(db)
+    const peerPubkey = randomBytes(32).toString('hex')
+    const otherPeerPubkey = randomBytes(32).toString('hex')
+    const paymentHash = randomBytes(32).toString('hex')
+
+    this.parameters.ledgerDb = db
+    this.parameters.ledgerPaymentHash = paymentHash
+    this.parameters.ledgerPeerPubkey = peerPubkey
+    this.parameters.ledgerInvoice = {
+      paymentHash,
+      eventId: `event-${peerPubkey}`,
+      peerPubkey,
+      bolt11: INVOICE,
+      amountMsats: 250_000_000n,
+      status: PeeringInvoiceStatus.RECEIVED,
+      reason: null,
+      autoPaid: false,
+      budgetPeriodStart: null,
+      budgetPeriodEnd: null,
+      termPeriodSeconds: null,
+      expiresAt: null,
+      seenCount: 1,
+      paidAt: null,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    const first = await repository.insertIfNew(this.parameters.ledgerInvoice)
+    const second = await repository.insertIfNew({ ...this.parameters.ledgerInvoice, peerPubkey: otherPeerPubkey })
+    this.parameters.ledgerInserted = [first.inserted, second.inserted]
+    this.parameters.ledgerPeerMismatch = second.peerMismatch
+    this.parameters.ledgerSeen = second.invoice.seenCount
+  },
+)
+
+Then('the ledger keeps the first peer\'s row with one sighting', async function (this: World<Record<string, any>>) {
+  const rows = await this.parameters.ledgerDb('peering_invoices').where(
+    'payment_hash',
+    this.parameters.ledgerPaymentHash,
+  )
+
+  expect(this.parameters.ledgerInserted).to.deep.equal([true, false])
+  expect(this.parameters.ledgerPeerMismatch).to.equal(true)
+  expect(this.parameters.ledgerSeen).to.equal(1)
+  expect(rows).to.have.length(1)
+  expect(Buffer.from(rows[0].peer_pubkey).toString('hex')).to.equal(this.parameters.ledgerPeerPubkey)
+  expect(rows[0].seen_count).to.equal(1)
+})
+
 Then(
   'the ledger has one row with two sightings and the second reservation is refused',
   async function (this: World<Record<string, any>>) {

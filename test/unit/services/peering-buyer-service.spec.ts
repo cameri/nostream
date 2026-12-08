@@ -206,8 +206,48 @@ describe('PeeringBuyerService', () => {
   it('does not pay a duplicate payment hash twice', async () => {
     invoiceRepository.insertIfNew.resolves({
       inserted: false,
+      peerMismatch: false,
       invoice: invoice({ status: PeeringInvoiceStatus.PAID, paidAt: now }),
     })
+
+    const result = await service.handleInvoice(peer, advertisement, event, now)
+
+    expect(paymentsService.payInvoice).not.to.have.been.called
+    expect(invoiceRepository.update).not.to.have.been.called
+    expect(result.status).to.equal(PeeringInvoiceStatus.PAID)
+  })
+
+  it('holds a duplicate payment hash republished by a different peer', async () => {
+    invoiceRepository.insertIfNew.resolves({
+      inserted: false,
+      peerMismatch: true,
+      invoice: invoice({ peerPubkey: 'e'.repeat(64) }),
+    })
+
+    const result = await service.handleInvoice(peer, advertisement, event, now)
+
+    expect(paymentsService.payInvoice).not.to.have.been.called
+    expect(invoiceRepository.update).to.have.been.calledWith(
+      PAYMENT_HASH,
+      Sinon.match({
+        status: PeeringInvoiceStatus.HELD,
+        reason: PeeringInvoiceReason.UNKNOWN_PEER,
+      }),
+      undefined,
+      [PeeringInvoiceStatus.RECEIVED],
+    )
+    expect(result.status).to.equal(PeeringInvoiceStatus.HELD)
+    expect(result.reason).to.equal(PeeringInvoiceReason.UNKNOWN_PEER)
+  })
+
+  it('leaves a paid invoice alone when another peer republishes its hash', async () => {
+    invoiceRepository.insertIfNew.resolves({
+      inserted: false,
+      peerMismatch: true,
+      invoice: invoice({ peerPubkey: 'e'.repeat(64), status: PeeringInvoiceStatus.PAID }),
+    })
+    invoiceRepository.update.resolves(undefined)
+    invoiceRepository.findByHash.resolves(invoice({ status: PeeringInvoiceStatus.PAID }))
 
     const result = await service.handleInvoice(peer, advertisement, event, now)
 
