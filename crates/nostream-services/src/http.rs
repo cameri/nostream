@@ -226,31 +226,44 @@ impl Resolve for GuardedResolver {
 /// domain must not reach the host's own network; the tunnel applies v3's any-private rule
 /// instead (AC11).
 ///
-/// An IPv6 form that carries an IPv4 in its payload (NAT64, 6to4, Teredo) is judged on that
-/// embedded IPv4, never on the prefix itself — see [`embedded_ipv4`].
+/// An IPv6 form that carries an IPv4 in its payload (NAT64, 6to4, Teredo, and the deprecated
+/// IPv4-compatible and IPv4-translated forms) is judged on that embedded IPv4, never on the
+/// prefix itself — see [`embedded_ipv4`]. A network-specific NAT64 prefix inside
+/// `64:ff9b::/32` is refused outright instead: its IPv4 sits at a position only the prefix
+/// length tells.
 pub fn is_public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_v4(address),
         // `::ffff:127.0.0.1` is loopback whatever the family says.
-        IpAddr::V6(address) => match address.to_ipv4_mapped() {
-            Some(mapped) => is_public_v4(mapped),
-            None => match embedded_ipv4(address) {
-                Some(embedded) => is_public_v4(embedded),
-                None => {
-                    let segments = address.segments();
+        IpAddr::V6(address) => {
+            let segments = address.segments();
 
-                    !(address.is_loopback()
-                        || address.is_unspecified()
-                        || address.is_multicast()
-                        // fc00::/7 unique local.
-                        || (segments[0] & 0xfe00) == 0xfc00
-                        // fe80::/10 link-local.
-                        || (segments[0] & 0xffc0) == 0xfe80
-                        // fec0::/10 deprecated site-local.
-                        || (segments[0] & 0xffc0) == 0xfec0)
-                }
-            },
-        },
+            // D32: `64:ff9b::/32` outside the well-known `/96` is RFC 6052's
+            // network-specific space (RFC 8215's 64:ff9b:1::/48 is the realistic occupant),
+            // where the IPv4's position depends on the prefix length, which the address
+            // does not carry. No extraction is possible, so the address is refused.
+            if segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2..6] != [0, 0, 0, 0] {
+                return false;
+            }
+
+            match address.to_ipv4_mapped() {
+                Some(mapped) => is_public_v4(mapped),
+                None => match embedded_ipv4(address) {
+                    Some(embedded) => is_public_v4(embedded),
+                    None => {
+                        !(address.is_loopback()
+                            || address.is_unspecified()
+                            || address.is_multicast()
+                            // fc00::/7 unique local.
+                            || (segments[0] & 0xfe00) == 0xfc00
+                            // fe80::/10 link-local.
+                            || (segments[0] & 0xffc0) == 0xfe80
+                            // fec0::/10 deprecated site-local.
+                            || (segments[0] & 0xffc0) == 0xfec0)
+                    }
+                },
+            }
+        }
     }
 }
 
@@ -265,6 +278,13 @@ pub fn is_public_address(address: IpAddr) -> bool {
 /// - 6to4 `2002::/16` (RFC 3056): the payload is bits 16–47; bits 48–63 are the SLA ID, not
 ///   the address.
 /// - Teredo `2001::/32` (RFC 4380): the client's IPv4 is the low 32 bits, inverted.
+/// - IPv4-compatible `::/96` (RFC 4291 §2.5.5.1, deprecated): the low 32 bits. This also
+///   matches `::` and `::1`, which extract `0.0.0.0` and `0.0.0.1` and so stay refused.
+/// - IPv4-translated `::ffff:0:0:0/96` (RFC 2765): the low 32 bits; its `ffff` sits at
+///   segment 4, so `to_ipv4_mapped` declines it.
+///
+/// A network-specific NAT64 prefix inside `64:ff9b::/32` is never extracted:
+/// [`is_public_address`] refuses it before reaching here.
 fn embedded_ipv4(address: Ipv6Addr) -> Option<Ipv4Addr> {
     let segments = address.segments();
     let octets = address.octets();
@@ -284,6 +304,15 @@ fn embedded_ipv4(address: Ipv6Addr) -> Option<Ipv4Addr> {
             !octets[13],
             !octets[14],
             !octets[15],
+        )),
+        // ::/96 IPv4-compatible: the low 32 bits are the payload once segments 2–5 are zero.
+        (0, 0) if segments[2..6] == [0, 0, 0, 0] => Some(Ipv4Addr::new(
+            octets[12], octets[13], octets[14], octets[15],
+        )),
+        // ::ffff:0:0:0/96 IPv4-translated: segments 2–5 are `[0, 0, 0xffff, 0]`, with the
+        // payload still in the low 32 bits.
+        (0, 0) if segments[2..6] == [0, 0, 0xffff, 0] => Some(Ipv4Addr::new(
+            octets[12], octets[13], octets[14], octets[15],
         )),
         _ => None,
     }
@@ -917,12 +946,43 @@ mod tests {
             "2002:808:808:1::1",
             // Teredo with the client v4 inverted to 8.8.8.8.
             "2001:0:4136:e378:8000:63bf:f7f7:f7f7",
-            // 64:ff9b:1::/… is outside 64:ff9b::/96 (segments 2–5 are not zero), so it is
-            // ordinary global unicast, not an embedding form.
-            "64:ff9b:1::a9fe:a9fe",
         ] {
             let address: IpAddr = address.parse().expect("an ip address");
             assert!(is_public_address(address), "{address} is public");
+        }
+    }
+
+    /// The deprecated IPv4-compatible `::/96` and IPv4-translated `::ffff:0:0:0/96` forms
+    /// carry their IPv4 in the low 32 bits, so the embedded address decides (D31). A
+    /// network-specific `64:ff9b::/32` prefix carries no extractable IPv4 — its position
+    /// depends on the prefix length — and is refused outright (D32).
+    #[test]
+    fn deprecated_and_network_specific_forms_are_refused() {
+        for literal in [
+            // IPv4-compatible ::/96 wrapping 127.0.0.1 and 169.254.169.254.
+            "::127.0.0.1",
+            "::a9fe:a9fe",
+            // IPv4-translated ::ffff:0:0:0/96 wrapping 127.0.0.1 and 169.254.169.254.
+            "::ffff:0:127.0.0.1",
+            "::ffff:0:169.254.169.254",
+            // RFC 8215's local-use 64:ff9b:1::/48, refused by D32 whether or not its low
+            // 32 bits name a private address.
+            "64:ff9b:1::a9fe:a9fe",
+            "64:ff9b:1::808:808",
+        ] {
+            let address: IpAddr = literal.parse().expect("an ip address");
+            assert!(!is_public_address(address), "{literal} is not public");
+        }
+
+        for literal in [
+            // A compatible or translated form wrapping 8.8.8.8 stays diallable, and the
+            // well-known NAT64 /96 does not move.
+            "::808:808",
+            "::ffff:0:808:808",
+            "64:ff9b::808:808",
+        ] {
+            let address: IpAddr = literal.parse().expect("an ip address");
+            assert!(is_public_address(address), "{literal} is public");
         }
     }
 
