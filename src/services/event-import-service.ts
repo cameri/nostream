@@ -256,9 +256,11 @@ export const createEventBatchPersister =
         // Flush pending writes before deleting, so the vanish applies after
         // everything accepted ahead of it in this batch.
         await flush()
+        // The flag goes first, as in the vanish strategy: the database refuses an insert from a vanished author, so
+        // a live publication racing this import cannot land after the deletion.
+        await options.userRepository.setVanished(event.pubkey, true)
         await eventRepository.deleteByPubkeyExceptKinds(event.pubkey, [EventKinds.REQUEST_TO_VANISH])
         inserted += await eventRepository.create(enrichEventMetadata(event))
-        await options.userRepository.setVanished(event.pubkey, true)
         vanishedByAuthor.set(event.pubkey, Promise.resolve(true))
         continue
       }

@@ -463,6 +463,43 @@ describe('EventImportService', () => {
     expect(vanishedPubkeys).to.deep.equal([vanish.pubkey])
   })
 
+  it('sets the vanish flag before it deletes the events of the author', async () => {
+    const vanish: Event = {
+      id: 'f'.repeat(64),
+      pubkey: '1'.repeat(64),
+      created_at: 1,
+      kind: EventKinds.REQUEST_TO_VANISH,
+      tags: [],
+      content: 'vanish',
+      sig: 'f'.repeat(128),
+    }
+    const steps: string[] = []
+    const eventRepository = {
+      create: async () => {
+        steps.push('create')
+        return 1
+      },
+      createMany: async () => 0,
+      upsertMany: async () => 0,
+      deleteByPubkeyAndIds: async () => 0,
+      deleteByPubkeyExceptKinds: async () => {
+        steps.push('delete')
+        return 1
+      },
+    } as any
+    const userRepository = {
+      isVanished: async () => false,
+      setVanished: async () => {
+        steps.push('flag')
+        return 1
+      },
+    }
+
+    await createEventBatchPersister(eventRepository, { userRepository })([vanish])
+
+    expect(steps).to.deep.equal(['flag', 'delete', 'create'])
+  })
+
   it('checks vanish state once per author within a batch', async () => {
     const first: Event = {
       id: 'a'.repeat(64),
