@@ -7,9 +7,10 @@
 
 ## Context
 
-ADR 0004 capped each rate-limiter store at `MAX_STORE_KEYS` (65,536) keys and made a full
-store **refuse** the new key (`docs/rewrite/decisions/0004-wire-transport.md:148-155`). The
-cap counts keys, and the levels key by address or pubkey — one key per string — so one IPv6
+ADR 0004 capped each rate-limiter store at 65,536 keys (`MAX_STORE_KEYS`, now
+`MAX_KEYS_PER_PREFIX`) and made a full store **refuse** the new key
+(`docs/rewrite/decisions/0004-wire-transport.md:148-155`). The cap counts keys, and the
+levels key by address or pubkey — one key per string — so one IPv6
 `/64` can mint 65,536 distinct connection keys in 144 ms (issue #1189, quoting job 032's
 round-6 security lens). After that fill a real client from a different address is refused:
 a `GET /admin/session` answered `429`, and the same property already existed on the wire's
@@ -20,29 +21,29 @@ The refusal itself is right — ADR 0004 measured displacement resetting a third
 exhausted window and rejected it — so the defect is the *scope* of the cap: it is spent by
 one network's key minting, not by the clients it exists to bound. The store is one primitive
 both surfaces run: the wire's four levels each own a store
-(`crates/nostream-relay/src/limits.rs:510-546`) and the admin's `LimiterSlot` is a fifth,
+(`crates/nostream-relay/src/limits.rs:645-677`) and the admin's `LimiterSlot` is a fifth,
 shared by the `admin` and `login` scopes (`crates/nostream-admin/src/state.rs:124-141`), so a
-fix in `Store::admit` (`limits.rs:203-209`) reaches both at once.
+fix in `Store::admit` (`limits.rs:292-305`) reaches both at once.
 
-Cameri chose the arm on 2026-12-08: per-prefix bounding. Eviction when full, raising
-`MAX_STORE_KEYS`, and a cheaper key representation are rejected, and out of scope here.
+Cameri chose the arm on 2026-12-08: per-prefix bounding. Eviction when full, raising the
+65,536-key ceiling, and a cheaper key representation are rejected, and out of scope here.
 
 ## Decisions
 
 | id | record | what |
 |---|---|---|
-| D27 | this ADR | the ceiling is per prefix — `MAX_STORE_KEYS` (65,536) unchanged in value, now bounding one prefix's live keys; refuse-rather-displace stands, per prefix |
+| D27 | this ADR | the ceiling is per prefix — `MAX_KEYS_PER_PREFIX` (65,536) unchanged in value, now bounding one prefix's live keys; refuse-rather-displace stands, per prefix |
 | D28 | this ADR | the prefix derivation from the key's address segment — IPv6 `/64`, IPv4 `/24`, v4-mapped as its embedded IPv4 `/24`, unparseable = the whole key verbatim |
-| D29 | this ADR | the prefix map is capped at `MAX_STORE_KEYS` live prefixes and recounted by the same sweep |
+| D29 | this ADR | the prefix map is capped at `MAX_PREFIXES` (65,536) live prefixes and recounted by the same sweep |
 | D30 | this ADR | the per-store and five-store arithmetic, and the closure table that bounds it |
 
 ### D27 — The ceiling is per prefix
 
 `Store::admit` derives the key's prefix and refuses the key only when **its own prefix**
-holds `MAX_STORE_KEYS` live keys; a key from any other prefix is not refused by that
-prefix's count. `MAX_STORE_KEYS` (65,536, `limits.rs:161`) is unchanged in value and now
-bounds one prefix's live keys. Where the refusal already applied it is untouched: a
-refused key's hit answers `limited` at both strategies (`limits.rs:252-259`, `:370-375`),
+holds `MAX_KEYS_PER_PREFIX` live keys; a key from any other prefix is not refused by that
+prefix's count. `MAX_KEYS_PER_PREFIX` (65,536, `limits.rs:164`) is unchanged in value and
+now bounds one prefix's live keys. Where the refusal already applied it is untouched: a
+refused key's hit answers `limited` at both strategies (`limits.rs:374-381`, `:496-501`),
 nothing is displaced, and ADR 0004's refuse-rather-displace stands — per prefix.
 
 ### D28 — The prefix comes from the key's address segment
@@ -80,22 +81,27 @@ at the address, not an assumption the bound depends on.
 
 Per-prefix bounding alone would leave a store's total keys unbounded — each new prefix
 another 65,536. So the store keeps a live-key count per prefix, and **that map is capped at
-the same `MAX_STORE_KEYS`**: a key whose prefix is not tracked, arriving when the map
-already holds `MAX_STORE_KEYS` live prefixes, is refused — the same refusal one level up,
-displacing nothing. That is what bounds the number of prefixes tracked.
+`MAX_PREFIXES`** (65,536; a constant of its own, because it bounds a different unit): a key
+whose prefix is not tracked, arriving when the map already holds `MAX_PREFIXES` live
+prefixes, is refused — the same refusal one level up, displacing nothing. That is what
+bounds the number of prefixes tracked.
 
-**The admin surface’s exposure is bounded, not removed.** A surface whose key’s address segment is attacker-chosen can mint one prefix per request and fill the map at the cap. On the wire that is unreachable (an address is one prefix); on the admin path the segment is the trusted proxy’s `remoteIpHeader`, taken verbatim (`http.rs:64-71`), so it takes a proxy forwarding an unvalidated header to reach — and at the cap a new prefix is refused, so the outcome is a bounded refusal (capped at the TTL) rather than an unbounded store. The honest client is refused, never merged with the crafted ones. Accepted and recorded here rather than fixed by a second constant. A prefix leaves the
-map when its live count reaches zero: the sweep (`limits.rs:212-215`) already reclaims
+**The admin surface’s exposure is bounded, not removed.** A surface whose key’s address segment is attacker-chosen can mint one prefix per request and fill the map at the cap. On the wire that is unreachable (an address is one prefix); on the admin path the segment is the trusted proxy’s `remoteIpHeader`, taken verbatim (`http.rs:64-71`), so it takes a proxy forwarding an unvalidated header to reach — and at the cap a new prefix is refused, so the outcome is a bounded refusal (capped at the TTL) rather than an unbounded store. The honest client is refused, never merged with the crafted ones. Accepted and recorded here; the cap has its own constant (`MAX_PREFIXES`) so the two bounds cannot be confused, though their values match. A prefix leaves the
+map when its live count reaches zero: the sweep (`limits.rs:323-339`) already reclaims
 lapsed keys at most once per `SWEEP_INTERVAL_MS`, and it recounts the map in the same pass,
-so the cadence and the lock profile ADR 0004 measured are unchanged. The count follows
-actual entries — incremented where a key is recorded, dropped where the sweep reclaims one —
-never at admission alone, or a rate-refused hit that records nothing would spend a prefix's
-bound without spending its keys. No per-hit pass over the store is added — sweeping on each
-hit made a 131,072-key test take 193 s against 0.2 s (ADR 0004:142-143).
+so the cadence is ADR 0004's. The lock profile is not: each reclaimed key now derives its
+prefix and does one `prefixes` entry lookup, so the pass that reclaims all 65,536 keys
+measured 22.8–28.5 ms (median 23.5 ms) at this head, against the 4.26–5.06 ms ADR 0004
+measured for the store-wide retain; a pass that frees nothing pays nothing new (0.52–1.08 ms
+measured at this head). The count follows actual entries — incremented where a key is
+recorded, dropped where the sweep reclaims one — never at admission alone, or a rate-refused
+hit that records nothing would spend a prefix's bound without spending its keys. No per-hit
+pass over the store is added — sweeping on each hit made a 131,072-key test take 193 s
+against 0.2 s (ADR 0004:142-143).
 
 ### D30 — The arithmetic, per store and over the five
 
-Per store: at most `MAX_STORE_KEYS` tracked live prefixes × `MAX_STORE_KEYS` live keys per
+Per store: at most `MAX_PREFIXES` tracked live prefixes × `MAX_KEYS_PER_PREFIX` live keys per
 prefix. The shipped EWMA strategy keeps one entry per key, so a full prefix holds 65,536
 entries — the number a full *store* held under ADR 0004 — and the formal per-store ceiling
 becomes that times 65,536. The sliding strategy keeps one entry per hit (60 per minute key,

@@ -23,8 +23,8 @@ use nostream_core::clock::{Clock, TestClock};
 use nostream_core::{Event, Kind, KindSelector, Pubkey};
 use nostream_relay::error::RelayError;
 use nostream_relay::limits::{
-    EwmaRateLimiter, Limiter, MAX_STORE_KEYS, MessageClass, RateLimitConfig, RateLimits,
-    SlidingWindowRateLimiter, backoff_ms, key_prefix, kind_selector_matches,
+    EwmaRateLimiter, Limiter, MAX_KEYS_PER_PREFIX, MAX_PREFIXES, MessageClass, RateLimitConfig,
+    RateLimits, SlidingWindowRateLimiter, backoff_ms, key_prefix, kind_selector_matches,
 };
 use nostream_relay::testing::{FailingLimiter, Fixture, settings};
 
@@ -186,7 +186,7 @@ fn one_level_s_flood_cannot_refuse_another_level_s_clients() {
     );
 
     // Fill the message store past its ceiling with distinct addresses.
-    for index in 0..(2 * MAX_STORE_KEYS) {
+    for index in 0..(2 * MAX_PREFIXES) {
         limits
             .message_backoff(
                 &format!("10.1.{}.{}", index / 256, index % 256),
@@ -390,7 +390,7 @@ fn a_flood_from_one_prefix_does_not_refuse_another_prefix_s_client() {
 
     // One /64 mints the whole bound — 65,536 live keys — as `::0` … `::ffff`. Hex, because a
     // decimal group above `ffff` is not a hextet and would land whole-key prefixes instead.
-    for index in 0..MAX_STORE_KEYS {
+    for index in 0..MAX_KEYS_PER_PREFIX {
         assert!(!hit(
             &limiter,
             &format!("2001:db8:1::{index:x}"),
@@ -478,7 +478,7 @@ fn a_full_store_of_live_keys_still_limits_the_keys_it_already_holds() {
     assert!(!hit(&limiter, "victim", 1, &config));
     assert!(hit(&limiter, "victim", 1, &config), "the victim is limited");
 
-    for index in 0..(MAX_STORE_KEYS * 2) {
+    for index in 0..(MAX_PREFIXES * 2) {
         hit(&limiter, &format!("stranger{index}"), 1, &config);
     }
 
@@ -496,7 +496,7 @@ fn a_lapsed_key_makes_room_before_a_new_key_is_refused() {
         rate: 3,
     };
 
-    for index in 0..MAX_STORE_KEYS {
+    for index in 0..MAX_PREFIXES {
         assert!(!hit(&limiter, &format!("k{index}"), 1, &config));
     }
 

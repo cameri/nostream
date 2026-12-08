@@ -145,7 +145,7 @@ and would have given a flooding client O(store) work per message.
 Each of the four levels has a store of its own, so a flood of message keys cannot fill the
 store the event level uses.
 
-The map is capped at `MAX_STORE_KEYS` (65,536) per store, and a key that arrives when the
+The map is capped at 65,536 keys per store, and a key that arrives when the
 store is full and nothing has lapsed is **refused**, with its hit answered as limited. The
 earlier policy — displace an arbitrary key — was wrong: a client that mints keys could free
 a live key, its own or a third party's, and reset an exhausted window (measured on this
@@ -155,22 +155,23 @@ escape, so it is strictly safer; the cost is that a brand-new key is limited whi
 store is full.
 
 **Amended by #1189** (ADR 0029, D27–D30): the ceiling is per prefix per store from here on.
-A key is refused only when its own address network holds `MAX_STORE_KEYS` live keys — a `/64`
-for an IPv6 address, a `/24` for an IPv4 one, the embedded `/24` for a v4-mapped address, and
-the whole key where the key's leading segment is not an address — and the store tracks at
-most `MAX_STORE_KEYS` live prefixes. Refuse-rather-displace stands; nothing else below moves
-except the arithmetic it spells out, which reads per prefix: one prefix's full sliding store
-is 65,536 × 720 entries, and a store's formal ceiling is that times the prefixes it tracks
-(`0029-rate-limiter-per-prefix-bound.md`).
+A key is refused only when its own address network holds `MAX_KEYS_PER_PREFIX` live keys —
+a `/64` for an IPv6 address, a `/24` for an IPv4 one, the embedded `/24` for a v4-mapped
+address, and the whole key where the key's leading segment is not an address — and the
+store tracks at most `MAX_PREFIXES` live prefixes. Refuse-rather-displace stands; nothing
+else below moves except the arithmetic it spells out, which reads per prefix: a full sliding
+prefix is 65,536 × 720 entries, and a store's formal ceiling is that times the prefixes it
+tracks (`0029-rate-limiter-per-prefix-bound.md`).
 
 Two limits worth recording rather than discovering in production:
 
-- **The ceiling bounds keys, not bytes.** It is per store, and there are four stores. The
-  shipped EWMA strategy keeps one entry per key, so a full store holds `MAX_STORE_KEYS`
-  (65,536) entries and the whole limiter holds four times that. The sliding strategy keeps
-  one entry per hit instead — its 60-per-minute windows cap a key at 60 entries and its
-  hour window at 720 — so a full *sliding* store is 65,536 × 720 entries, about 1 GB, and
-  is reachable only at ~47 million accepted events.
+- **The ceiling bounds keys, not bytes, and it reads per prefix.** It is per prefix per
+  store, and there are four stores. The shipped EWMA strategy keeps one entry per key, so a
+  full *prefix* holds `MAX_KEYS_PER_PREFIX` (65,536) entries, and a full store is at most
+  `MAX_PREFIXES` prefixes × that many — the product ADR 0029, D30 bounds. The sliding
+  strategy keeps one entry per hit instead — its 60-per-minute windows cap a key at 60
+  entries and its hour window at 720 — so a full *sliding* prefix is 65,536 × 720 entries,
+  about 1 GB, and is reachable only at ~47 million accepted events in one prefix.
 - **A full level is closed to new keys until entries lapse, and the four levels are not
   alike.** A store fills at 65,536 keys (measured); how many *clients* that is, and how long
   the closure lasts, follow from the windows the key is built with
