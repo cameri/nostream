@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import EventEmitter from 'events'
+import Sinon from 'sinon'
 import { Event } from '../../../src/@types/event'
 import { PeeringPeerSyncState } from '../../../src/@types/peering'
 import { IEventRepository, ReconciliationItem } from '../../../src/@types/repositories'
@@ -9,6 +10,7 @@ import {
   PEERING_INVOICE_MAX_PENDING_EVENTS,
   PeeringSyncWorker,
 } from '../../../src/app/peering-sync-worker'
+import * as eventUtils from '../../../src/utils/event'
 import { getPublicKey, identifyEvent, isEventMatchingFilter, signEvent } from '../../../src/utils/event'
 import { PeeringFetchOverflowError } from '../../../src/utils/peering-connection'
 import { PeeringSyncStateStore } from '../../../src/utils/peering-sync-state'
@@ -133,6 +135,7 @@ describe('PeeringSyncWorker', () => {
   let eventRepository: IEventRepository
   let worker: PeeringSyncWorker
   let settingsState: Settings
+  const sandbox = Sinon.createSandbox()
 
   beforeEach(async () => {
     fakeProcess = Object.assign(new EventEmitter(), {
@@ -209,6 +212,7 @@ describe('PeeringSyncWorker', () => {
 
   afterEach(() => {
     worker?.close()
+    sandbox.restore()
   })
 
   interface StartWorkerOptions {
@@ -223,8 +227,14 @@ describe('PeeringSyncWorker', () => {
     stateHeartbeatMs?: number
     configureConnection?: (connection: FakeConnection) => void
     userRepository?: {
+      findByPubkey: (pubkey: string) => Promise<any>
       isVanished: (pubkey: string) => Promise<boolean>
       setVanished: (pubkey: string) => Promise<number>
+    }
+    nip05VerificationRepository?: {
+      findByPubkey: (pubkey: string) => Promise<any>
+      upsert: (verification: any) => Promise<number>
+      deleteByPubkey: (pubkey: string) => Promise<number>
     }
   }
 
@@ -249,6 +259,7 @@ describe('PeeringSyncWorker', () => {
       stateHeartbeatMs: options.stateHeartbeatMs,
       reconnectDelayMs: 10,
       userRepository: options.userRepository,
+      nip05VerificationRepository: options.nip05VerificationRepository as any,
       buyerService: options.buyerService as any,
     })
 
@@ -459,6 +470,246 @@ describe('PeeringSyncWorker', () => {
     expect(localEvents[0].id).to.equal(fresh.id)
   })
 
+  it('refuses a live peering event that the local admission policy rejects', async () => {
+    settingsState = {
+      ...settingsState,
+      limits: { event: { content: { maxLength: 10 } } },
+    } as Settings
+
+    startWorker([])
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const rejected = await makeEvent('this content is far too long', Math.floor(Date.now() / 1000))
+    const accepted = await makeEvent('short', Math.floor(Date.now() / 1000))
+
+    connection.liveOnEvent?.(rejected)
+    connection.liveOnEvent?.(accepted)
+
+    await waitFor(() => localEvents.some((event) => event.id === accepted.id))
+    expect(localEvents.some((event) => event.id === rejected.id)).to.equal(false)
+  })
+
+  it('stores a live peering event that is within the admission limits', async () => {
+    settingsState = {
+      ...settingsState,
+      limits: { event: { content: { maxLength: 64 } } },
+    } as Settings
+
+    startWorker([])
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const event = await makeEvent('within limits', Math.floor(Date.now() / 1000))
+    connection.liveOnEvent?.(event)
+
+    await waitFor(() => localEvents.some((local) => local.id === event.id))
+    expect(localEvents).to.have.length(1)
+  })
+
+  it('forwards NIP-05 verification to the sessions that admit live events', async () => {
+    settingsState = {
+      ...settingsState,
+      nip05: { mode: 'enabled', verifyExpiration: 86_400_000, domainWhitelist: [], domainBlacklist: [] },
+    } as Settings
+
+    startWorker([], {
+      nip05VerificationRepository: {
+        findByPubkey: async () => ({
+          pubkey,
+          nip05: 'author@example.com',
+          domain: 'example.com',
+          isVerified: true,
+          lastVerifiedAt: new Date(),
+        }),
+        upsert: async () => 1,
+        deleteByPubkey: async () => 0,
+      },
+    })
+
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const event = await makeEvent('allowed by NIP-05', Math.floor(Date.now() / 1000))
+    connection.liveOnEvent?.(event)
+
+    await waitFor(() => localEvents.some((local) => local.id === event.id))
+  })
+
+  it('re-verifies NIP-05 metadata for a live peer profile', async () => {
+    settingsState = {
+      ...settingsState,
+      nip05: { mode: 'enabled', verifyExpiration: 86_400_000, domainWhitelist: [], domainBlacklist: [] },
+    } as Settings
+
+    const removed: string[] = []
+    startWorker([], {
+      scopes: [{ kinds: [0, 1] }],
+      nip05VerificationRepository: {
+        findByPubkey: async () => ({
+          pubkey,
+          nip05: 'author@example.com',
+          domain: 'example.com',
+          isVerified: true,
+          lastVerifiedAt: new Date(),
+        }),
+        upsert: async () => 1,
+        deleteByPubkey: async (pubkey) => {
+          removed.push(pubkey)
+          return 1
+        },
+      },
+    })
+
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const profile = await signEvent(privateKey)(
+      await identifyEvent({
+        pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        kind: 0,
+        tags: [],
+        content: '{}',
+      }),
+    )
+    connection.liveOnEvent?.(profile)
+
+    await waitFor(() => removed.includes(pubkey))
+  })
+
+  it('does not change NIP-05 metadata when a peer profile write is superseded', async () => {
+    settingsState = {
+      ...settingsState,
+      nip05: { mode: 'enabled', verifyExpiration: 86_400_000, domainWhitelist: [], domainBlacklist: [] },
+    } as Settings
+
+    const removed: string[] = []
+    const newerProfileId = 'c'.repeat(64)
+    eventRepository.findStoredReplaceable = (async () => [
+      { event_created_at: now + 10, event_id: Buffer.from(newerProfileId, 'hex') },
+    ]) as any
+    eventRepository.upsertMany = async () => 0
+
+    startWorker([], {
+      scopes: [{ kinds: [0, 1] }],
+      nip05VerificationRepository: {
+        findByPubkey: async () => ({
+          pubkey,
+          nip05: 'author@example.com',
+          domain: 'example.com',
+          isVerified: true,
+          lastVerifiedAt: new Date(),
+        }),
+        upsert: async () => 1,
+        deleteByPubkey: async (pubkey) => {
+          removed.push(pubkey)
+          return 1
+        },
+      },
+    })
+
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const profile = await signEvent(privateKey)(
+      await identifyEvent({
+        pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        kind: 0,
+        tags: [],
+        content: '{}',
+      }),
+    )
+    const marker = await makeEvent('after the superseded profile', Math.floor(Date.now() / 1000))
+
+    connection.liveOnEvent?.(profile)
+    connection.liveOnEvent?.(marker)
+
+    // The marker proves the queue reached both events; the rejected profile
+    // must not have deleted the verification that belongs to the stored one.
+    await waitFor(() => localEvents.some((local) => local.id === marker.id))
+    expect(removed).to.deep.equal([])
+  })
+
+  it('refuses a live reaction that the local event schema rejects', async () => {
+    startWorker([], { scopes: [{ kinds: [7] }] })
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const current = Math.floor(Date.now() / 1000)
+    const invalid = await signEvent(privateKey)(
+      await identifyEvent({ pubkey, created_at: current, kind: 7, tags: [], content: '+' }),
+    )
+    const valid = await signEvent(privateKey)(
+      await identifyEvent({
+        pubkey,
+        created_at: current,
+        kind: 7,
+        tags: [['e', 'a'.repeat(64)]],
+        content: '+',
+      }),
+    )
+
+    connection.liveOnEvent?.(invalid)
+    connection.liveOnEvent?.(valid)
+
+    await waitFor(() => localEvents.some((event) => event.id === valid.id))
+    expect(localEvents.some((event) => event.id === invalid.id)).to.equal(false)
+  })
+
+  it('enforces the peering-request PoW floor when the configured waiver is off', async () => {
+    settingsState = {
+      ...settingsState,
+      peering: {
+        ...settingsState.peering,
+        waiveRequestPowForConfiguredPeers: false,
+        minRequestPowDifficulty: 32,
+      },
+    } as Settings
+
+    const broadcast = sandbox.stub(eventUtils, 'broadcastEvent').resolves({} as any)
+    startWorker([], { scopes: [{ kinds: [1, 28937] }] })
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const current = Math.floor(Date.now() / 1000)
+    const request = await signEvent(privateKey)(
+      await identifyEvent({ pubkey, created_at: current, kind: 28937, tags: [], content: '{}' }),
+    )
+    const marker = await makeEvent('after the low-pow request', current)
+
+    connection.liveOnEvent?.(request)
+    connection.liveOnEvent?.(marker)
+
+    // A peering request is ephemeral, so storage cannot show the gate. The
+    // broadcast boundary can: an admitted request would be fanned out.
+    await waitFor(() => broadcast.getCalls().some((call) => call.args[0].id === marker.id))
+    expect(broadcast.getCalls().some((call) => call.args[0].id === request.id)).to.equal(false)
+  })
+
+  it('broadcasts a peering request when the configured PoW waiver applies', async () => {
+    settingsState = {
+      ...settingsState,
+      peering: {
+        ...settingsState.peering,
+        waiveRequestPowForConfiguredPeers: true,
+        minRequestPowDifficulty: 32,
+      },
+    } as Settings
+
+    const broadcast = sandbox.stub(eventUtils, 'broadcastEvent').resolves({} as any)
+    startWorker([], { scopes: [{ kinds: [28937] }] })
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const request = await signEvent(privateKey)(
+      await identifyEvent({
+        pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        kind: 28937,
+        tags: [],
+        content: '{}',
+      }),
+    )
+
+    connection.liveOnEvent?.(request)
+
+    await waitFor(() => broadcast.getCalls().some((call) => call.args[0].id === request.id))
+  })
+
   it('stops a session when its peer is disabled in reloaded settings', async () => {
     startWorker([], { peerRefreshMs: 20 })
     await waitFor(() => connection.liveOnEvent !== undefined)
@@ -478,6 +729,7 @@ describe('PeeringSyncWorker', () => {
     const event = await makeEvent('from vanished author', now)
     startWorker([event], {
       userRepository: {
+        findByPubkey: async () => undefined,
         isVanished: async () => true,
         setVanished: async () => 1,
       },

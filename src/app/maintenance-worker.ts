@@ -53,8 +53,8 @@ const isNotFoundError = (error: unknown): boolean => (error as any)?.response?.s
 export function applyReverificationOutcome(
   existing: Nip05Verification,
   outcome: Nip05VerificationOutcome,
+  now: Date = new Date(),
 ): Nip05Verification {
-  const now = new Date()
   const base: Nip05Verification = {
     ...existing,
     lastCheckedAt: now,
@@ -402,9 +402,14 @@ export class MaintenanceWorker implements IRunnable {
 
       for (const verification of pendingVerifications) {
         try {
+          const checkedAt = new Date()
           const outcome = await verifyNip05Identifier(verification.nip05, verification.pubkey)
-          const updated = applyReverificationOutcome(verification, outcome)
-          await this.nip05VerificationRepository.upsert(updated)
+          const updated = applyReverificationOutcome(verification, outcome, checkedAt)
+          if (this.nip05VerificationRepository.updateIfIdentityUnchanged) {
+            await this.nip05VerificationRepository.updateIfIdentityUnchanged(updated, verification)
+          } else {
+            await this.nip05VerificationRepository.upsert(updated)
+          }
           await delayMs(200 + Math.floor(Math.random() * 100))
         } catch (error) {
           logger('failed to re-verify NIP-05 for %s: %o', verification.pubkey, error)

@@ -271,6 +271,17 @@ export interface Nip05VerificationAdminListQuery {
 export interface INip05VerificationRepository {
   findByPubkey(pubkey: Pubkey): Promise<Nip05Verification | undefined>
   upsert(verification: Nip05Verification): Promise<number>
+  /**
+   * Upsert only while `profileEventId` is still the author's current kind-0
+   * event, decided in the same statement as the write. A slow verification must
+   * not restore an identity that a newer profile already replaced or removed.
+   */
+  upsertIfCurrentProfile?(verification: Nip05Verification, profileEventId: string): Promise<number>
+  /**
+   * Update only the row this re-check read, and only if no newer check has
+   * landed. A profile change or delete in the meantime wins.
+   */
+  updateIfIdentityUnchanged?(verification: Nip05Verification, expected: Nip05Verification): Promise<number>
   findPendingVerifications(updateFrequencyMs: number, maxFailures: number, limit: number): Promise<Nip05Verification[]>
   listForAdmin(query: Nip05VerificationAdminListQuery): Promise<{ rows: Nip05Verification[]; total: number }>
   deleteByPubkey(pubkey: Pubkey): Promise<number>
