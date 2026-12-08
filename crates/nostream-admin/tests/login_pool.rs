@@ -41,9 +41,12 @@ impl Gate {
     fn verifier(&self) -> LoginVerifier {
         let gate = self.clone();
         Arc::new(move |_password: &str, _stored: &str| {
-            gate.entered.fetch_add(1, Ordering::SeqCst);
             let (lock, released) = &*gate.inner;
+            // Counted under the lock, so an observed entry means this verifier holds the gate and
+            // is about to park: a `release()` cannot land between the count and the `wait` and let
+            // the verifier through without the notification.
             let mut open = lock.lock().unwrap();
+            gate.entered.fetch_add(1, Ordering::SeqCst);
             while !*open {
                 open = released.wait(open).unwrap();
             }
@@ -54,12 +57,27 @@ impl Gate {
 
     fn release(&self) {
         let (lock, released) = &*self.inner;
-        *lock.lock().unwrap() = true;
+        *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
         released.notify_all();
     }
 
     fn entered(&self) -> usize {
         self.entered.load(Ordering::SeqCst)
+    }
+}
+
+/// Releases the gate however the test leaves scope — including a panic between the first request
+/// and the test's own release, where a parked verifier would hang the binary at runtime shutdown.
+/// `#[must_use]` because `GateGuard { .. };` would release before any request and silently
+/// collapse the saturation the tests assert.
+#[must_use]
+struct GateGuard {
+    gate: Gate,
+}
+
+impl Drop for GateGuard {
+    fn drop(&mut self) {
+        self.gate.release();
     }
 }
 
@@ -93,6 +111,7 @@ async fn gated_login(server: &TestServer, gate: &Gate, body: &str) -> (Duration,
 #[tokio::test]
 async fn the_fifth_login_is_refused_when_the_pool_is_busy() {
     let gate = Gate::default();
+    let _guard = GateGuard { gate: gate.clone() };
     let fixture = Fixture {
         login_verifier: Some(gate.verifier()),
         ..Fixture::default()
@@ -111,13 +130,9 @@ async fn the_fifth_login_is_refused_when_the_pool_is_busy() {
     };
     let joined = match tokio::time::timeout(GUARD, burst).await {
         Ok(joined) => joined,
-        Err(_) => {
-            // Release first, so the blocked verifications return and the runtime can shut
-            // down: a verifier still gated would hang the test binary after the panic.
-            gate.release();
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            panic!("no login was refused within {GUARD:?}: the pool's wait is unbounded");
-        }
+        // The guard releases the gate as this panic unwinds, so the blocked verifications
+        // return and the runtime can shut down.
+        Err(_) => panic!("no login was refused within {GUARD:?}: the pool's wait is unbounded"),
     };
     let responses = [joined.0, joined.1, joined.2, joined.3, joined.4];
     let statuses: Vec<u16> = responses
@@ -187,6 +202,7 @@ async fn an_honest_burst_still_signs_in() {
 #[tokio::test]
 async fn the_admin_password_override_skips_the_pool() {
     let gate = Gate::default();
+    let _guard = GateGuard { gate: gate.clone() };
     let fixture = Fixture {
         password_override: Some("plain-text".to_owned()),
         login_verifier: Some(gate.verifier()),
@@ -206,19 +222,17 @@ async fn the_admin_password_override_skips_the_pool() {
                 .await
         }));
     }
-    if tokio::time::timeout(GUARD, async {
+    match tokio::time::timeout(GUARD, async {
         while gate.entered() < PERMITS {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .is_err()
     {
-        // Release before failing, as the refusal test does: a verifier still gated would hang
-        // the test binary at runtime shutdown.
-        gate.release();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        panic!("four verifications did not reach the pool within {GUARD:?}");
+        Ok(()) => {}
+        // The guard releases the gate as this panic unwinds, so the blocked verifications
+        // return and the runtime can shut down.
+        Err(_) => panic!("four verifications did not reach the pool within {GUARD:?}"),
     }
 
     let started = Instant::now();
@@ -249,4 +263,36 @@ async fn the_admin_password_override_skips_the_pool() {
     for held in holding {
         assert_eq!(held.await.unwrap(), LoginVerification::Failed);
     }
+}
+
+/// Dropping the guard releases a verifier already parked in `Condvar::wait` — the property that
+/// keeps a panic between the first request and the test's own release from hanging the binary at
+/// runtime shutdown. The counter is incremented under the gate's lock, so an observed entry is a
+/// verifier that is about to park: a `release()` whose `notify_all()` went missing leaves this
+/// test red at `GUARD` instead of passing because the verifier had not reached the wait yet.
+#[test]
+fn dropping_the_guard_releases_a_parked_verification() {
+    let gate = Gate::default();
+    let guard = GateGuard { gate: gate.clone() };
+    let verifier = gate.verifier();
+    let (answered, returned) = std::sync::mpsc::channel();
+    let parked = std::thread::spawn(move || {
+        let _ = answered.send(verifier(PASSWORD, common::PASSWORD_HASH));
+    });
+
+    let deadline = Instant::now() + GUARD;
+    while gate.entered() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the verifier did not enter the gate within {GUARD:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    drop(guard);
+    let verified = returned
+        .recv_timeout(GUARD)
+        .expect("dropping the guard releases the parked verification");
+    assert!(!verified, "a released verification fails");
+    parked.join().expect("the verifier thread does not panic");
 }
