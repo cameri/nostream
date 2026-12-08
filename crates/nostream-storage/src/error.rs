@@ -64,6 +64,23 @@ impl fmt::Display for EscapedPath<'_> {
     }
 }
 
+/// Formats operator-supplied text with control, line-separator, and bidi override characters
+/// escaped.
+///
+/// The `str` sibling of [`EscapedPath`], for text that is not a path — a settings value or a
+/// finding line — so a newline in it cannot forge extra lines on the stream it is written to.
+#[derive(Debug, Clone, Copy)]
+pub struct EscapedStr<'a>(pub &'a str);
+
+impl fmt::Display for EscapedStr<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for ch in self.0.chars() {
+            write_escaped_char(formatter, ch)?;
+        }
+        Ok(())
+    }
+}
+
 /// Why an existing LMDB store directory was refused before opening.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreDirectoryIssue {
@@ -435,6 +452,31 @@ mod tests {
             "{create_rendered:?}"
         );
         assert!(create_rendered.contains(r"/tmp/store\nforged\u{202e}/lmdb"));
+    }
+
+    #[test]
+    fn escaped_str_escapes_control_and_bidi_characters() {
+        let plain = "eventStore.backend=lmdb would serve postgres";
+        assert_eq!(
+            EscapedStr(plain).to_string(),
+            plain,
+            "printable ASCII without a quote or backslash is identity"
+        );
+
+        let newline = "lmdb\nnostreamd: settings valid: 0 issues";
+        let rendered = EscapedStr(newline).to_string();
+        assert_eq!(rendered.lines().count(), 1, "{rendered:?}");
+        assert!(!rendered.chars().any(needs_escape), "{rendered:?}");
+        assert!(
+            rendered.contains(r"lmdb\nnostreamd: settings valid: 0 issues"),
+            "{rendered:?}"
+        );
+
+        assert_eq!(EscapedStr(r"a\b").to_string(), r"a\\b");
+
+        let bidi = EscapedStr("\u{202e}lmdb").to_string();
+        assert!(!bidi.chars().any(needs_escape), "{bidi:?}");
+        assert!(bidi.starts_with('\\'), "{bidi:?}");
     }
 
     #[cfg(unix)]
