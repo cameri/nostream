@@ -321,6 +321,44 @@ The settings below are listed in alphabetical order by name. Please keep this ta
 | wot.refreshIntervalHours                    | Reserved for a future periodic full rebuild; not yet read by any code (kind-3 ingestion already triggers rebuilds, see `wot.minRebuildIntervalSeconds`). Defaults to 24. |
 | wot.seedPubkey                              | The relay owner's pubkey in hex. Root of the trust graph. Required when `wot.enabled` is true. |
 
+## Relay management API (NIP-86)
+
+A [NIP-86](https://github.com/nostr-protocol/nips/blob/master/86.md) client can manage the pubkey lists of the relay
+over HTTP. It `POST`s to the relay URL with `Content-Type: application/nostr+json+rpc` and a body of
+`{"method": "<name>", "params": [...]}`, and gets `{"result": ...}` or `{"error": "..."}` back. Any other `POST` to the
+relay URL is not served.
+
+It is on when `admin.enabled` and `admin.nip98.enabled` are true, and only a pubkey in `admin.nip98.allowedPubkeys` can
+use it. The request carries an `Authorization: Nostr` header with a NIP-98 event that:
+
+- has the `payload` tag, set to the SHA-256 of the request body (NIP-86 requires it, and a body that does not match is
+  refused);
+- signs `u` as `info.relay_url` with an `http`/`https` scheme and a trailing `/` (`wss://relay.example.com` is
+  `https://relay.example.com/`), and `method` as `POST`;
+- is used once, within `admin.nip98.maxSkewSeconds` of its `created_at`.
+
+A session cookie is not accepted on this route. The answer is `401` for a missing or invalid header, `400` for a body that
+is not a JSON request, and `413` above 64 KB. A request that is well formed but names an unsupported method or has bad
+params gets `200` with an `error`.
+
+| Method | What it does |
+|--------|--------------|
+| `supportedmethods` | Lists the methods below. |
+| `banpubkey` | Adds the pubkey to `limits.event.pubkey.blacklist` and takes it off `limits.event.pubkey.whitelist`. |
+| `unbanpubkey` | Takes the pubkey off the blacklist. It is not added to the whitelist. |
+| `allowpubkey` | Adds the pubkey to `limits.event.pubkey.whitelist` and takes it off the blacklist. |
+| `unallowpubkey` | Takes the pubkey off the whitelist. It is not added to the blacklist. |
+| `listbannedpubkeys` | `[{"pubkey": "<hex>"}, ...]` from the blacklist. |
+| `listallowedpubkeys` | `[{"pubkey": "<hex>"}, ...]` from the whitelist. |
+
+A pubkey is 64 hex characters. The optional reason of the ban and allow methods is accepted and not stored, and the
+lists do not return one. Changes are written to the settings file like the admin console's, take effect without a
+restart, and are recorded in the admin audit log.
+
+**A non-empty whitelist means only those pubkeys can publish.** The first `allowpubkey` on a relay with an empty
+whitelist therefore turns an open relay into an allowlist-only one. That is what `limits.event.pubkey.whitelist` does
+everywhere else too.
+
 ## Peering advertisement (NIP-11)
 
 When `peering.enabled` is true, the relay information document served with
