@@ -95,6 +95,9 @@ const timeoutError = (timeoutMs: number): Error => new Error(`NIP-11 request tim
 const withDeadline = <T>(promise: Promise<T>, deadline: number, timeoutMs: number): Promise<T> => {
   const remaining = deadline - Date.now()
   if (remaining <= 0) {
+    // Observe a late rejection from an operation the caller already started, so the
+    // timeout does not leave it unhandled.
+    promise.catch(() => undefined)
     return Promise.reject(timeoutError(timeoutMs))
   }
 
@@ -135,6 +138,10 @@ export const assertSafeNip11Target = async (
   const host = hostToResolve(targetUrl)
   if (host === undefined) {
     return
+  }
+
+  if (controls && controls.deadline - Date.now() <= 0) {
+    throw timeoutError(controls.timeoutMs)
   }
 
   const lookup = safeNip11Lookup(host, {})

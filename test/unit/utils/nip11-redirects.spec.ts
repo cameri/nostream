@@ -67,6 +67,18 @@ describe('NIP-11 redirect safety', () => {
     expect(axiosGetStub.callCount).to.equal(0)
   })
 
+  it('does not start a DNS lookup after the budget expires', async () => {
+    dnsLookup.callsFake(() => Promise.reject(new Error('late DNS failure')))
+
+    const error = await captureError(
+      fetchNip11Document('https://slow.example/', { timeoutMs: 0, maxContentBytes: 4096 }),
+    )
+
+    expect(error?.message).to.include('timed out after 0ms')
+    expect(dnsLookup.callCount).to.equal(0)
+    expect(axiosGetStub.callCount).to.equal(0)
+  })
+
   it('bounds a stalled request by the fetch timeout', async () => {
     axiosGetStub.callsFake(
       (_url: string, config: { signal: AbortSignal }) =>
