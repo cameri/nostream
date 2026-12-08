@@ -1,5 +1,5 @@
 import { isIP } from 'node:net'
-import axios, { AxiosError } from 'axios'
+import axios, { AxiosError, AxiosResponse } from 'axios'
 import { z } from 'zod'
 
 import { pubkeySchema } from '../../schemas/base-schema'
@@ -86,12 +86,32 @@ export const isNip11FetchTargetSafe = (targetUrl: string): boolean => {
   return true
 }
 
+const timeoutError = (timeoutMs: number): Error => new Error(`NIP-11 request timed out after ${timeoutMs}ms`)
+
 /**
- * Reject a NIP-11 URL that is unsafe to request. Besides the syntactic check, resolve the
- * host so a name whose A/AAAA records point at a private address is refused before the
- * request is made. The connection-time `lookup` repeats the check for redirect hops.
+ * Race a promise against a deadline so DNS resolution shares the fetch budget with the
+ * request instead of adding an unbounded wait before it.
  */
-export const assertSafeNip11Target = async (targetUrl: string): Promise<void> => {
+const withDeadline = <T>(promise: Promise<T>, deadline: number, timeoutMs: number): Promise<T> => {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) {
+    return Promise.reject(timeoutError(timeoutMs))
+  }
+
+  let timer: NodeJS.Timeout | undefined
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(timeoutError(timeoutMs)), remaining)
+    timer.unref()
+  })
+
+  return Promise.race([promise, expired]).finally(() => {
+    if (timer) {
+      clearTimeout(timer)
+    }
+  })
+}
+
+const hostToResolve = (targetUrl: string): string | undefined => {
   if (!isNip11FetchTargetSafe(targetUrl)) {
     throw new Error(`refused unsafe NIP-11 fetch target: ${targetUrl}`)
   }
@@ -100,11 +120,25 @@ export const assertSafeNip11Target = async (targetUrl: string): Promise<void> =>
   const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
 
   // IP literals skip Node's lookup; isNip11FetchTargetSafe already judged them.
-  if (isIP(bareHost)) {
+  return isIP(bareHost) ? undefined : bareHost
+}
+
+/**
+ * Reject a NIP-11 URL that is unsafe to request. Besides the syntactic check, resolve the
+ * host so a name whose A/AAAA records point at a private address is refused before the
+ * request is made. The connection-time `lookup` repeats the check for redirect hops.
+ */
+export const assertSafeNip11Target = async (
+  targetUrl: string,
+  controls?: { deadline: number; timeoutMs: number },
+): Promise<void> => {
+  const host = hostToResolve(targetUrl)
+  if (host === undefined) {
     return
   }
 
-  await safeNip11Lookup(bareHost, {})
+  const lookup = safeNip11Lookup(host, {})
+  await (controls ? withDeadline(lookup, controls.deadline, controls.timeoutMs) : lookup)
 }
 
 export interface FetchNip11DocumentOptions {
@@ -112,19 +146,26 @@ export interface FetchNip11DocumentOptions {
   maxContentBytes: number
 }
 
-/**
- * Fetch a NIP-11 document, following at most one redirect. Redirects are handled here
- * instead of by axios so every hop is checked with assertSafeNip11Target, including a
- * target hostname that resolves to a private address.
- */
-export const fetchNip11Document = async (url: string, options: FetchNip11DocumentOptions): Promise<unknown> => {
-  let target = url
+// Abort the request at the shared deadline, so DNS, connect, headers and body all stay
+// inside the timeout even if the transport's own timer starts late.
+const requestNip11Document = async (
+  target: string,
+  options: FetchNip11DocumentOptions,
+  deadline: number,
+): Promise<AxiosResponse> => {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) {
+    throw timeoutError(options.timeoutMs)
+  }
 
-  for (let redirects = 0; ; redirects++) {
-    await assertSafeNip11Target(target)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), remaining)
+  timer.unref()
 
-    const response = await axios.get(target, {
-      timeout: options.timeoutMs,
+  try {
+    return await axios.get(target, {
+      timeout: remaining,
+      signal: controller.signal,
       headers: { Accept: 'application/nostr+json' },
       responseType: 'json',
       validateStatus: (status) => status === 200 || REDIRECT_STATUSES.has(status),
@@ -137,6 +178,30 @@ export const fetchNip11Document = async (url: string, options: FetchNip11Documen
       proxy: false,
       lookup: safeNip11Lookup,
     })
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw timeoutError(options.timeoutMs)
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Fetch a NIP-11 document, following at most one redirect. Redirects are handled here
+ * instead of by axios so every hop is checked with assertSafeNip11Target, including a
+ * target hostname that resolves to a private address. The deadline starts before the
+ * first lookup, so DNS and both requests share one timeout.
+ */
+export const fetchNip11Document = async (url: string, options: FetchNip11DocumentOptions): Promise<unknown> => {
+  const deadline = Date.now() + options.timeoutMs
+  let target = url
+
+  for (let redirects = 0; ; redirects++) {
+    await assertSafeNip11Target(target, { deadline, timeoutMs: options.timeoutMs })
+
+    const response = await requestNip11Document(target, options, deadline)
 
     if (response.status === 200) {
       return response.data

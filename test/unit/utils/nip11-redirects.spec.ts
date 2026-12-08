@@ -56,6 +56,33 @@ describe('NIP-11 redirect safety', () => {
     expect(axiosGetStub.callCount).to.equal(0)
   })
 
+  it('bounds a stalled DNS lookup by the fetch timeout', async () => {
+    dnsLookup.callsFake(() => new Promise(() => {}))
+
+    const error = await captureError(
+      fetchNip11Document('https://slow.example/', { timeoutMs: 20, maxContentBytes: 4096 }),
+    )
+
+    expect(error?.message).to.include('timed out after 20ms')
+    expect(axiosGetStub.callCount).to.equal(0)
+  })
+
+  it('bounds a stalled request by the fetch timeout', async () => {
+    axiosGetStub.callsFake(
+      (_url: string, config: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          config.signal.addEventListener('abort', () => reject(new Error('aborted')))
+        }),
+    )
+
+    const error = await captureError(
+      fetchNip11Document('https://slow.example/', { timeoutMs: 20, maxContentBytes: 4096 }),
+    )
+
+    expect(error?.message).to.include('timed out after 20ms')
+    expect(axiosGetStub.callCount).to.equal(1)
+  })
+
   it('refuses a redirect whose hostname resolves to a private address', async () => {
     dnsLookup.withArgs('internal.example').callsFake(async () => [{ address: '192.168.1.10', family: 4 }])
     axiosGetStub.onFirstCall().resolves({
