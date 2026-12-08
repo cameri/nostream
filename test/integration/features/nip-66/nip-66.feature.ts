@@ -192,12 +192,25 @@ Then('the snapshot uses the configured relay URL as its probe target', function 
 })
 
 Then('a kind 30166 event is stored for the monitor identity', async function () {
-  const tagRows = await getMasterDbClient()('event_tags')
-    .join('events', 'events.event_id', 'event_tags.event_id')
-    .where('events.event_kind', EventKinds.RELAY_DISCOVERY)
-    .where('events.event_pubkey', Buffer.from(MONITOR_PUBKEY, 'hex'))
-    .where('event_tags.tag_name', 'd')
-    .select('event_tags.tag_name', 'event_tags.tag_value')
+  // The snapshot is saved before the publisher runs, so poll instead of racing
+  // the publish that follows it.
+  const deadline = Date.now() + SNAPSHOT_WAIT_MS
+  let tagRows: Array<{ tag_name: string; tag_value: string }> = []
+
+  while (Date.now() < deadline) {
+    tagRows = await getMasterDbClient()('event_tags')
+      .join('events', 'events.event_id', 'event_tags.event_id')
+      .where('events.event_kind', EventKinds.RELAY_DISCOVERY)
+      .where('events.event_pubkey', Buffer.from(MONITOR_PUBKEY, 'hex'))
+      .where('event_tags.tag_name', 'd')
+      .select('event_tags.tag_name', 'event_tags.tag_value')
+
+    if (tagRows.length > 0) {
+      break
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_POLL_MS))
+  }
 
   expect(tagRows).to.have.length(1)
   expect(tagRows[0].tag_value).to.equal(`${INTEGRATION_RELAY_URL}/`)

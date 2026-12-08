@@ -139,6 +139,74 @@ describe('Nip05VerificationRepository', () => {
     })
   })
 
+  describe('.upsertIfCurrentProfile', () => {
+    it('writes only when the profile that started the lookup is still the stored kind-0', async () => {
+      respondWith(1)
+
+      await repository.upsertIfCurrentProfile(verification(), 'f'.repeat(64))
+
+      const { sql, bindings } = queries[0]
+      expect(sql).to.match(/^insert into "nip05_verifications" select /)
+      expect(sql).to.include(
+        '(select "event_id" from "events" where "event_pubkey" = $10 and "event_kind" = $11 order by "event_created_at" desc, "event_id" asc limit 1) = $12',
+      )
+      expect(sql).to.include('on conflict ("pubkey") do update set')
+      expect(bindings).to.deep.include(Buffer.from('f'.repeat(64), 'hex'))
+      expect(bindings).to.deep.include(Buffer.from(pubkeyHex, 'hex'))
+    })
+
+    it('orders repeated checks by when they started, so a slow older one cannot win', async () => {
+      respondWith(1)
+      const checkedAt = new Date('2026-06-10T00:00:00.000Z')
+
+      await repository.upsertIfCurrentProfile(verification({ lastCheckedAt: checkedAt }), 'f'.repeat(64))
+
+      const { sql, bindings } = queries[0]
+      expect(sql).to.include(
+        'where ("nip05_verifications"."last_checked_at" <= $',
+      )
+      expect(sql).to.include('or "nip05_verifications"."nip05" <> $')
+      expect(bindings).to.deep.include(checkedAt)
+    })
+
+    it('resolves with the number of rows written', async () => {
+      respondWith(1)
+
+      expect(await repository.upsertIfCurrentProfile(verification(), 'f'.repeat(64))).to.equal(1)
+    })
+
+    it('writes nothing when the condition matches no profile', async () => {
+      respondWith(0)
+
+      expect(await repository.upsertIfCurrentProfile(verification(), 'f'.repeat(64))).to.equal(0)
+    })
+  })
+
+  describe('.updateIfIdentityUnchanged', () => {
+    it('updates only the row re-checked, with the same identity, when no newer check has landed', async () => {
+      respondWith(1)
+
+      await repository.updateIfIdentityUnchanged(
+        verification({ failureCount: 2, lastCheckedAt: new Date('2026-06-10T00:00:00.000Z') }),
+        verification(),
+      )
+
+      const { sql, bindings } = queries[0]
+      expect(sql).to.match(/^update "nip05_verifications" set /)
+      expect(sql).to.include(
+        'where "pubkey" = $8 and "nip05" = $9 and "domain" = $10 and "last_checked_at" <= $11',
+      )
+      expect(bindings).to.deep.include(Buffer.from(pubkeyHex, 'hex'))
+      expect(bindings).to.include.members(['alice@example.com', 'example.com'])
+    })
+
+    it('resolves with the number of rows written', async () => {
+      respondWith(1)
+
+      expect(await repository.updateIfIdentityUnchanged(verification(), verification())).to.equal(1)
+    })
+  })
+
   describe('.findPendingVerifications', () => {
     it('selects verifications not checked within the update frequency and not yet failing too often, least recently checked first', async () => {
       respondWith([row()])
