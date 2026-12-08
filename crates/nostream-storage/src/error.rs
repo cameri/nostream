@@ -27,7 +27,11 @@ fn needs_escape(ch: char) -> bool {
 }
 
 fn write_escaped_char(formatter: &mut fmt::Formatter<'_>, ch: char) -> fmt::Result {
-    if needs_escape(ch) {
+    // A literal backslash is doubled, so an escaped byte (`\xff`) can never be read as the
+    // four characters a directory could really be named `\xff`: the two must not collide.
+    if ch == '\\' {
+        formatter.write_str("\\\\")
+    } else if needs_escape(ch) {
         write!(formatter, "{}", ch.escape_default())
     } else {
         write!(formatter, "{ch}")
@@ -452,6 +456,16 @@ mod tests {
         assert!(
             !one.to_string().chars().any(char::is_control),
             "an invalid byte must not reach the terminal raw"
+        );
+
+        // A directory really named with the four characters `\xff` must not render as the
+        // escaped byte: a literal backslash is doubled, so the two readings stay apart.
+        let literal = EscapedPath(Path::new(r"/tmp/store\xff/lmdb"));
+        assert_eq!(literal.to_string(), r"/tmp/store\\xff/lmdb");
+        assert_ne!(
+            literal.to_string(),
+            one.to_string(),
+            "an escaped byte and the characters spelling it must differ"
         );
     }
 }
