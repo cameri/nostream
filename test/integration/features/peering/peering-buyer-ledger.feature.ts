@@ -126,7 +126,8 @@ When(
     const peerPubkey = randomBytes(32).toString('hex')
     const otherPeerPubkey = randomBytes(32).toString('hex')
     const scope = `peer:${peerPubkey}`
-    const windowStart = new Date('2026-12-01T00:00:00.000Z')
+    // A far-past window keeps the global count isolated from other integration data.
+    const windowStart = new Date('2000-01-01T00:00:00.000Z')
     const annualEnd = new Date(windowStart.getTime() + 365 * 86_400_000)
     const windowEnd = new Date(windowStart.getTime() + 60 * 60_000)
     const paymentHashes = [randomBytes(32).toString('hex'), randomBytes(32).toString('hex'), randomBytes(32).toString('hex'), randomBytes(32).toString('hex')]
