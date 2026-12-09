@@ -376,10 +376,14 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1.17.0
       # cargo-tarpaulin, not cargo-llvm-cov: on ubuntu-latest the rustup `llvm-profdata`
       # died SIGILL inside libLLVM while merging the profile (run 48338904336), so the
-      # report step could never finish there. tarpaulin's ptrace backend traces the test
-      # process and reads its debug info — it runs no LLVM tool and needs no llvm-tools.
-      # `--engine ptrace` is named rather than left to Auto, so a future default change
-      # cannot silently move this job onto the llvm backend.
+      # report step could never finish there. tarpaulin's llvm backend still compiles with
+      # `-Cinstrument-coverage`, but it merges the `.profraw` files itself: 0.38.1 depends
+      # on llvm_profparser 0.16, which parses the profile in-process and spawns no binary
+      # (tarpaulin 0.38.1's only `Command::new` calls are rustc, cargo, git and the test
+      # binaries). So the `llvm-profdata` that crashed is never run and no
+      # `llvm-tools-preview` component is needed. The ptrace backend was tried first and
+      # died in CI (run 48344594083: `ESRCH: No such process` after a traced test process
+      # vanished), so `--engine llvm` is named rather than left to Auto.
       # The version is pinned through install-action's own manifest (a 0.38.1 entry,
       # prebuilt musl tarball) — no compiler is spent installing it.
       - name: Install cargo-tarpaulin
@@ -394,7 +398,7 @@ jobs:
         run: |
           set -eu
           mkdir -p .coverage/rust
-          cargo tarpaulin --locked --engine ptrace --workspace --all-features --out Lcov --output-dir .coverage/rust
+          cargo tarpaulin --locked --engine llvm --workspace --all-features --out Lcov --output-dir .coverage/rust
       # The report existing is the gate. Without this step, a dropped `--out Lcov`, a
       # changed `--output-dir`, or a run that writes no report leaves the upload warning
       # instead of failing. `SF:` count, not "tests ran": nostream-scan runs 0 tests and
