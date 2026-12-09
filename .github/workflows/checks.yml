@@ -311,7 +311,8 @@ jobs:
       - name: Storage parity against Postgres
         env:
           PARITY_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
-          PARITY_TLS_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=require
+          # INVERSION EXPERIMENT (tmp/071-inv-cov-tls): the URL is removed while the required
+          # flag stays, so the leg must panic rather than skip.
           PARITY_TLS_REQUIRED: "1"
         run: cargo test --locked -p nostream-storage --test migrations --test parity --test migration_pg --test clean_up -- --ignored --test-threads=1
       # The daemon's own composition over Postgres (#1206): an event one nostreamd process
@@ -394,6 +395,10 @@ jobs:
       # --output-path, or an edit that drops --lcov leaves the upload warning instead of
       # failing. `SF:` count, not "tests ran": nostream-scan runs 0 tests and still emits a
       # record.
+      # INVERSION EXPERIMENT (tmp/071-inv-cov-tls): the report is deleted between the run and
+      # the guard, so the guard must fail. Nothing else in this branch changes.
+      - name: INVERSION — delete the coverage report
+        run: rm -f .coverage/rust/lcov.info
       - name: Coverage report exists
         run: |
           set -eu
