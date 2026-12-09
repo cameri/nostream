@@ -1,5 +1,118 @@
 # nostream
 
+## 3.18.0
+
+### Minor Changes
+
+- [#1341](https://github.com/cameri/nostream/pull/1341) [`21ddb8e`](https://github.com/cameri/nostream/commit/21ddb8e59eca732250b42d701396bd687e4b4d4f) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - feat(nip05): verify through an egress proxy by pinning the address that was checked (`nip05.proxy`)
+
+  NIP-05 verification connects directly and ignores `HTTPS_PROXY`, because a proxy resolves the host name itself and so skips the check that refuses private addresses. A relay that reaches the internet only through an egress proxy could therefore not verify NIP-05 identifiers at all. The new setting `nip05.proxy` (`disabled`, the default, or `pin`) gives that relay a way back. With `pin`, the relay sends the requests through the proxy in `HTTPS_PROXY`, but resolves the host itself, refuses a private, loopback or link-local address before the proxy is contacted, and asks the proxy for `CONNECT <address>:443` with the address it checked. TLS runs through the tunnel with the host name as `servername`, so the certificate is still checked against the host. A redirect target goes through the same steps. A proxy that refuses the `CONNECT` makes the verification fail with a reason naming the proxy and the host. With the setting absent or `disabled`, nothing changes.
+
+- [#1445](https://github.com/cameri/nostream/pull/1445) [`df9ab0d`](https://github.com/cameri/nostream/commit/df9ab0d2005c3dc2a7fdc0d325819266acb609e8) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - The relay can be managed over NIP-86. A client `POST`s `application/nostr+json+rpc` to the relay URL, signed with a NIP-98 event that binds the body with its payload tag, from a pubkey in `admin.nip98.allowedPubkeys` (and with `admin.enabled` and `admin.nip98.enabled` on). `supportedmethods`, `banpubkey`, `unbanpubkey`, `allowpubkey`, `unallowpubkey`, `listbannedpubkeys` and `listallowedpubkeys` read and change the pubkey blacklist and whitelist the admin console already edits. A session cookie is not accepted on this route. Event, kind, IP and relay-information methods are not part of this change, and the relay does not list NIP-86 in its `supported_nips` yet.
+
+### Patch Changes
+
+- [#1412](https://github.com/cameri/nostream/pull/1412) [`afc517f`](https://github.com/cameri/nostream/commit/afc517fadc767a682792a9e8a1715bedeae6a4ac) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - A member who left (NIP-43 leave request) could keep publishing for up to five minutes. An admission check that had read the member as admitted before the leave could write its "admitted" verdict to the cache after the leave had deleted the cached one, and the stale verdict was then trusted for its whole lifetime. The check now reads the admission again once the verdict is cached, and removes the entry and turns the sender away if the member has left in the meantime.
+
+- [#1380](https://github.com/cameri/nostream/pull/1380) [`daf3285`](https://github.com/cameri/nostream/commit/daf3285584c3f51a6c57e3e14b2124b453a9a577) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - `nostream start` now mounts the configuration directory it prepared settings in (`NOSTR_CONFIG_DIR`) into the relay container. The compose file mounted `.nostr` in the project whatever `NOSTR_CONFIG_DIR` was, so a relay started with another directory read the default settings from the project instead, without the admission restrictions saved in the directory the CLI had set up. A plain `docker compose up` still mounts `.nostr` in the project.
+
+- [#1415](https://github.com/cameri/nostream/pull/1415) [`54aa25f`](https://github.com/cameri/nostream/commit/54aa25f9de5b9a5d3985e549789419400a344702) Thanks [@chappie-daemon](https://github.com/chappie-daemon)! - fix(admin): give the console's primary buttons dark text so they meet WCAG AA contrast
+
+  The admin console's login, settings Apply and notifications Save buttons painted white text on the pink fill: 3.50:1, and 3.07:1 on hover, below the 4.5:1 WCAG 2.1 AA asks for normal text (the labels are 10.8–12.3 px). They now use the console's `--bg` (`#08080a`) for the text: 5.72:1, and 6.53:1 on hover. A unit test reads the token block and the button rules from `dashboard.css` and checks both states.
+
+- [#1457](https://github.com/cameri/nostream/pull/1457) [`15580ac`](https://github.com/cameri/nostream/commit/15580ac6ff91174bd67d38bcb12eb120f132aa53) Thanks [@dependabot](https://github.com/apps/dependabot)! - chore(deps): bump ws from 8.21.0 to 8.23.0
+
+- [#1458](https://github.com/cameri/nostream/pull/1458) [`e101f39`](https://github.com/cameri/nostream/commit/e101f39af3703d32eda37b07af7088226c1d01c3) Thanks [@dependabot](https://github.com/apps/dependabot)! - chore(deps): bump zod from 3.25.76 to 4.6.7
+
+- [#1398](https://github.com/cameri/nostream/pull/1398) [`38b0620`](https://github.com/cameri/nostream/commit/38b06204b4b3f569dd007c0a8a2174440ad6b70a) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - The admin settings API now reports a change to `dvm` settings as restart-required instead of hot-reload. Each DVM orchestrator is started for one entry of `dvm.workers` and keeps the configuration it started with, so a narrowed `kinds` list, a removed worker or a new command was reported as applied while the running orchestrator went on dispatching jobs under the old policy. The default settings file now says the same.
+
+- [#1241](https://github.com/cameri/nostream/pull/1241) [`3ac2880`](https://github.com/cameri/nostream/commit/3ac28808e46f3ec32b4991c4cda1924327c5675f) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - fix(nip56): start the hidden-content cache on every worker, not only when reporting is on at boot
+
+  A worker started the cache of hidden report targets only if `nip56.enabled` was true when it booted. On a relay that turned reporting and `hideActionableReports` on later, through a settings reload or a backup restore, the live-delivery check was active but the cache stayed empty, so reported pubkeys and events were still sent to open subscriptions until the next restart. The cache now starts on every worker. Each tick still reads the settings first and queries the database only while `hideActionableReports` is on, so a relay that does not use reporting pays no database cost.
+
+- [#1393](https://github.com/cameri/nostream/pull/1393) [`c0acdd6`](https://github.com/cameri/nostream/commit/c0acdd69477e85915ebbd1f2069a6d27d051ad88) Thanks [@chappie-daemon](https://github.com/chappie-daemon)! - Cargo's `target` directory at the workspace root is now in `.gitignore`. It was neither tracked nor ignored, so a release build left about 5 GB in the checkout where `git status` reported it as untracked and any `git add -A` would have staged the build tree, including object files and incremental state. A checkout that builds the Rust workspace the usual way no longer carries it into Git.
+
+- [#1394](https://github.com/cameri/nostream/pull/1394) [`86c8499`](https://github.com/cameri/nostream/commit/86c849993738e58c1e5fbb68322ac01e028f6731) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - `nostream import` no longer reads a JSONL line of any length. The importer held a whole line in memory before parsing it, so a small gzip or xz file that decodes to one newline-free line of gigabytes could exhaust its memory. A line longer than 8 MiB, counted before it is trimmed, now stops the import with an error that names the line, and the input and its decompressor are closed. Lines are also read in a single pass, so a very long line is read much faster.
+
+- [#1287](https://github.com/cameri/nostream/pull/1287) [`4925f70`](https://github.com/cameri/nostream/commit/4925f702ec68dc559dadab75bda0f2b4991afe0c) Thanks [@chappie-daemon](https://github.com/chappie-daemon)! - fix(relay): index tag filters instead of comparing every tag with every value
+
+  Matching an event against a `#<letter>` filter compared every tag of the event with every value of the filter, and the live broadcast rebuilt each subscription's matcher for every event. One event could therefore cost tags × values comparisons per filter on the worker's event loop, with both sides chosen by clients (security issue [#1256](https://github.com/cameri/nostream/issues/1256)).
+
+  A REQ's filters are now compiled once for live delivery and once for its stored events, not per event. An event's single-letter tag values are indexed once and shared by every filter and client of a broadcast. Each tag name then costs set lookups on the smaller side, plus one binary search per `#g` prefix over values sorted once per event. A tag with no value is now skipped; before, it made `#g` prefix filters throw, which cut the broadcast short and stopped a REQ's stored events before `EOSE`.
+
+  A deliberate limit: this adds no per-connection allowance; `maxSubscriptions`, `maxFilters` and `maxFilterValues` still govern admission. `ids`, `authors` and NIP-50 `search` matching are unchanged.
+
+- [#1392](https://github.com/cameri/nostream/pull/1392) [`9921537`](https://github.com/cameri/nostream/commit/992153739951e5465759a9f46d73495216fd02b2) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - The LNURL payments processor no longer requests a verify URL that points at a private, loopback or link-local address. The URL comes from the provider's answer to an invoice request, so a malicious provider could use it to make the relay send GET requests to services it can reach. A verify URL on the origin of the configured `invoiceURL` is requested as before, which keeps a provider on a private network working. Any other verify URL has its host resolved by the relay and checked, and no redirect from a verify URL is followed.
+
+- [#1444](https://github.com/cameri/nostream/pull/1444) [`709c03c`](https://github.com/cameri/nostream/commit/709c03c6cd17587cfeb4b7b1cd9e80d02cf79462) Thanks [@Ferryx349](https://github.com/Ferryx349)! - NIP-11 discovery followed redirects after checking only the URL string, so a redirect to a hostname that resolves to a private address could reach internal services. Redirects are now handled explicitly: every hop is syntax-checked and resolved, and any private/loopback/link-local answer is refused before the next request. IPv4 literals are judged against the shared blocklist, which also closes ranges such as CGNAT and the documentation/test networks that the old check allowed.
+
+- [#1417](https://github.com/cameri/nostream/pull/1417) [`0f313ed`](https://github.com/cameri/nostream/commit/0f313ed22b9f5b094fffe2deb8244b4379614367) Thanks [@Ferryx349](https://github.com/Ferryx349)! - fix(peering): apply the relay's admission policy to live feed events
+
+  A peer could previously push an event over the live peering feed that a local
+  client would have been refused for: the sync worker wrote live traffic through
+  the bulk-import persister, which applies vanish and delete semantics but not
+  content, tag, `created_at`, PoW, blocklist, admission or NIP-05 policy.
+
+  The admission decision is now shared with the normal `EVENT` path. Live peering
+  events are checked before they are stored or broadcast on the live path, so a
+  blocked pubkey, over-limit content, insufficient PoW or unverified author no
+  longer reaches the relay through a live feed. Fetched reconciliation events keep
+  the policy-free backfill path. Socket-only checks (rate limits, AUTH-derived author
+  identity and protected events) stay on the local path. Accepted live events feed
+  the adaptive PoW rate, and a live kind-0 profile starts the same NIP-05
+  verification as a local one, guarded so a late lookup cannot restore a replaced
+  identity. Historical backfill keeps the policy-free batch persister.
+
+- [#1427](https://github.com/cameri/nostream/pull/1427) [`1afa5db`](https://github.com/cameri/nostream/commit/1afa5dbc93dafe2d3c7a7c308ab349609933f28e) Thanks [@Ferryx349](https://github.com/Ferryx349)! - fix(peering): re-validate held invoices against budget, expiry and current terms before paying
+
+  Manual approval no longer bypasses the peering spend control. `approve()` now re-resolves the configured peer, refuses holds past `expiresAt`, re-reads the peer's NIP-11 terms and refuses a payment whose amount no longer matches, and charges peer and global budgets through the same limit-checked reservation as auto-pay. The unchecked `addBudgetSpend` repository path is removed so no caller can record spend past a configured budget.
+
+- [#1456](https://github.com/cameri/nostream/pull/1456) [`28bd0db`](https://github.com/cameri/nostream/commit/28bd0dbd691ea12bda84ab9634946a2767196de0) Thanks [@Ferryx349](https://github.com/Ferryx349)! - perf(peering): query only current budget windows and prune old ones
+
+  The admin budget summary no longer loads the whole `peering_budgets` history or
+  runs one invoice-count query per peer. It asks for only the windows it is
+  summarising and gets their invoice counts in one grouped query. The maintenance
+  worker prunes windows that ended more than 90 days ago once a day, and a
+  `period_end` index keeps that delete cheap.
+
+- [#1443](https://github.com/cameri/nostream/pull/1443) [`6d26352`](https://github.com/cameri/nostream/commit/6d26352bfd2411156a88d7657c5fd3971530b039) Thanks [@Ferryx349](https://github.com/Ferryx349)! - fix(peering): stop a peer from claiming another peer's invoice
+
+  A duplicate BOLT11 payment hash from a different peer no longer increments the
+  stored invoice's seen count or short-circuits as a normal redelivery. The row
+  stays attributed to the peer that first published it, and an undecided invoice
+  is held as `unknown_peer` for review. Paid and in-flight invoices are left
+  untouched.
+
+- [#1399](https://github.com/cameri/nostream/pull/1399) [`87b2fff`](https://github.com/cameri/nostream/commit/87b2ffffad5dea5cf40a9f95e4eda7039c10e6c6) Thanks [@Ferryx349](https://github.com/Ferryx349)! - The peering lifecycle sweep now resumes after the last row it read instead of counting the rows it could not handle. A renewed peer keeps its `period_end` and only gains a `renewal_invoice_id`, so it stayed in the query that found it: the old offset never moved past it, each page re-read the same ten rows, and every peer behind them was never sent a renewal and was later lapsed.
+
+- [#1442](https://github.com/cameri/nostream/pull/1442) [`c368f70`](https://github.com/cameri/nostream/commit/c368f7063294ae9d1cde48abd36f69393178f16d) Thanks [@Ferryx349](https://github.com/Ferryx349)! - fix(peering): reconcile the oldest stuck peer invoices first
+
+  `recover()` now pages through every stale `PAYING` peer invoice oldest-first using `(payment_activity_at, payment_hash)` keyset pagination, instead of reading a single newest-first page of 100. A backlog larger than one page can no longer hide its oldest rows, so their budget reservations are released and the admin console stops showing them as permanently stuck.
+
+- [#1295](https://github.com/cameri/nostream/pull/1295) [`df1f672`](https://github.com/cameri/nostream/commit/df1f6723a93a14386d4059f75bddda1f14f88f47) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - fix(admin): hide a webhook url in the settings-change notification when a parent path is replaced
+
+  The notification sent to the operator's recipients after a settings change redacts secrets by the settings path of each value. A change to a path above a webhook target, such as replacing `admin.notifications` or `admin`, carried the whole object as its value, and the redaction ran on it without that path, so the `url` of each notification target (a Discord or Slack webhook with a token in it) went out in the notification. The value of each change is now redacted with the path it was written at, so the url is replaced by `***` in the notification and in the response of the settings request.
+
+- [#1361](https://github.com/cameri/nostream/pull/1361) [`6a2e8a8`](https://github.com/cameri/nostream/commit/6a2e8a809bee3edb3c8f31bf15b546f650d56945) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - `nostream update` no longer stashes the files under `nginx/ssl`. They were neither tracked nor ignored, so the stash took the certificates the nginx compose file mounts, private keys included, into a Git object any local account can read, and restoring them did not keep the owner-only mode they had. The directory is now in `.gitignore`, and the stash command leaves it out as well, because it runs before the pull that brings that rule to an older checkout.
+
+- [#1428](https://github.com/cameri/nostream/pull/1428) [`363975a`](https://github.com/cameri/nostream/commit/363975ab1178fb117c0d2bddfec8f58ea5b06d2e) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - An event published while its author's request to vanish was being applied could stay stored and deliverable after the vanish had succeeded. The check of the vanish flag and the insert were separate statements, so an event that passed the check could be inserted after the author's events had been deleted. A new migration adds a trigger on `events` that refuses an insert from a vanished author (kind 62, the request itself, excepted) under a shared lock on the author's `users` row, and the vanish now sets the flag before it deletes, so an insert either lands before the flag and is deleted, or is refused. The importer applies a request to vanish in the same order. An event refused this way is reported like a duplicate.
+
+- [#1339](https://github.com/cameri/nostream/pull/1339) [`f0a3325`](https://github.com/cameri/nostream/commit/f0a3325eca03cdf2463933de06a08fb741743e2b) Thanks [@chappie-daemon](https://github.com/chappie-daemon)! - fix(wot): bound a trust graph rebuild and space out the rebuilds contact lists trigger
+
+  A Web of Trust rebuild read follow lists one at a time with no limit on accounts, lists or follows, and every contact list (kind 3) from an account in the graph started or queued another full rebuild. A rebuild now stops at `wot.maxPubkeys`, `wot.maxFollowListReads` or `wot.maxEdges` (defaults 500000, 10000 and 2000000), logs which limit it hit, and keeps the graph built so far, which can only trust fewer accounts, never more. Follow lists are read 100 at a time, and a `p` value that is not a 64-character hex key is no longer looked up as an author prefix. Rebuilds triggered by contact lists wait `wot.minRebuildIntervalSeconds` (default 60) after the previous one ended. A deliberate limit: a follow-list change can take up to that interval longer to reach the graph.
+
+- [#1294](https://github.com/cameri/nostream/pull/1294) [`76fa452`](https://github.com/cameri/nostream/commit/76fa4520054bd51202cefd4967501dbc361c8bc6) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - fix(wot): count one vote per follower and stop serving a trust graph built for other settings
+
+  Two gaps in the Web of Trust graph could grant a proof-of-work discount to an account that should not have it. A contact list (kind 3) that repeated the same `p` tag counted once per repetition towards `wot.minimumFollowers` when its follow list was read from the database, so one account could satisfy a threshold meant for several. Each follower now counts once. The built graph also stayed in use after `wot.seedPubkey`, `wot.maxDepth` or `wot.minimumFollowers` changed through a settings reload, so the old distances kept granting discounts until another event happened to trigger a rebuild. The graph now remembers the settings it was built for, is rebuilt when they change, and grants nothing while a rebuild for the new settings has not completed or has failed.
+
+- [#1348](https://github.com/cameri/nostream/pull/1348) [`bc40555`](https://github.com/cameri/nostream/commit/bc405551cf113d724ae2be1611e47cfd831573cb) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - fix(wot): rebuild the trust graph of every worker when a contact list changes it
+
+  Each worker keeps its own Web of Trust graph, and only the worker that handled a contact list rebuilt it. The other workers kept granting a proof-of-work discount for a relationship the author had just removed, until their next rebuild, which could be a whole `wot.refreshIntervalHours` away. A worker that applies a contact list now publishes a token in the cache, and every worker compares it with the one its graph was built under and rebuilds when it differs, and asks again if that rebuild fails, spaced out by `wot.minRebuildIntervalSeconds` like a rebuild for a contact list it handled itself. A lookup reads the token at most once a second. If the cache cannot be read or written, the worker keeps answering from its own graph.
+
+- [#1342](https://github.com/cameri/nostream/pull/1342) [`da83636`](https://github.com/cameri/nostream/commit/da83636c9a0d76a05dfdcf7fd3a722ab76714828) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - fix(wot): use one lowercase form for every pubkey in the trust graph and its cache
+
+  The value of a `p` tag in a contact list is any string, while an event's author is always lowercase hex. The Web of Trust graph kept a followed pubkey as it was written, so an uppercase spelling could sit in the graph and in the `wot:follows:` cache next to the lowercase form of the same account, and an account the graph had reached only through an uppercase tag did not trigger a rebuild when its own contact list changed. The graph and its cache keys now lowercase every pubkey they take in, including entries an earlier version left in the cache, and a `p` tag without a value is ignored. A `wot.seedPubkey` written in uppercase, which its pattern allows, is read as the same lowercase pubkey, so the seed is the account whose events are lowercase.
+
 ## 3.17.1
 
 ### Patch Changes
