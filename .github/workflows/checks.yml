@@ -274,11 +274,45 @@ jobs:
           -D clippy::todo -D clippy::unimplemented -D clippy::panic
       - name: Tests
         run: cargo test --locked --workspace --all-features
+      # A TLS-enabled Postgres beside the plaintext service above. The cert pair and PGDATA
+      # live under RUNNER_TEMP; the server runs as the invoking uid, so the 0600 key it wrote
+      # is readable to it and no chown is needed. Port 5433: 5432 is the service
+      # (checks.yml:242-243). The wait requires both pg_isready inside the container and a TCP
+      # connect to 127.0.0.1:5433 from the runner, so a server that starts but never binds the
+      # published port fails here with its logs, not later as a sqlx timeout.
+      - name: Start the TLS Postgres
+        timeout-minutes: 5
+        run: |
+          set -eu
+          d="$RUNNER_TEMP/parity-tls"
+          rm -rf "$d"
+          mkdir -p "$d/certs" "$d/pgdata"
+          chmod 700 "$d"; chmod 755 "$d/certs"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
+            -keyout "$d/certs/server.key" -out "$d/certs/server.crt"
+          chmod 600 "$d/certs/server.key"; chmod 644 "$d/certs/server.crt"
+          docker run -d --name parity-tls \
+            --user "$(id -u):$(id -g)" \
+            -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres -e PGDATA=/pgdata \
+            -v "$d/certs:/certs:ro" -v "$d/pgdata:/pgdata" \
+            -p 127.0.0.1:5433:5432 postgres:16-alpine \
+            -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key
+          for i in $(seq 1 30); do
+            if docker exec parity-tls pg_isready -U postgres -d postgres >/dev/null 2>&1 \
+               && (exec 3<>/dev/tcp/127.0.0.1/5433) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs parity-tls
+          exit 1
       # The database-backed storage targets create and migrate their own scratch databases; the
       # Cucumber half of the harness stays in scripts/storage-parity.sh.
       - name: Storage parity against Postgres
         env:
           PARITY_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+          PARITY_TLS_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres?sslmode=require
+          PARITY_TLS_REQUIRED: "1"
         run: cargo test --locked -p nostream-storage --test migrations --test parity --test migration_pg --test clean_up -- --ignored --test-threads=1
       # The daemon's own composition over Postgres (#1206): an event one nostreamd process
       # accepts is read back by a second, against a scratch database the target migrates.
@@ -312,6 +346,74 @@ jobs:
       - name: Fuzz crate compiles
         run: cd fuzz && cargo check --locked
 
+  rust-coverage:
+    name: Rust Coverage
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1.17.0
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2.90.17
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      - name: Add llvm-tools
+        run: rustup component add llvm-tools-preview
+      - name: cargo-llvm-cov version
+        run: cargo llvm-cov --version
+      # cargo-llvm-cov does not create the parent of --output-path; .coverage is untracked
+      # (.gitignore:12), so without this mkdir the step dies at report time with
+      # "failed to write to file ... No such file or directory" and the job is red here.
+      - name: Coverage (lcov)
+        run: |
+          set -eu
+          mkdir -p .coverage/rust
+          cargo llvm-cov --locked --workspace --all-features --lcov --output-path .coverage/rust/lcov.info
+      # The report existing is the gate. Without this step, --no-report, a changed
+      # --output-path, or an edit that drops --lcov leaves the upload warning instead of
+      # failing. `SF:` count, not "tests ran": nostream-scan runs 0 tests and still emits a
+      # record.
+      - name: Coverage report exists
+        run: |
+          set -eu
+          test -s .coverage/rust/lcov.info
+          files=$(grep -c '^SF:' .coverage/rust/lcov.info || true)
+          echo "lcov records: $files"
+          test "$files" -gt 0
+      - name: Upload the Rust coverage report
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: rust-coverage-lcov
+          path: .coverage/rust/lcov.info
+      # Non-parallel on purpose: the TS uploads are the parallel group post-tests closes
+      # (checks.yml:213-229). A Rust flag that a src-only PR never sends would strand it.
+      - name: Coveralls
+        uses: coverallsapp/github-action@v2.3.6
+        with:
+          path-to-lcov: ./.coverage/rust/lcov.info
+          flag-name: Rust
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
   kani-proofs:
     name: Kani proofs

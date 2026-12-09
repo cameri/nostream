@@ -1,0 +1,62 @@
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**/Cargo.toml'
+      - 'fuzz/Cargo.toml'
+      - 'fuzz/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/audit.yml'
+  push:
+    branches: [main, rewrite/main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**/Cargo.toml'
+      - 'fuzz/Cargo.toml'
+      - 'fuzz/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/audit.yml'
+  workflow_dispatch:
+
+jobs:
+  audit:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      # cargo-deny drives `cargo metadata`, and every manifest is edition 2024; the audit must
+      # not depend on whichever stable the image happens to carry. The root pin is 1.99.1.
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1.17.0
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2.90.17
+        with:
+          tool: cargo-deny@0.22.3
+      - name: cargo-deny version
+        run: cargo deny --version
+      - name: Audit both workspaces
+        run: |
+          set -eu
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ] && [ ! -f Cargo.toml ]; then
+            echo "::notice::no Cargo.toml on ${GITHUB_REF}; the scheduled audit starts at cut-over"
+            exit 0
+          fi
+          # A missing --config file is a WARN plus cargo-deny's default policy, not an error:
+          # `WARN config path 'deny.toml' doesn't exist, falling back to default config`.
+          # Without this line a tree that never committed deny.toml would audit against a
+          # policy nobody reviewed and could pass. Fail before either invocation.
+          test -f deny.toml
+          cargo deny --locked --config deny.toml check all
+          cargo deny --locked --config deny.toml --manifest-path fuzz/Cargo.toml check all

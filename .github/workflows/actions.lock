@@ -3,6 +3,10 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/audit.yml':
+        - 'actions-rust-lang/setup-rust-toolchain@v1.17.0'
+        - 'actions/checkout@v4.4.0'
+        - 'taiki-e/install-action@v2.90.17'
     '.github/workflows/changesets.yml':
         - 'actions/checkout@v3.7.0'
         - 'actions/setup-node@v3.9.1'
@@ -18,6 +22,7 @@ workflows:
         - 'dorny/paths-filter@v3.0.4'
         - 'pnpm/action-setup@v4.3.0'
         - 'swatinem/rust-cache@v2.9.2'
+        - 'taiki-e/install-action@v2.90.17'
         - 'wagoid/commitlint-github-action@v5.5.1'
     '.github/workflows/dependabot-changeset.yml':
         - 'actions/checkout@v3.7.0'
@@ -126,6 +131,11 @@ dependencies:
         commit: 'sha1-6323deb102c322ba6fcbdcafc7e3dddab59af2b6'
         owner_id: 580492
         repo_id: 298565987
+    'taiki-e/install-action@v2.90.17':
+        ref: 'v2.90.17'
+        commit: 'sha1-9f78f439ff4ba5688fff80825994fe9316579347'
+        owner_id: 43724913
+        repo_id: 442947557
     'wagoid/commitlint-github-action@v5.5.1':
         ref: 'v5.5.1'
         commit: 'sha1-9763196e10f27aef304c9b8b660d31d97fce0f99'

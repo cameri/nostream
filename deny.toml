@@ -1,0 +1,55 @@
+# Dependency policy for the Rust tree. Checked by .github/workflows/audit.yml, and by hand in
+# the build container:
+#   containers/factory-builder/fb-build cargo deny --locked --config deny.toml check all
+#   containers/factory-builder/fb-build cargo deny --locked --config deny.toml \
+#       --manifest-path fuzz/Cargo.toml check all
+# --locked, --config and --manifest-path are global flags: they must precede `check`.
+
+[advisories]
+db-urls = ["https://github.com/rustsec/advisory-db"]
+ignore = [
+  # chrono 0.4.45 is unmaintained and the advisory says no safe upgrade exists. Accepted
+  # 2026-12-09; the expiry makes the acceptance lapse, so the next audit review (2027-03-01)
+  # must re-decide rather than inherit a permanent silence. The follow-up issue owns the
+  # replacement; delete this entry with it.
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and no safe upgrade exists; accepted 2026-12-09, re-check 2027-03-01", expiry = "2027-03-01" },
+]
+
+[licenses]
+allow = ["0BSD", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "BSL-1.0",
+         "CC0-1.0", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Unlicense", "Zlib"]
+confidence-threshold = 0.9
+exceptions = [
+  # r-efi is selected only for the Windows/UEFI target; it is in the graph because cargo-deny
+  # scans every target, not only the host's. Scoped here so LGPL cannot enter through another
+  # crate.
+  { allow = ["LGPL-2.1-or-later"], crate = "r-efi" },
+  # libfuzzer-sys 0.4.13, accepted by the operator on 2026-12-09 (#1290). NCSA is OSI-approved
+  # and permissive but not among the expressions the root graph carries; the crate is the
+  # standard cargo-fuzz harness adapter, build-time only (its build script compiles and links
+  # libFuzzer), fuzz/ is publish = false (fuzz/Cargo.toml:4) and every target is test = false
+  # (fuzz/Cargo.toml:22-48), so nothing ships from it. The same reason is in
+  # docs/rewrite/fuzz.md; the two must say the same thing.
+  { allow = ["NCSA"], crate = "libfuzzer-sys" },
+]
+[licenses.private]
+# fuzz/ is its own workspace (fuzz/Cargo.toml:12), so license.workspace = true cannot reach
+# nostream-fuzz. This is the knob that covers the single `Unlicensed` crate. Load-bearing:
+# with false, the fuzz run fails `error[unlicensed]: nostream-fuzz = 0.0.0 is unlicensed`.
+ignore = true
+
+[bans]
+# 17 duplicate crates at this commit (base64, block-buffer, cipher, cpufeatures,
+# crypto-common, digest, getrandom x3, hashbrown, hmac, inout, r-efi, rand, rand_core, sha2,
+# syn, webpki-roots, windows-sys). `deny` would be permanently red; tightening is a separate
+# issue, not this row.
+multiple-versions = "warn"
+# 8 errors covering 70 workspace-path dependencies (admin 10, cli 10, config 2, mcp 12, relay 6,
+# services 10, storage 4, nostreamd 16) when this is `deny`; `nostream-config.workspace = true`
+# is a wildcard requirement to cargo-deny. `allow-workspace = true` clears them.
+wildcards = "allow"
+allow-workspace = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

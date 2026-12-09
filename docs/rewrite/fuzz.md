@@ -105,10 +105,47 @@ graph — 2 m 01 s for `client_frame` on this host — and each later target lin
 
 ### The lock
 
-`fuzz/Cargo.lock` is a second resolution of the same crates: 228 packages against the
-workspace's 335, with newer patches on roughly sixty shared crates. Refresh it in the same
-change that moves the root `Cargo.lock`, so a campaign's finding speaks about the graph the
-relay ships rather than the one this crate happens to resolve.
+`fuzz/Cargo.lock` is a second resolution of the same crates: 243 packages against the
+workspace's 355, measured at `5befa039` on 2026-12-09, with newer patches on roughly sixty
+shared crates. Refresh it in the same change that moves the root `Cargo.lock`, so a campaign's
+finding speaks about the graph the relay ships rather than the one this crate happens to
+resolve. Re-measure both counts after any lock change: versions move, and the counts may not.
+
+## Dependencies and advisories
+
+The crate's one external dependency that the root workspace does not also carry is
+`libfuzzer-sys`, pinned exactly — `=0.4.13` at `fuzz/Cargo.toml:15`. The `=` is deliberate: a
+bump is a new operator decision, not a routine refresh, and Dependabot will not propose a
+version through an exact requirement.
+
+cargo-deny grades it **NCSA**: OSI-approved and permissive, but not one of the 13 expressions
+the root graph already carries. The operator accepted the crate on 2026-12-09 (#1290) on these
+grounds:
+
+- it is the standard `cargo-fuzz` harness adapter, not application code;
+- it is build-time only: its build script compiles and links libFuzzer, and no target calls into
+  it at runtime in a shipped binary;
+- nothing ships from `fuzz/`: the package is `publish = false` (`fuzz/Cargo.toml:4`), it is its
+  own workspace (`:12`), and every target is `test = false` (`:22-48`).
+
+Socket's score of 47 for the crate is a provider rating, not a diagnosis; the grounds above are
+the review.
+
+The acceptance is enforced by a scoped exception in `deny.toml`, not by a global allow:
+`{ allow = ["NCSA"], crate = "libfuzzer-sys" }` under `[[licenses.exceptions]]`. A global entry
+would let NCSA enter through any future crate; the exception names the one crate that holds it.
+The reason string in `deny.toml` and this paragraph must say the same thing — two different
+reasons read as two policies.
+
+`fuzz/Cargo.lock` is audited by a **second** invocation, because `[workspace]` at
+`fuzz/Cargo.toml:12` makes this a separate workspace the root run never sees:
+
+```
+cargo deny --locked --config deny.toml --manifest-path fuzz/Cargo.toml check all
+```
+
+That second invocation is #1290's second ask: without it, the only crate whose licence needed
+an operator decision is also the one crate no audit reads.
 
 ## Run a short campaign
 
@@ -215,7 +252,7 @@ review has seen; `fuzz/corpus/` stays ignored.
 
 ```
 cargo fmt --manifest-path fuzz/Cargo.toml --check
-cd fuzz && cargo check
+cd fuzz && cargo check --locked
 ```
 
 The crate is its own workspace, so the job's own `cargo fmt --all --check` cannot see it —
@@ -231,6 +268,19 @@ crate runs the Rust jobs (it previously ran none). The cost is stated: a `fuzz/*
 triggers `rust-checks` and, because `kani-proofs` and `windows-cli-check` gate on the same
 `rust` filter, both of those too; `rust-checks` installs `nightly-2026-08-21` on any run —
 including PRs that change `crates/**`.
+
+A separate workflow, `.github/workflows/audit.yml`, audits the dependency tree with cargo-deny
+against `deny.toml`. It runs two commands, both `--locked`:
+
+```
+cargo deny --locked --config deny.toml check all
+cargo deny --locked --config deny.toml --manifest-path fuzz/Cargo.toml check all
+```
+
+The second one is the reason this crate is covered at all: `fuzz/` is its own workspace, so the
+root invocation does not see `fuzz/Cargo.lock`. The audit is not a campaign — it runs no
+fuzzing, touches no corpus, and costs seconds; it fails when a lockfile carries an advisory, a
+licence outside the policy, or a source outside crates.io.
 
 ## The two premises this replaced
 
