@@ -86,6 +86,43 @@ When(
   },
 )
 
+When('the retention sweep runs with an active long budget window', async function (this: World<Record<string, any>>) {
+  const db = getMasterDbClient()
+  const repository = new PeeringInvoiceRepository(db)
+  const suffix = randomBytes(8).toString('hex')
+  const activeScope = `peer:active-${suffix}`
+  const endedScope = `peer:ended-${suffix}`
+  const day = 86_400_000
+
+  this.parameters.ledgerDb = db
+  this.parameters.ledgerScopes = [activeScope, endedScope]
+
+  await db('peering_budgets').insert([
+    {
+      scope: activeScope,
+      period_start: new Date(now.getTime() - 100 * day),
+      period_end: new Date(now.getTime() + 80 * day),
+      spent_msats: '500000000',
+    },
+    {
+      scope: endedScope,
+      period_start: new Date(now.getTime() - 200 * day),
+      period_end: new Date(now.getTime() - 91 * day),
+      spent_msats: '500000000',
+    },
+  ])
+
+  await repository.pruneBudgets(new Date(now.getTime() - 90 * day))
+  this.parameters.ledgerActiveBudget = await db('peering_budgets').where('scope', activeScope).first()
+  this.parameters.ledgerEndedBudget = await db('peering_budgets').where('scope', endedScope).first()
+})
+
+Then('the active window is kept and only ended windows are pruned', function (this: World<Record<string, any>>) {
+  expect(this.parameters.ledgerActiveBudget).to.not.equal(undefined)
+  expect(String(this.parameters.ledgerActiveBudget.spent_msats)).to.equal('500000000')
+  expect(this.parameters.ledgerEndedBudget).to.equal(undefined)
+})
+
 Then('the ledger keeps the first peer\'s row with one sighting', async function (this: World<Record<string, any>>) {
   const rows = await this.parameters.ledgerDb('peering_invoices').where(
     'payment_hash',

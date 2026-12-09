@@ -192,6 +192,8 @@ export class MaintenanceWorker implements IRunnable {
 
     await this.processNip05Reverifications(currentSettings)
     await this.processNotificationOutbox()
+    // Retention is independent of whether billing is currently enabled.
+    await this.prunePeeringBudgets()
 
     if (!path(['payments', 'enabled'], currentSettings)) {
       await clearOldEventsPromise
@@ -368,8 +370,6 @@ export class MaintenanceWorker implements IRunnable {
     } catch (error) {
       logger.error('Unable to process peering billing', error)
     }
-
-    await this.prunePeeringBudgets()
   }
 
   private async prunePeeringBudgets(): Promise<void> {

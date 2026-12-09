@@ -392,6 +392,14 @@ describe('MaintenanceWorker', () => {
         expect(Date.now() - cutoff.getTime()).to.be.closeTo(90 * 86_400_000, 5_000)
       })
 
+      it('still prunes when payments are disabled', async () => {
+        settingsState.payments = { enabled: false } as any
+
+        await (worker as any).onSchedule()
+
+        expect(peeringInvoiceRepository.pruneBudgets).to.have.been.calledOnce
+      })
+
       it('still finishes the pass when pruning old budgets fails', async () => {
         peeringInvoiceRepository.pruneBudgets.rejects(new Error('database down'))
 

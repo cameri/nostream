@@ -518,6 +518,6 @@ export class PeeringInvoiceRepository implements IPeeringInvoiceRepository {
   }
 
   public async pruneBudgets(before: Date): Promise<number> {
-    return this.dbClient('peering_budgets').where('period_start', '<', before).delete()
+    return this.dbClient('peering_budgets').where('period_end', '<', before).delete()
   }
 }

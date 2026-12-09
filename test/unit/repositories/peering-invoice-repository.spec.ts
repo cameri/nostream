@@ -414,14 +414,15 @@ describe('PeeringInvoiceRepository', () => {
     expect(recording.queries[0].sql).to.include('GROUP BY w.scope')
   })
 
-  it('prunes budget windows older than the retention cutoff', async () => {
+  it('prunes by period end so a long active window is kept', async () => {
     const recording = createRecordingKnex()
     const repository = new PeeringInvoiceRepository(recording.db)
     recording.respondWith(3)
 
     expect(await repository.pruneBudgets(now)).to.equal(3)
     expect(recording.queries[0].sql).to.include('delete from "peering_budgets"')
-    expect(recording.queries[0].sql).to.include('"period_start" <')
+    expect(recording.queries[0].sql).to.include('"period_end" <')
+    expect(recording.queries[0].sql).not.to.include('"period_start" <')
   })
 
   it('rejects a negative release amount', async () => {
