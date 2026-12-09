@@ -11,6 +11,7 @@ import { OperatorNotificationEventType } from '../@types/operator-notifications'
 import {
   PeeringAdvertisement,
   PeeringBudgetSummary,
+  PeeringBudgetWindow,
   PeeringInvoice,
   PeeringInvoiceReason,
   PeeringInvoiceStatus,
@@ -481,11 +482,9 @@ export class PeeringBuyerService implements IPeeringBuyerService {
   }
 
   public async budgetSummary(now = new Date()): Promise<PeeringBudgetSummary[]> {
-    const usage = await this.invoiceRepository.listBudgets()
-    const byScope = new Map(usage.map((entry) => [`${entry.scope}|${entry.periodStart.toISOString()}`, entry]))
-    const summaries: PeeringBudgetSummary[] = []
+    const windows: Array<PeeringBudgetWindow & { limitMsats: bigint }> = []
 
-    const summarize = async (
+    const addWindow = (
       scope: 'peer' | 'global',
       peerPubkey: string | undefined,
       budget: { amount: number; unit: string; period: number } | undefined,
@@ -496,35 +495,52 @@ export class PeeringBuyerService implements IPeeringBuyerService {
       }
 
       const window = peeringBudgetWindow(now, resolved.periodSeconds)
-      const key = `${scope === 'global' ? 'global' : `peer:${peerPubkey!.toLowerCase()}`}|${window.start.toISOString()}`
-      const spent = byScope.get(key)?.spentMsats ?? 0n
-      const counts = await this.invoiceRepository.countInWindow(
-        scope === 'global' ? undefined : peerPubkey,
-        window.start,
-        window.end,
-      )
-
-      summaries.push({
-        scope,
+      windows.push({
+        scope: scope === 'global' ? 'global' : `peer:${peerPubkey!.toLowerCase()}`,
         ...(peerPubkey ? { peerPubkey } : {}),
         periodStart: window.start,
         periodEnd: window.end,
         limitMsats: resolved.amountMsats,
-        spentMsats: spent,
-        remainingMsats: resolved.amountMsats > spent ? resolved.amountMsats - spent : 0n,
-        ...counts,
       })
     }
 
-    await summarize('global', undefined, this.settings().peering?.autoPay?.globalBudget)
+    addWindow('global', undefined, this.settings().peering?.autoPay?.globalBudget)
     for (const peer of this.settings().peering?.peers ?? []) {
       if (peer.enabled === false) {
         continue
       }
-      await summarize('peer', parsePeeringPeerPubkey(peer.pubkey) ?? peer.pubkey, peer.budget)
+      addWindow('peer', parsePeeringPeerPubkey(peer.pubkey) ?? peer.pubkey, peer.budget)
     }
 
-    return summaries.sort((left, right) => (left.peerPubkey ?? '').localeCompare(right.peerPubkey ?? ''))
+    if (!windows.length) {
+      return []
+    }
+
+    const [usage, counts] = await Promise.all([
+      this.invoiceRepository.listBudgets(
+        windows.map((window) => ({ scope: window.scope, periodStart: window.periodStart })),
+      ),
+      this.invoiceRepository.countInWindows(windows),
+    ])
+    const byScope = new Map(usage.map((entry) => [`${entry.scope}|${entry.periodStart.toISOString()}`, entry]))
+
+    return windows
+      .map((window) => {
+        const spent = byScope.get(`${window.scope}|${window.periodStart.toISOString()}`)?.spentMsats ?? 0n
+        const windowCounts = counts.get(window.scope) ?? { received: 0, paid: 0, held: 0 }
+
+        return {
+          scope: window.scope === 'global' ? 'global' : 'peer',
+          ...(window.peerPubkey ? { peerPubkey: window.peerPubkey } : {}),
+          periodStart: window.periodStart,
+          periodEnd: window.periodEnd,
+          limitMsats: window.limitMsats,
+          spentMsats: spent,
+          remainingMsats: window.limitMsats > spent ? window.limitMsats - spent : 0n,
+          ...windowCounts,
+        } as PeeringBudgetSummary
+      })
+      .sort((left, right) => (left.peerPubkey ?? '').localeCompare(right.peerPubkey ?? ''))
   }
 
   private malformedInvoice(peerPubkey: Pubkey, event: Event, now: Date): PeeringInvoice {

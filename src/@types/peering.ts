@@ -203,6 +203,21 @@ export interface DBPeeringInvoice {
 }
 
 /** One budget counter, either `global` or `peer:<hex>`. */
+export interface PeeringBudgetWindow {
+  /** `global` or `peer:<hex>`. */
+  scope: string
+  /** Required for a peer window; omitted for the global window. */
+  peerPubkey?: string
+  periodStart: Date
+  periodEnd: Date
+}
+
+export interface PeeringInvoiceCounts {
+  received: number
+  paid: number
+  held: number
+}
+
 export interface PeeringBudgetUsage {
   scope: string
   periodStart: Date

@@ -12,7 +12,15 @@ import {
   NotificationDeliveryStatus,
   OperatorNotificationChannelType,
 } from './operator-notifications'
-import { PeeringAttestation, PeeringBudgetUsage, PeeringInvoice, PeeringInvoiceStatus, PeeringPayment } from './peering'
+import {
+  PeeringAttestation,
+  PeeringBudgetUsage,
+  PeeringBudgetWindow,
+  PeeringInvoice,
+  PeeringInvoiceCounts,
+  PeeringInvoiceStatus,
+  PeeringPayment,
+} from './peering'
 import { Report } from './report'
 import { EventKindsRange } from './settings'
 import { SubscriptionFilter } from './subscription'
@@ -227,14 +235,18 @@ export interface IPeeringInvoiceRepository {
     client: DatabaseClient,
   ): Promise<bigint | undefined>
   releaseBudget(scope: string, periodStart: Date, amountMsats: bigint, client: DatabaseClient): Promise<void>
-  /** Current and recent budget counters for the admin console. */
-  listBudgets(): Promise<PeeringBudgetUsage[]>
+  /** Budget counters only for the windows being summarised, never the whole history. */
+  listBudgets(windows: Pick<PeeringBudgetWindow, 'scope' | 'periodStart'>[]): Promise<PeeringBudgetUsage[]>
   /** Invoice counts in one budget window, optionally for one peer. */
   countInWindow(
     peerPubkey: string | undefined,
     start: Date,
     end: Date,
-  ): Promise<{ received: number; paid: number; held: number }>
+  ): Promise<PeeringInvoiceCounts>
+  /** Invoice counts for many windows in one grouped query, keyed by scope. */
+  countInWindows(windows: PeeringBudgetWindow[]): Promise<Map<string, PeeringInvoiceCounts>>
+  /** Deletes budget windows older than `before`, returning the number removed. */
+  pruneBudgets(before: Date): Promise<number>
 }
 
 export interface IUserSubscriptionRepository {

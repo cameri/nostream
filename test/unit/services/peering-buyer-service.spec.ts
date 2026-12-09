@@ -92,6 +92,7 @@ describe('PeeringBuyerService', () => {
       releaseBudget: sandbox.stub().resolves(),
       listBudgets: sandbox.stub().resolves([]),
       countInWindow: sandbox.stub().resolves({ received: 0, paid: 0, held: 0 }),
+      countInWindows: sandbox.stub().resolves(new Map()),
     }
 
     paymentsService = {
@@ -887,7 +888,12 @@ describe('PeeringBuyerService', () => {
 
   it('summarizes per-peer and global budget spend', async () => {
     const window = peeringBudgetWindow(now, 2592000)
-    invoiceRepository.countInWindow.resolves({ received: 2, paid: 1, held: 1 })
+    invoiceRepository.countInWindows.resolves(
+      new Map([
+        [`peer:${PEER}`, { received: 2, paid: 1, held: 1 }],
+        ['global', { received: 2, paid: 1, held: 1 }],
+      ]),
+    )
     invoiceRepository.listBudgets.resolves([
       { scope: `peer:${PEER}`, periodStart: window.start, periodEnd: window.end, spentMsats: 250_000_000n },
       { scope: 'global', periodStart: window.start, periodEnd: window.end, spentMsats: 250_000_000n },
@@ -906,5 +912,11 @@ describe('PeeringBuyerService', () => {
       held: 1,
     })
     expect(globalSummary?.remainingMsats).to.equal(9_750_000_000n)
+    expect(invoiceRepository.countInWindows).to.have.been.calledOnce
+    expect(invoiceRepository.countInWindow).not.to.have.been.called
+    expect(invoiceRepository.listBudgets).to.have.been.calledWith([
+      { scope: 'global', periodStart: window.start },
+      { scope: `peer:${PEER}`, periodStart: window.start },
+    ])
   })
 })
