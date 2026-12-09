@@ -455,14 +455,19 @@ jobs:
       # uploaded as an artifact; the total is in the job summary. See #1465.
       - name: Coverage summary
         run: |
-          set -eu
+          set -euo pipefail
+          # Record-aware: every SF: must open exactly one record that carries one LF: and one
+          # LH: with LH <= LF, or the step fails. A bare sum would print a plausible number for
+          # a truncated report. `pipefail` matters: without it `tee` is the pipeline's status
+          # and the awk's exit 1 is discarded (measured: empty file, step exit 0, 0-byte summary).
           awk -F: '
-            /^LF:/ { lf += $2 }
-            /^LH:/ { lh += $2 }
-            END {
-              if (lf == 0) { print "no lines found in lcov" > "/dev/stderr"; exit 1 }
-              printf "lines: %d/%d (%.2f%%)\n", lh, lf, 100 * lh / lf
-            }' .coverage/rust/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
+            /^SF:/           { if (inrec) bad=1; inrec=1; lf=0; lh=0; haslf=0; haslh=0; next }
+            /^LF:/           { if (haslf) bad=1; lf=$2; haslf=1; next }
+            /^LH:/           { if (haslh) bad=1; lh=$2; haslh=1; next }
+            /^end_of_record/ { if (!haslf || !haslh || lh > lf) bad=1
+                               tlf += lf; tlh += lh; inrec=0; next }
+            END { if (bad || tlf == 0) { print "lcov lines missing or inconsistent" > "/dev/stderr"; exit 1 }
+                  printf "lines: %d/%d (%.2f%%)\n", tlh, tlf, 100 * tlh / tlf }' .coverage/rust/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
 
   kani-proofs:
     name: Kani proofs
