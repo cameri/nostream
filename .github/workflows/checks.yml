@@ -466,7 +466,8 @@ jobs:
             /^LH:/           { if (haslh) bad=1; lh=$2; haslh=1; next }
             /^end_of_record/ { if (!haslf || !haslh || lh > lf) bad=1
                                tlf += lf; tlh += lh; inrec=0; next }
-            END { if (bad || tlf == 0) { print "lcov lines missing or inconsistent" > "/dev/stderr"; exit 1 }
+            END { if (inrec) bad=1
+                  if (bad || tlf == 0) { print "lcov lines missing or inconsistent" > "/dev/stderr"; exit 1 }
                   printf "lines: %d/%d (%.2f%%)\n", tlh, tlf, 100 * tlh / tlf }' .coverage/rust/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
 
   kani-proofs:
