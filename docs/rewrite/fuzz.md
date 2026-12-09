@@ -1,11 +1,11 @@
-# Fuzzing the four untrusted-input parsers
+# Fuzzing the six untrusted-input parsers
 
-`fuzz/` is a cargo-fuzz crate of its own that builds one libFuzzer target per parser this row
-covers. It is a development tool: nothing in the daemon, the services or the test suite builds
-it, and no campaign runs in CI. Two peer-reachable parsers are not covered yet —
-`nip44::validate_payload` (from `strategies/gift_wrap.rs:82`) and
+`fuzz/` is a cargo-fuzz crate of its own that builds one libFuzzer target per parser it covers.
+It is a development tool: nothing in the daemon, the services or the test suite builds it, and
+no campaign runs in CI. Both peer-reachable parsers added after the first four are covered now:
+`nip44::validate_payload` (from `strategies/gift_wrap.rs:82`), as the `gift_wrap` target, and
 `expiration::get_event_expiration` (from `strategies/mod.rs:174`, and through
-`handlers/event.rs:67`) — and #1293 tracks their targets; this row does not add them.
+`handlers/event.rs:67`), as the `expiration` target.
 
 | target | parser | entry point |
 |---|---|---|
@@ -13,14 +13,18 @@ it, and no campaign runs in CI. Two peer-reachable parsers are not covered yet �
 | `filter` | REQ/COUNT filter | `nostream_core::filter::validate_filter` (`crates/nostream-core/src/filter.rs:251`) |
 | `settings` | settings loader | `nostream_config::load` (`crates/nostream-config/src/load.rs:390`) |
 | `nip11` | NIP-11 identity and document | `nostream_relay::nip11::parse_relay_pubkey` and `nostream_relay::nip11::document` (`crates/nostream-relay/src/nip11.rs:198`, `:106`) |
+| `gift_wrap` | kind-1059 gift-wrap content | `nostream_core::nip44::validate_payload` (`crates/nostream-core/src/nip44.rs:185`) |
+| `expiration` | NIP-40 expiration tag | `nostream_core::expiration::get_event_expiration` (`crates/nostream-core/src/expiration.rs:23`) |
 
-The four are fed what their production callers hand them: `client_frame` a whole websocket text
+The six are fed what their production callers hand them: `client_frame` a whole websocket text
 frame, `filter` one JSON filter document — a single REQ element, not a frame, so a whole frame
-is refused by the non-object arm — `settings` the bytes of an operator's settings file, and
-`nip11` the string an operator writes into `info.pubkey`/`info.self` plus, from the same bytes,
-a settings document for the `document` panic harness. Nothing here is a copy of a parser: each
-target path-depends on the workspace crate that owns it (`fuzz/Cargo.toml`), so a change under
-`crates/` is what a campaign exercises.
+is refused by the non-object arm — `settings` the bytes of an operator's settings file, `nip11`
+the string an operator writes into `info.pubkey`/`info.self` plus, from the same bytes, a
+settings document for the `document` panic harness, `gift_wrap` the `content` string of a
+kind-1059 event, and `expiration` the event's tags as a JSON array of string arrays (bytes that
+are not one become a single `["expiration", <bytes>]` tag). Nothing here is a copy of a parser:
+each target path-depends on the workspace crate that owns it (`fuzz/Cargo.toml`), so a change
+under `crates/` is what a campaign exercises.
 
 ## Environment
 
@@ -56,7 +60,7 @@ cargo install cargo-fuzz --version 0.13.2 --locked
 
 The tool is cargo-fuzz 0.13.2, the version these runs were taken with; `cargo fuzz --version`
 prints it. Recon could not install it and the red team's probes ran a throwaway copy, so the
-campaigns recorded in the job's `build.md` are the tool's first real use in this repository.
+campaigns recorded in #1286's `build.md` are the tool's first real use in this repository.
 
 ## Why every command runs from `fuzz/`, and never names a version
 
@@ -79,7 +83,7 @@ the seeds into it, one directory per target:
 
 ```
 cd fuzz
-for t in client_frame filter settings nip11; do
+for t in client_frame filter settings nip11 gift_wrap expiration; do
   mkdir -p corpus/$t
   cp -n seeds/$t/* corpus/$t/
 done
@@ -97,18 +101,48 @@ cargo fuzz build client_frame
 cargo fuzz build filter
 cargo fuzz build settings
 cargo fuzz build nip11
+cargo fuzz build gift_wrap
+cargo fuzz build expiration
 ```
 
-`cargo fuzz list` prints exactly those four names. The binaries land under
+`cargo fuzz list` prints exactly those six names. The binaries land under
 `fuzz/target/x86_64-unknown-linux-gnu/release/`. A cold build compiles the whole dependency
 graph — 2 m 01 s for `client_frame` on this host — and each later target links in seconds.
 
 ### The lock
 
-`fuzz/Cargo.lock` is a second resolution of the same crates: 228 packages against the
-workspace's 335, with newer patches on roughly sixty shared crates. Refresh it in the same
+`fuzz/Cargo.lock` is a second resolution of the same crates: 243 packages against the
+workspace's 355, with newer patches on roughly sixty shared crates. Refresh it in the same
 change that moves the root `Cargo.lock`, so a campaign's finding speaks about the graph the
 relay ships rather than the one this crate happens to resolve.
+
+### The smoke run recorded for this change
+
+cargo-fuzz is not installed in the containers/factory-builder image, and installing it is out
+of scope for the change that added the `gift_wrap` and `expiration` targets, so no `cargo fuzz`
+command was executed here. The recorded run builds the binaries and runs each one directly,
+from `fuzz/`:
+
+```
+cd fuzz && cargo build --locked
+/target/debug/gift_wrap seeds/gift_wrap -runs=2000 -max_len=524288 -timeout=10 -rss_limit_mb=2048
+/target/debug/expiration seeds/expiration -runs=2000 -max_len=524288 -timeout=10 -rss_limit_mb=2048
+```
+
+Both runs exited 0 and printed:
+
+```
+Done 2000 runs in 0 second(s)
+Done 2000 runs in 0 second(s)
+```
+
+That is a smoke test, not a campaign: each run executes its committed seeds and then a couple
+of thousand mutations for well under a second. The binaries come from `cargo build`, not from
+cargo-fuzz, so they carry no sanitizer or coverage instrumentation — libFuzzer prints
+`WARNING: no interesting inputs were found so far. Is the code instrumented for coverage?` and
+mutates without feedback. The run proves each committed seed executes and every assertion in
+the target holds; it does not explore. The `cargo fuzz run` commands below remain the procedure
+on a host that has the tool, and the long campaign stays gated as described below.
 
 ## Run a short campaign
 
@@ -119,12 +153,14 @@ cargo fuzz run client_frame corpus/client_frame -- -max_total_time=60 -max_len=5
 cargo fuzz run filter corpus/filter -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
 cargo fuzz run settings corpus/settings -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
 cargo fuzz run nip11 corpus/nip11 -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run gift_wrap corpus/gift_wrap -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run expiration corpus/expiration -- -max_total_time=60 -max_len=524288 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
 ```
 
 The flags are the bounds, enforced by libFuzzer rather than by a timer in the harness:
 
 - `-max_len=524288` is the payload bound the shipped configuration sets:
-  `resources/default-settings.yaml:212` ships `network.maxPayloadSize: 524288`, and
+  `resources/default-settings.yaml:219` ships `network.maxPayloadSize: 524288`, and
   `nostream_relay::transport::max_payload_size` returns it
   (`crates/nostream-relay/src/transport.rs:50-56`). The bound is configured, not constant:
   `DEFAULT_MAX_PAYLOAD` = 131 072 applies only when that key is absent (`transport.rs:28`),
@@ -144,9 +180,9 @@ itself: `cargo fuzz run` creates the empty directory on a clean run.
 
 It is a smoke test: every committed seed is executed, then the mutator explores for a minute.
 It is not a campaign. libFuzzer grows its input length limit from the seeds, so a 60 s run
-reaches a few KiB of input — measured 87 to 4190 across the four targets — nowhere near the
-configured 512 KiB `-max_len` bound. The flag bounds the run; the smoke test does not approach
-it.
+reaches a few KiB of input — measured 87 to 4190 over the four targets measured in #1286 —
+nowhere near the configured 512 KiB `-max_len` bound. The flag bounds the run; the smoke test
+does not approach it.
 
 The `INITED cov:`/`ft:` figures on the first line are recorded for trend, not as a guard: a
 stub body (`let _ = data.len();`) already measures `INITED cov: 14`, so a figure above zero
@@ -167,16 +203,18 @@ cargo fuzz run client_frame corpus/client_frame -- -max_total_time=60 -max_len=5
 cargo fuzz run filter corpus/filter -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
 cargo fuzz run settings corpus/settings -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
 cargo fuzz run nip11 corpus/nip11 -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run gift_wrap corpus/gift_wrap -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
+cargo fuzz run expiration corpus/expiration -- -max_total_time=60 -max_len=524288 -len_control=0 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1
 ```
 
 Every target reached `lim: 524288` within the minute on this host: `client_frame` 1 549 209
 runs, `filter` 2 053 925, `settings` 7 210, `nip11` 24 538; no artifacts, and libFuzzer printed
-`slowest_unit_time_sec: 0` for all four. The cost is the parser's: `settings` and `nip11` parse
-a document of up to the bound on every execution, so they complete thousands of runs where the
-frame targets do millions, and the peak-RSS coupling above is unchanged: memory scales with the
-bound. All four are worth running — none is slow enough to be left out — but a wide pass is
-still a smoke test of the size range, not an exploration of it; exhaustive work at 512 KiB
-belongs to the gated long campaign.
+`slowest_unit_time_sec: 0` for the four targets measured in #1286. The cost is the parser's:
+`settings` and `nip11` parse a document of up to the bound on every execution, so they complete
+thousands of runs where the frame targets do millions, and the peak-RSS coupling above is
+unchanged: memory scales with the bound. All four targets measured in #1286 are worth running —
+none is slow enough to be left out — but a wide pass is still a smoke test of the size range,
+not an exploration of it; exhaustive work at 512 KiB belongs to the gated long campaign.
 
 ## What a finding means
 
@@ -203,7 +241,7 @@ agreed with its owner. The gate is that runbook and the operator's word, in that
 in this document starts it.
 
 When the gate opens, the procedure is the short campaign with the budget raised and the corpus
-kept: the same four commands, `-max_total_time` replaced by a wall-clock budget the host can
+kept: the same six commands, `-max_total_time` replaced by a wall-clock budget the host can
 afford (start with `-max_total_time=86400`), run one target at a time, each in its own
 `screen`/`systemd` unit, with `fuzz/artifacts` watched for files. The corpus directories
 accumulate across runs, so copy them back into the tree only as `fuzz/seeds/` additions that a
@@ -215,7 +253,7 @@ review has seen; `fuzz/corpus/` stays ignored.
 
 ```
 cargo fmt --manifest-path fuzz/Cargo.toml --check
-cd fuzz && cargo check
+cd fuzz && cargo check --locked
 ```
 
 The crate is its own workspace, so the job's own `cargo fmt --all --check` cannot see it —
@@ -238,14 +276,14 @@ including PRs that change `crates/**`.
    has one non-test caller, the MCP server's `status_payload`
    (`crates/nostream-mcp/src/server.rs:1045`), and that server is served over stdio only
    (`crates/nostreamd/src/mcp_stdio.rs:109`); the module's own docs say the HTTP surface is
-   shut. Its input is a typed `Settings`. So the fourth target is not a byte parser: it fuzzes
+   shut. Its input is a typed `Settings`. So the NIP-11 target is not a byte parser: it fuzzes
    the one string the module parses — `info.pubkey`/`info.self` through `parse_relay_pubkey` —
    and uses the same bytes as a settings document for a panic harness over `document`.
 2. **`cargo fuzz build` cannot succeed on the repository's pinned toolchain.** cargo-fuzz emits
    `-Zsanitizer`, the pin is a stable, and the stable rejects `-Z`. Hence the crate's own
    `nightly-2026-08-21` pin, which changes nothing outside `fuzz/`.
 
-## The four targets, one line each
+## The six targets, one line each
 
 - `client_frame`: `decode` never panics; an accepted REQ/COUNT carries a subscription id of
   1..=256 UTF-16 code units and 1..=10 filters.
@@ -262,3 +300,11 @@ including PRs that change `crates/**`.
   round-trips), refuses everything else, and errors only on a malformed `npub`; `document`
   never panics or fails to serialise, and its advertised `min_pow_difficulty` lies within
   `[floorBits, ceilingBits]` when adaptive proof-of-work is enabled.
+- `gift_wrap`: `validate_payload` never panics; an accepted kind-1059 `content` is a base64
+  payload of `132..=5_726_623_156` characters, a four-character multiple, in the standard
+  alphabet with at most two trailing `=`, whose decoded first byte is `2`; a refusal is one of
+  the validator's five reasons; and encrypting, validating and decrypting the target's own
+  input returns that input unchanged.
+- `expiration`: `get_event_expiration` never panics; an accepted value is in
+  `1..=2_147_483_647`, decided by the first `expiration` tag alone, and the event expires at
+  exactly that second and not one second earlier; `None` never expires.

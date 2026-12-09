@@ -46,3 +46,17 @@ path = "fuzz_targets/nip11.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "gift_wrap"
+path = "fuzz_targets/gift_wrap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expiration"
+path = "fuzz_targets/expiration.rs"
+test = false
+doc = false
+bench = false
