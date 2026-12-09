@@ -302,9 +302,13 @@ including PRs that change `crates/**`.
   `[floorBits, ceilingBits]` when adaptive proof-of-work is enabled.
 - `gift_wrap`: `validate_payload` never panics; an accepted kind-1059 `content` is a base64
   payload of `132..=5_726_623_156` characters, a four-character multiple, in the standard
-  alphabet with at most two trailing `=`, whose decoded first byte is `2`; a refusal is one of
-  the validator's five reasons; and encrypting, validating and decrypting the target's own
-  input returns that input unchanged.
+  alphabet with at most two trailing `=`, whose decoded length (the character length less the
+  padding, `len / 4 * 3`) is `99..=4_294_967_367` and whose decoded first byte is `2`; a
+  refusal is one of the validator's five reasons; and encrypting, validating and decrypting the
+  target's own input returns that input unchanged.
 - `expiration`: `get_event_expiration` never panics; an accepted value is in
-  `1..=2_147_483_647`, decided by the first `expiration` tag alone, and the event expires at
-  exactly that second and not one second earlier; `None` never expires.
+  `1..=2_147_483_647` and decided by the first `expiration` tag alone; when that tag's value is
+  a decimal (an optional `+` and ASCII digits, trimmed as `Number()` trims) the parser must
+  answer exactly that number in range and `None` outside it; the eight committed seeds answer
+  their recorded values (`column-max` is `2_147_483_647`, `first-wins` is `100`, `hex` is `16`;
+  a clamped or rewritten value fails); `None` never expires.

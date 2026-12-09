@@ -9,8 +9,9 @@
 //!
 //! - no input panics: `validate_payload` is total, and libFuzzer's own report is the assertion;
 //! - `None` — "the format looks valid" — implies a base64 length in `132..=5_726_623_156`, a
-//!   four-character multiple, the standard alphabet with at most two trailing `=`, and a
-//!   decoded first byte of exactly `2` (`crates/nostream-core/src/nip44.rs:185-216`, `:50-60`);
+//!   four-character multiple, the standard alphabet with at most two trailing `=`, a decoded
+//!   length in `99..=4_294_967_367` (`len / 4 * 3` less the padding), and a decoded first byte
+//!   of exactly `2` (`crates/nostream-core/src/nip44.rs:185-216`, `:50-60`, `:64`);
 //! - `Some(reason)` is one of the five refusals the validator returns, and never the
 //!   "unsupported encryption version 2" form (`nip44.rs:186-211`);
 //! - a payload the harness constructs by encrypting its own input validates, and decrypts back
@@ -32,6 +33,15 @@ const MIN_ACCEPTED_LENGTH: usize = 132;
 /// The largest base64 payload length, the format's ceiling in whole base64 groups
 /// (`crates/nostream-core/src/nip44.rs:57`), restated for the same reason.
 const MAX_ACCEPTED_LENGTH: usize = 5_726_623_156;
+
+/// The smallest decoded payload length the validator accepts
+/// (`crates/nostream-core/src/nip44.rs:60`), restated for the same reason: a 132-character
+/// payload with two trailing `=` decodes to `132 / 4 * 3 - 2`, which is 97.
+const MIN_ACCEPTED_DATA_LENGTH: usize = 99;
+
+/// The largest decoded payload length: version, nonce, padded plaintext and MAC at the format's
+/// `u32` ceiling (`crates/nostream-core/src/nip44.rs:63-64`), restated.
+const MAX_ACCEPTED_DATA_LENGTH: usize = 4_294_967_367;
 
 /// The version byte this format writes and accepts (`crates/nostream-core/src/nip44.rs:50`).
 const ACCEPTED_VERSION: u8 = 2;
@@ -77,12 +87,19 @@ fn check_accepted(payload: &str) {
     );
 
     let body = payload.trim_end_matches('=');
+    let padding = payload.len() - body.len();
     assert!(
-        payload.len() - body.len() <= 2
+        padding <= 2
             && body
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/'),
         "accepted payload outside the base64 alphabet: {payload:?}"
+    );
+
+    let decoded = payload.len() / 4 * 3 - padding;
+    assert!(
+        (MIN_ACCEPTED_DATA_LENGTH..=MAX_ACCEPTED_DATA_LENGTH).contains(&decoded),
+        "accepted payload of {decoded} decoded bytes outside 99..=4_294_967_367: {payload:?}"
     );
 
     let first = base64_index(payload.as_bytes()[0]);
