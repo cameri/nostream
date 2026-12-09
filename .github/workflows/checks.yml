@@ -398,21 +398,31 @@ jobs:
         run: cargo tarpaulin --version
       # tarpaulin creates --output-dir itself (measured), but the report path is the
       # guard's contract and the mkdir costs one process.
-      # `--timeout 180` is not tuning around slow tests in general: tarpaulin's watchdog
-      # gives up after 60 s without a response from a test, and that default is what failed
-      # round 3, not a test. `import_cli`'s
-      # `an_unreachable_database_fails_and_claims_no_success` waits out a connection
-      # attempt and takes 60.01 s by design (run 48347570743: the plain `Tests` step shows
-      # libtest's "has been running for over 60 seconds", and under tarpaulin the watchdog
-      # fired 6 ms after that test's `ok` line, before the next test could answer). `audit`
-      # runs 55.52 s, so 60 s has no margin. The run was otherwise green — 30 test binaries,
-      # 30 profiles merged, zero failures — and `--workspace --all-features` is unchanged:
-      # every crate is measured, binaries included.
+      # `--packages`, not `--workspace`: the fourth CI attempt (run 48350978572, job
+      # 148471301230) ran the whole workspace under this engine with --timeout 180 — all
+      # 30 test binaries passed — and then failed merging the profiles with `ERROR
+      # cargo_tarpaulin: Permission denied (os error 13)`. The three attempts before it
+      # lost the tool (`llvm-profdata` SIGILL), the tracer (`ESRCH`) and the watchdog
+      # (60 s), so a workspace-wide report is not something this job can claim. What it
+      # can claim is a set whose instrumented runs complete: each crate below was measured
+      # alone in the builder image and exited 0 with a report — config 18 s/105 SF, core
+      # 14 s/105, scan 2 s/82, storage 100 s/113, relay 63 s/132, services 54 s/150.
+      # `nostream-mcp`, `nostream-admin`, `nostream-cli` and `nostreamd` are not measured:
+      # admin's `console_parity` targets spawn `node`, which the builder image lacks; the
+      # mcp probe was stopped by the timebox before it exited, and cli/nostreamd were not
+      # probed after it. They are still executed by the
+      # `Tests` step in `rust-checks` — covered by tests, not measured for coverage — and
+      # this job does not report whole-workspace coverage. Restoring that is the follow-up
+      # on #1208: diagnose the merge's Permission denied, then widen the set.
+      # `--timeout 180` is kept as shipped. It answered a real watchdog (run 48347570743:
+      # 60.014 s without a response from `import_cli`'s
+      # `an_unreachable_database_fails_and_claims_no_success`); the retained set does not
+      # run that target, and the margin costs nothing.
       - name: Coverage (lcov)
         run: |
           set -eu
           mkdir -p .coverage/rust
-          cargo tarpaulin --locked --engine llvm --workspace --all-features --timeout 180 --out Lcov --output-dir .coverage/rust
+          cargo tarpaulin --locked --engine llvm --packages nostream-config nostream-core nostream-scan nostream-storage nostream-relay nostream-services --all-features --timeout 180 --out Lcov --output-dir .coverage/rust
       # The report existing is the gate. Without this step, a dropped `--out Lcov`, a
       # changed `--output-dir`, or a run that writes no report leaves the upload warning
       # instead of failing. `SF:` count, not "tests ran": nostream-scan runs 0 tests and
