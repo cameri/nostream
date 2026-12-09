@@ -214,8 +214,7 @@ export async function verifyNip05Identifier(nip05: string, pubkey: string): Prom
     const parseResult = nip05ResponseSchema.safeParse(response.data)
 
     if (!parseResult.success) {
-      const zodError = parseResult as z.SafeParseError<z.infer<typeof nip05ResponseSchema>>
-      const reason = zodError.error.issues.map((i) => i.message).join('; ')
+      const reason = parseResult.error.issues.map((i) => i.message).join('; ')
       logger('malformed response from %s: %s', url, reason)
       return { status: 'invalid', reason: `malformed response: ${reason}` }
     }
