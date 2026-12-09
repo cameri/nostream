@@ -81,9 +81,10 @@ route.
 
 ### D4 — `/moderation/stats` returns the full shape with empty aggregates
 
-`topPublishingPubkeys: []`, `topClientIps: []` and `rateLimitHits: {pubkeys: [], ips: []}`,
-with the query validation and its `400` message intact (`windowHours` in `[1, 720]`, default
-168; `limit` default 20). The capture aggregates over Postgres and Redis
+`aggregatesAvailable: false`, `topPublishingPubkeys: []`, `topClientIps: []` and
+`rateLimitHits: {pubkeys: [], ips: []}`, with the query validation and its `400` message intact
+(`windowHours` in `[1, 720]`, default 168; `limit` default 20), so the console renders an
+unmeasured notice instead of empty-window counts. The capture aggregates over Postgres and Redis
 (`src/utils/admin-moderation-stats.ts:52-80`); `EventRepository` has `count_by_filters` and no
 grouped aggregation, and there is no hit counter. Adding either belongs with the store's
 query surface, not with a route.

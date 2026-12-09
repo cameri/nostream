@@ -205,6 +205,24 @@ async fn moderation_stats_is_504_when_the_store_outlives_the_deadline() {
 }
 
 #[tokio::test]
+async fn moderation_stats_marks_absent_aggregates() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+    let response = server
+        .get_with("/admin/moderation/stats?windowHours=24", &cookie)
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let body = response.json();
+    assert_eq!(body["aggregatesAvailable"], serde_json::json!(false));
+    assert_eq!(body["topPublishingPubkeys"], serde_json::json!([]));
+    assert_eq!(body["topClientIps"], serde_json::json!([]));
+    assert_eq!(
+        body["rateLimitHits"],
+        serde_json::json!({ "pubkeys": [], "ips": [] })
+    );
+}
+
+#[tokio::test]
 async fn moderation_actions_reject_an_unknown_action() {
     let server = TestServer::start().await;
     let cookie = server.login().await;
