@@ -28,7 +28,7 @@ const nonNegativeSafeIntegerSettingValueSchema = z
   .trim()
   .regex(/^\d+$/, 'Value must be a non-negative integer')
   .transform(Number)
-  .pipe(z.number().int().min(0).max(Number.MAX_SAFE_INTEGER, 'Value must be a safe integer'))
+  .pipe(z.number().int({ error: 'Value must be a safe integer' }).min(0))
 
 export const requireSafeNonNegativeIntegerSettingValue = (value: string): string | undefined => {
   const result = nonNegativeSafeIntegerSettingValueSchema.safeParse(value)
@@ -43,9 +43,8 @@ const positiveSafeIntegerSettingValueSchema = z
   .pipe(
     z
       .number()
-      .int()
-      .min(1, 'Value must be a positive integer')
-      .max(Number.MAX_SAFE_INTEGER, 'Value must be a safe integer'),
+      .int({ error: 'Value must be a safe integer' })
+      .min(1, 'Value must be a positive integer'),
   )
 
 export const requireSafePositiveIntegerSettingValue = (value: string): string | undefined => {

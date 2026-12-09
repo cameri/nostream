@@ -1,11 +1,12 @@
 import { z } from 'zod'
 
-export const validateSchema = (schema: z.ZodTypeAny) => (input: unknown) => {
+export const validateSchema = <T extends z.ZodTypeAny>(schema: T) => (input: unknown) => {
   const result = schema.safeParse(input)
   if (!result.success) {
-    return { value: undefined, error: (result as z.SafeParseError<unknown>).error }
+    return { value: undefined, error: result.error }
   }
   return { value: result.data, error: undefined }
 }
 
-export const attemptValidation = (schema: z.ZodTypeAny) => (input: unknown) => schema.parse(input)
+export const attemptValidation = <T extends z.ZodTypeAny>(schema: T) => (input: unknown): z.infer<T> =>
+  schema.parse(input)

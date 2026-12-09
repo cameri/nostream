@@ -444,7 +444,7 @@ export class WebSocketAdapter extends EventEmitter implements IWebSocketAdapter 
         return
       }
 
-      const message = attemptValidation(messageSchema)(JSON.parse(raw.toString('utf8')))
+      const message = attemptValidation(messageSchema)(JSON.parse(raw.toString('utf8'))) as IncomingMessage
 
       message[ContextMetadataKey] = {
         remoteAddress: this.clientAddress,

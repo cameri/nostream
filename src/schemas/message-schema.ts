@@ -13,9 +13,9 @@ export const reqMessageSchema = z
   .superRefine((val, ctx) => {
     if (val.length < 3) {
       ctx.addIssue({
-        code: z.ZodIssueCode.too_small,
+        code: 'too_small',
+        origin: 'array',
         minimum: 3,
-        type: 'array',
         inclusive: true,
         message: 'REQ message must contain at least one filter',
       })
@@ -28,9 +28,9 @@ export const countMessageSchema = z
   .superRefine((val, ctx) => {
     if (val.length < 3) {
       ctx.addIssue({
-        code: z.ZodIssueCode.too_small,
+        code: 'too_small',
+        origin: 'array',
         minimum: 3,
-        type: 'array',
         inclusive: true,
         message: 'COUNT message must contain at least one filter',
       })

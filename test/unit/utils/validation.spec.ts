@@ -13,7 +13,14 @@ describe('attemptValidation', () => {
   it('throws error if given value does not match schema', () => {
     const schema = z.string()
 
-    expect(() => attemptValidation(schema)(1)).to.throw(ZodError)
+    let thrown: unknown
+    try {
+      attemptValidation(schema)(1)
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).to.be.instanceOf(ZodError)
   })
 })
 
