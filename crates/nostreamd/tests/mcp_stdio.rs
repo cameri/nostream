@@ -813,6 +813,40 @@ async fn a_fifo_token_file_refuses_to_start() {
     assert!(stderr.contains("not a regular file"), "{stderr}");
 }
 
+/// A token path carrying a newline is operator text: the refusal names it escaped, so the
+/// daemon's setup failure is one stderr line (#1453).
+#[tokio::test]
+async fn a_newline_bearing_token_path_refuses_on_one_line() {
+    let prepared = Prepared::new();
+    let path = prepared.token.with_file_name("tok\nen");
+    let arguments = vec![
+        "--config-dir".to_owned(),
+        prepared.config_dir.display().to_string(),
+        "--mcp-stdio".to_owned(),
+        "--admin-token-file".to_owned(),
+        path.display().to_string(),
+    ];
+    let (code, stderr) = refusal(&arguments, &[]).await;
+
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    let line = stderr.lines().next().expect("one line");
+    assert!(
+        line.contains("daemon setup failed: the admin token file "),
+        "{line:?}"
+    );
+    assert!(line.contains("tok\\nen"), "{line:?}");
+    assert!(line.contains("could not be read"), "{line:?}");
+    assert!(
+        !line.chars().any(char::is_control),
+        "no raw control character: {line:?}"
+    );
+    assert!(
+        !line.contains("tok\\\\nen"),
+        "the escape is not doubled: {line:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_mode_needs_one_credential_flag() {
     let prepared = Prepared::new();

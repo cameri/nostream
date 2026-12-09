@@ -17,6 +17,7 @@ use nostream_config::store::save_with_backup;
 use nostream_config::{
     Issue, SettingsPaths, fit, load, load_defaults, load_user_settings, merge, validate_document,
 };
+use nostream_storage::error::EscapedStr;
 use serde_yaml::{Number, Value};
 
 use crate::env_file;
@@ -139,7 +140,12 @@ pub fn validate(
         });
     }
 
-    let mut lines: Vec<String> = issues.iter().map(|issue| issue.to_string()).collect();
+    // The finding is the operator's text rendered escaped: a newline in a document's key must
+    // not forge a second line here (`Issue::Display` stays verbatim, ADR 0022 D4).
+    let mut lines: Vec<String> = issues
+        .iter()
+        .map(|issue| EscapedStr(&issue.to_string()).to_string())
+        .collect();
     lines.push(format!("settings invalid: {} issues", issues.len()));
 
     Ok(CommandOutput {
