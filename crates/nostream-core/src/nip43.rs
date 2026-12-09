@@ -143,6 +143,35 @@ pub fn build_membership_list_event(
     Ok(event)
 }
 
+/// Whether `stored_tags` is exactly the tag list [`build_membership_list_event`] writes for
+/// `members`: the NIP-70 `-` tag first, then one `member` tag per pubkey in the order given.
+///
+/// Exact sequence, not set equality: a different order, a duplicate, an extra tag, an arity
+/// other than 1 or 2, a missing protected tag or a value [`Pubkey`] refuses is not a match.
+/// A matching comparison allocates nothing, comparing values as borrowed slices and parsing
+/// them into the 32-byte array; a refused value's error is built by the parser and dropped.
+pub fn membership_list_tags_match(stored_tags: &[Vec<String>], members: &[Pubkey]) -> bool {
+    let Some((protected, rest)) = stored_tags.split_first() else {
+        return false;
+    };
+
+    if protected.len() != 1 || protected[0] != "-" {
+        return false;
+    }
+
+    if rest.len() != members.len() {
+        return false;
+    }
+
+    members.iter().zip(rest).all(|(member, tag)| {
+        tag.len() == 2
+            && tag[0] == "member"
+            && tag[1]
+                .parse::<Pubkey>()
+                .is_ok_and(|parsed| parsed == *member)
+    })
+}
+
 /// Whether a kind is the membership join request (`src/utils/nip43.ts`).
 pub fn is_join_request(kind: Kind) -> bool {
     kind == Kind(28_934)
@@ -258,5 +287,66 @@ mod tests {
 
         assert_eq!(event.tags[1][1], second.to_string());
         assert_eq!(event.tags[2][1], first.to_string());
+    }
+
+    #[test]
+    fn the_membership_tags_match_the_builders_output() {
+        let first = member(0xaa);
+        let second = member(0xbb);
+
+        let event =
+            build_membership_list_event(&[1u8; 32], &[first, second], 1_700_000_000).unwrap();
+        assert!(membership_list_tags_match(&event.tags, &[first, second]));
+
+        let empty = build_membership_list_event(&[1u8; 32], &[], 1_700_000_000).unwrap();
+        assert!(membership_list_tags_match(&empty.tags, &[]));
+    }
+
+    #[test]
+    fn a_list_that_is_not_the_builders_output_is_not_a_match() {
+        let first = member(0xaa);
+        let second = member(0xbb);
+        let member_tag = |pubkey: Pubkey| vec!["member".to_owned(), pubkey.to_string()];
+        let protected = vec!["-".to_owned()];
+        let canonical = vec![protected.clone(), member_tag(first), member_tag(second)];
+
+        assert!(!membership_list_tags_match(
+            &canonical,
+            &[first, member(0xcc)]
+        ));
+        assert!(!membership_list_tags_match(
+            &[protected.clone(), member_tag(second), member_tag(first)],
+            &[first, second]
+        ));
+        assert!(!membership_list_tags_match(
+            &[protected.clone(), member_tag(first), member_tag(first)],
+            &[first]
+        ));
+
+        let mut extra = canonical.clone();
+        extra.push(member_tag(first));
+        assert!(!membership_list_tags_match(&extra, &[first, second]));
+
+        assert!(!membership_list_tags_match(
+            &[
+                protected.clone(),
+                vec!["member".to_owned(), first.to_string(), "extra".to_owned()],
+                member_tag(second),
+            ],
+            &[first, second]
+        ));
+        assert!(!membership_list_tags_match(
+            &canonical[1..],
+            &[first, second]
+        ));
+        assert!(!membership_list_tags_match(
+            &[
+                protected.clone(),
+                vec!["member".to_owned(), first.to_string().to_uppercase()],
+                member_tag(second),
+            ],
+            &[first, second]
+        ));
+        assert!(!membership_list_tags_match(&[protected], &[first]));
     }
 }

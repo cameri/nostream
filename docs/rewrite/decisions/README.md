@@ -18,3 +18,4 @@ commit.
 | 0028 | job 064 | `0028-login-verification-wait` |
 | 0029 | job 062 | `0029-rate-limiter-per-prefix-bound` |
 | 0030 | job 066 | `0030-nip05-egress-embedding-forms` |
+| 0031 | job 073 | `0031-membership-list-state-change-guard` |
