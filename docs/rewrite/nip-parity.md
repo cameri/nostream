@@ -1058,3 +1058,5 @@ establishes is that the two rank *numbers* agree; the fixture records an order, 
 TypeScript unit cases to Rust tests and is untouched here, because a NIP with a vector
 and no TypeScript case has nothing to map, and hand-adding one fails `ts_case_parity` by
 design.
+
+<!-- inversion experiment: docs-only diff, must not trigger the audit or the Rust jobs -->
