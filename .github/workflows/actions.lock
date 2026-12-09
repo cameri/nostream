@@ -43,6 +43,9 @@ workflows:
         - 'docker/build-push-action@v2.5.0'
         - 'docker/login-action@v1.10.0'
         - 'docker/metadata-action@v3.3.0'
+    '.github/workflows/unit-check.yml':
+        - 'actions-rust-lang/setup-rust-toolchain@v1.17.0'
+        - 'actions/checkout@v4.4.0'
 dependencies:
     'actions-rust-lang/setup-rust-toolchain@v1.17.0':
         ref: 'v1.17.0'

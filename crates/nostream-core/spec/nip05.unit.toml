@@ -1,0 +1,77 @@
+# The NIP-05 decision surface: parse an identifier, map a fetch to an outcome.
+#
+# The transport is a second surface — `crates/nostream-services/src/nip05_egress.rs`,
+# declared beside it — and this module reaches it only through the `Nip05Fetch` trait
+# it owns. That is why every capability below is empty: if this file ever imports
+# `reqwest`, `rustls` or `nostream_config`, `unit-check` fails rather than trusting
+# the comment.
+[surface]
+name = "nip05"
+crate = "nostream-core"
+module = "nip05"
+symbol = "verify"
+
+[capabilities]
+egress = []
+db = []
+config = []
+
+[[story]]
+name = "a_registered_pubkey_is_verified_and_another_is_a_mismatch"
+target = "nip05_verify"
+test = "a_registered_pubkey_is_verified_and_another_is_a_mismatch"
+given = "the well-known document registers the expected pubkey under the identifier's local part"
+when = "the identifier is verified through the transport seam"
+then = "the outcome is Verified, the fetch is asked for https://example.com/.well-known/nostr.json?name=alice with the 10 000 ms deadline, 65 536-byte cap and one redirect, and a different expected pubkey is Mismatch"
+
+[[story]]
+name = "a_body_that_is_not_the_document_is_an_error"
+target = "nip05_verify"
+test = "a_body_that_is_not_the_document_is_an_error_outcome"
+given = "a 200 response whose 20 000-byte body is not JSON and is under the cap"
+when = "the identifier is verified"
+then = "the outcome is Error with a non-empty reason, not Invalid"
+
+[[story]]
+name = "a_body_over_the_cap_is_an_error"
+target = "nip05_verify"
+test = "a_body_over_the_cap_is_an_error_outcome"
+given = "a 200 response one byte over the 65 536-byte cap"
+when = "the identifier is verified"
+then = "the outcome is Error naming the cap, and the body is not parsed"
+
+[[story]]
+name = "a_redirect_chain_beyond_the_budget_is_an_error"
+target = "nip05_verify"
+test = "a_redirect_chain_beyond_the_budget_is_an_error_outcome"
+given = "the transport reports a redirect chain longer than the budget"
+when = "the identifier is verified"
+then = "the outcome is Error carrying the transport's reason, and the transport was told to follow one redirect at most"
+
+[[story]]
+name = "a_slow_endpoint_is_an_error"
+target = "nip05_verify"
+test = "a_slow_endpoint_is_an_error_outcome"
+given = "the transport reports a request timeout"
+when = "the identifier is verified"
+then = "the outcome is Error carrying the timeout, and the transport was told the 10 000 ms deadline"
+
+[[story]]
+name = "a_malformed_identifier_is_invalid_without_a_fetch"
+target = "nip05_verify"
+test = "a_malformed_identifier_is_invalid_without_a_fetch"
+given = "identifiers with no local part, no domain, or a single-label domain"
+when = "each is verified"
+then = "each outcome is Invalid and the transport is never called, while a mixed-case identifier still parses"
+
+[[story]]
+name = "a_malformed_document_and_a_non_200_status_are_outcomes"
+target = "nip05_verify"
+test = "a_malformed_document_and_a_non_200_status_are_outcomes"
+given = "a document whose names entry is not a 64-character hex pubkey, and a 404 response"
+when = "each is verified"
+then = "the malformed document is Invalid and the 404 is Error, so neither panics"
+
+[proof]
+command = "cargo test -p nostream-core --test nip05_verify"
+expect = "test result: ok. 7 passed; 0 failed"

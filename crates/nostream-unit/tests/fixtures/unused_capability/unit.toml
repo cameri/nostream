@@ -1,0 +1,22 @@
+[surface]
+name = "fixture-unused"
+crate = "fixture"
+module = "m"
+symbol = "s"
+
+[capabilities]
+egress = ["reqwest"]
+db = []
+config = []
+
+[[story]]
+name = "a_story"
+target = "fixture"
+test = "m::tests::a_test"
+given = "a story is declared"
+when = "the unit is checked"
+then = "an unused capability warns"
+
+[proof]
+command = "cargo test -p fixture"
+expect = "test result: ok"

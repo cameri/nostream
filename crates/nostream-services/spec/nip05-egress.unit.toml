@@ -1,0 +1,148 @@
+# The NIP-05 egress surface: one permission edge — outbound HTTPS to a domain's
+# well-known document — with the proxy pinning that ADR 0023 describes.
+#
+# The decision half (`parse_identifier`, `verify`'s outcome mapping) is a separate
+# surface, `crates/nostream-core/spec/nip05.unit.toml`. This file covers the module
+# that actually opens a socket, the proxy it is told to use, and the TLS it checks.
+[surface]
+name = "nip05-egress"
+crate = "nostream-services"
+module = "nip05_egress"
+symbol = "resolve_proxy"
+
+[capabilities]
+egress = ["http_body_util", "hyper_util", "reqwest", "rustls", "tokio_rustls"]
+db = []
+config = ["nostream_config::settings"]
+
+[[story]]
+name = "proxy_selection_follows_the_mode_and_the_uppercase_name"
+target = "nostream-services"
+test = "http::tests::nip05_egress_proxy_selection"
+given = "nip05 settings whose proxy is pin, disabled or absent, and an environment with HTTPS_PROXY, https_proxy, both, an empty one, or NO_PROXY"
+when = "the proxy is resolved"
+then = "pin selects the uppercase value, an empty value falls through to the lowercase one, disabled and absent select nothing, and NO_PROXY is never read"
+
+[[story]]
+name = "a_connect_request_names_the_checked_address"
+target = "nostream-services"
+test = "http::tests::nip05_egress_connect_request"
+given = "a parsed proxy URL and a checked IPv4 or IPv6 address"
+when = "the proxy CONNECT request is built"
+then = "the request line and Host header carry that address (bracketed for IPv6), the URL's port replaces 443, proxy credentials become Basic authorization, and a socks5 URL is refused"
+
+[[story]]
+name = "a_pin_reaches_the_origin_by_its_address"
+target = "nostream-services"
+test = "http::tests::nip05_egress_pin_reaches_the_origin_by_its_address"
+given = "a pinned proxy, a resolver that answers a public address, and an origin serving the well-known document"
+when = "an identifier is verified through the proxy"
+then = "the outcome is Verified, the proxy is told to CONNECT the checked address and nothing else, the TLS servername is the host name, and the origin sees one GET of the well-known path"
+
+[[story]]
+name = "a_misrouted_tunnel_is_refused"
+target = "nostream-services"
+test = "http::tests::nip05_egress_a_misrouted_tunnel_is_refused"
+given = "a proxy that connects the tunnel to a different origin than the checked one"
+when = "an identifier is verified through it"
+then = "verification fails rather than trusting the tunnel, and the proxy saw one CONNECT"
+
+[[story]]
+name = "a_certificate_for_another_name_is_refused"
+target = "nostream-services"
+test = "http::tests::nip05_egress_a_certificate_for_another_name_is_refused"
+given = "an origin whose certificate is for another DNS name"
+when = "an identifier is verified through the pinned tunnel"
+then = "the TLS check fails the request and the origin receives no HTTP request"
+
+[[story]]
+name = "a_refused_or_unreachable_proxy_fails_closed"
+target = "nostream-services"
+test = "http::tests::nip05_egress_a_refused_or_unreachable_proxy_fails_closed"
+given = "a proxy that refuses the CONNECT, and a proxy address with no listener"
+when = "an identifier is verified in pin mode"
+then = "each is an error outcome, the origin accepts no connection, and there is no fallback to a direct connection"
+
+[[story]]
+name = "a_refused_address_moves_on"
+target = "nostream-services"
+test = "http::tests::nip05_egress_a_refused_address_moves_on"
+given = "a resolver answer whose first address is refused and whose second is public"
+when = "an identifier is verified through the pin"
+then = "the second address is used, the outcome is Verified, and the proxy saw two connections"
+
+[[story]]
+name = "a_name_with_a_private_address_is_refused_before_the_proxy"
+target = "nostream-services"
+test = "http::tests::nip05_egress_a_name_with_a_private_address_is_refused"
+given = "a name that resolves to one public address and then a private one"
+when = "the name is resolved for verification"
+then = "the name is refused with a reason naming the host and the private address, and the proxy is never contacted"
+
+[[story]]
+name = "the_setup_deadline_closes_the_proxy_socket"
+target = "nostream-services"
+test = "http::tests::nip05_egress_setup_deadline_closes_the_proxy_socket"
+given = "a proxy that accepts the connection but never answers the CONNECT"
+when = "the setup deadline expires"
+then = "the outcome names the timeout and the proxy, and the proxy socket sees EOF rather than being left open"
+
+[[story]]
+name = "the_connect_reply_head_is_capped"
+target = "nostream-services"
+test = "http::tests::nip05_egress_the_connect_reply_head_is_capped"
+given = "CONNECT reply heads of 8 192 bytes and more, delivered in one write or split across two"
+when = "the head is read"
+then = "a head at the cap is accepted, a head over it is refused, chunking does not change the verdict, and no TLS follows a refusal"
+
+[[story]]
+name = "a_redirect_is_checked_and_pinned_again"
+target = "nostream-services"
+test = "http::tests::nip05_egress_a_redirect_is_checked_and_pinned_again"
+given = "a well-known endpoint that redirects to another host, and a chain longer than the budget"
+when = "an identifier is verified"
+then = "each hop is resolved and pinned afresh, a chain over the budget fails with too many redirects, a redirect to a non-public target is refused, and a 302 that ends in a document fails on the status rather than being followed blindly"
+
+[[story]]
+name = "disabled_never_opens_the_proxy"
+target = "nostream-services"
+test = "http::tests::nip05_egress_disabled_never_opens_the_proxy"
+given = "nip05 settings in disabled mode and in pin mode, with a listening proxy"
+when = "the client is built and used"
+then = "disabled selects no proxy and opens no connection, while the pin control reaches the proxy with a CONNECT head"
+
+[[story]]
+name = "disabled_ignores_https_proxy"
+target = "nostream-services"
+test = "http::tests::nip05_egress_disabled_ignores_https_proxy"
+given = "an HTTPS_PROXY in the environment and nip05 settings that do not select pin"
+when = "the proxy is resolved in a child process that can hold the variable"
+then = "no proxy is selected"
+
+[[story]]
+name = "an_https_proxy_is_reached_over_tls"
+target = "nostream-services"
+test = "http::tests::nip05_egress_an_https_proxy_is_reached_over_tls"
+given = "a proxy URL with the https scheme"
+when = "an identifier is verified through it"
+then = "the proxy connection itself is TLS, the tunnel is established, and the outcome is Verified"
+
+[[story]]
+name = "the_body_cap_and_the_request_deadline"
+target = "nostream-services"
+test = "http::tests::nip05_egress_the_body_cap_and_the_request_deadline"
+given = "a response whose body exceeds the 4 096-byte cap, and a request that outlives its deadline"
+when = "the request runs through the tunnel"
+then = "the body is refused as exceeding the cap and the deadline ends the request"
+
+[[story]]
+name = "a_null_proxy_never_opens_the_proxy"
+target = "nostream-services"
+test = "http::tests::nip05_egress_null_proxy_never_opens_the_proxy"
+given = "settings whose nip05.proxy is null, loaded from a document, and the pin control"
+when = "the client is built and used"
+then = "null loads without issues and selects no proxy while the pin control reaches the proxy"
+
+[proof]
+command = "cargo test -p nostream-services --lib nip05_egress_"
+expect = "test result: ok. 16 passed; 0 failed"

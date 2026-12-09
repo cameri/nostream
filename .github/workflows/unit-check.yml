@@ -1,0 +1,44 @@
+# Non-required on purpose: the plan's rollback is deleting this file and the
+# `*.unit.toml` declarations, and a required context would have to be removed
+# from branch protection first. Nothing in the runtime reads a unit file.
+name: Unit declarations
+
+on:
+  pull_request:
+    paths:
+      - 'crates/nostream-unit/**'
+      - 'crates/*/spec/*.unit.toml'
+      - 'crates/*/spec/*.preview.yml'
+      - '.github/workflows/unit-check.yml'
+
+jobs:
+  unit-check:
+    name: unit-check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@v1.17.0
+
+      # The lists are produced from the tree, not committed: a test added after
+      # its story fails the check on the run that adds it.
+      - name: List the NIP-05 decision tests
+        run: cargo test -p nostream-core --test nip05_verify -- --list > "$RUNNER_TEMP/nip05_verify.txt"
+
+      - name: List the NIP-05 egress tests
+        run: cargo test -p nostream-services --lib -- --list | grep '^http::tests::nip05_egress_' > "$RUNNER_TEMP/nip05-egress.txt"
+
+      - name: Check the NIP-05 decision unit
+        run: >-
+          cargo run -p nostream-unit -- check crates/nostream-core/spec/nip05.unit.toml
+          --test-list nip05_verify="$RUNNER_TEMP/nip05_verify.txt"
+          --source crates/nostream-core/src/nip05.rs
+          --preview crates/nostream-core/spec/nip05.preview.yml
+
+      - name: Check the NIP-05 egress unit
+        run: >-
+          cargo run -p nostream-unit -- check crates/nostream-services/spec/nip05-egress.unit.toml
+          --test-list nostream-services="$RUNNER_TEMP/nip05-egress.txt"
+          --source crates/nostream-services/src/nip05_egress.rs
+          --preview crates/nostream-services/spec/nip05-egress.preview.yml
