@@ -280,6 +280,10 @@ jobs:
       # (checks.yml:242-243). The wait requires both pg_isready inside the container and a TCP
       # connect to 127.0.0.1:5433 from the runner, so a server that starts but never binds the
       # published port fails here with its logs, not later as a sqlx timeout.
+      # `pg_isready -h 127.0.0.1` is a TCP probe, not the default unix-socket one: initdb runs
+      # a temporary server with `listen_addresses=''` (docker-entrypoint.sh,
+      # `docker_temp_server_start`) that answers a socket probe before the real server binds,
+      # so only the TCP form says "accepting connections".
       - name: Start the TLS Postgres
         timeout-minutes: 5
         run: |
@@ -298,7 +302,7 @@ jobs:
             -p 127.0.0.1:5433:5432 postgres:16-alpine \
             -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key
           for i in $(seq 1 30); do
-            if docker exec parity-tls pg_isready -U postgres -d postgres >/dev/null 2>&1 \
+            if docker exec parity-tls pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1 \
                && (exec 3<>/dev/tcp/127.0.0.1/5433) 2>/dev/null; then
               exit 0
             fi
@@ -394,11 +398,21 @@ jobs:
         run: cargo tarpaulin --version
       # tarpaulin creates --output-dir itself (measured), but the report path is the
       # guard's contract and the mkdir costs one process.
+      # `--timeout 180` is not tuning around slow tests in general: tarpaulin's watchdog
+      # gives up after 60 s without a response from a test, and that default is what failed
+      # round 3, not a test. `import_cli`'s
+      # `an_unreachable_database_fails_and_claims_no_success` waits out a connection
+      # attempt and takes 60.01 s by design (run 48347570743: the plain `Tests` step shows
+      # libtest's "has been running for over 60 seconds", and under tarpaulin the watchdog
+      # fired 6 ms after that test's `ok` line, before the next test could answer). `audit`
+      # runs 55.52 s, so 60 s has no margin. The run was otherwise green — 30 test binaries,
+      # 30 profiles merged, zero failures — and `--workspace --all-features` is unchanged:
+      # every crate is measured, binaries included.
       - name: Coverage (lcov)
         run: |
           set -eu
           mkdir -p .coverage/rust
-          cargo tarpaulin --locked --engine llvm --workspace --all-features --out Lcov --output-dir .coverage/rust
+          cargo tarpaulin --locked --engine llvm --workspace --all-features --timeout 180 --out Lcov --output-dir .coverage/rust
       # The report existing is the gate. Without this step, a dropped `--out Lcov`, a
       # changed `--output-dir`, or a run that writes no report leaves the upload warning
       # instead of failing. `SF:` count, not "tests ran": nostream-scan runs 0 tests and
