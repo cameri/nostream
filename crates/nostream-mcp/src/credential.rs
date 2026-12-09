@@ -24,6 +24,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use nostream_storage::error::EscapedPath;
 use serde::Deserialize;
 
 use crate::error::McpError;
@@ -220,8 +221,12 @@ impl Credential {
 /// other write bits included — upgrade when a root-run mode has to refuse a file owned by another
 /// user, which needs a dependency this crate was not given`
 fn read_file(path: &Path) -> Result<Scopes, McpError> {
-    let location = format!("the admin token file {}", path.display());
-    let named = path.display().to_string();
+    // The path is operator-supplied (`--admin-token-file`), so it is escaped once here: a
+    // newline in a file name must not forge a line in the refusal, and invalid UTF-8 renders
+    // as `\xNN` rather than collapsing to one replacement character.
+    let escaped = EscapedPath(path).to_string();
+    let location = format!("the admin token file {escaped}");
+    let named = escaped;
     // Before the open: a FIFO's open blocks, so the type has to be known first.
     let kind = std::fs::metadata(path).map_err(|error| unreadable(&location, &error))?;
     if !kind.is_file() {
@@ -354,6 +359,29 @@ mod tests {
             text.capacity(),
             cap + 1,
             "the read reserves the bound once rather than growing to fit"
+        );
+    }
+
+    /// The token path is operator-supplied, so a file name carrying a newline renders escaped:
+    /// the refusal occupies one line and the escape is the single-backslash `\n` (#1453).
+    #[test]
+    fn an_unreadable_token_path_renders_one_line() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tok\nen");
+
+        let error = Credential::from_file(path).expect_err("a file that does not exist");
+        let rendered = error.to_string();
+        assert_eq!(rendered.lines().count(), 1, "{rendered:?}");
+        assert!(rendered.contains("the admin token file "), "{rendered:?}");
+        assert!(rendered.contains("tok\\nen"), "{rendered:?}");
+        assert!(rendered.contains("could not be read"), "{rendered:?}");
+        assert!(
+            !rendered.chars().any(char::is_control),
+            "no raw control character: {rendered:?}"
+        );
+        assert!(
+            !rendered.contains("tok\\\\nen"),
+            "the escape is not doubled: {rendered:?}"
         );
     }
 }

@@ -546,4 +546,30 @@ mod tests {
         assert!(moderation_action(&object(json!({"action": "ban-pubkey", "extra": 1}))).is_none());
         assert!(moderation_action(&object(json!({"action": "ban-pubkey", "pubkey": 7}))).is_none());
     }
+
+    /// The JSON body is the layer that must **not** escape as text: `path` and `message` stay
+    /// separate fields, so a newline is `serde_json`'s `\n` and not a doubled backslash (#1453).
+    #[test]
+    fn validation_body_keeps_a_newline_bearing_path_as_json_escaped_text() {
+        let body = validation_failed_body(&[nostream_config::Issue::new(
+            "eventStore.back\nend",
+            "Unknown setting key",
+        )]);
+
+        let text = serde_json::to_string(&body).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(
+            text.contains(r#""path":"eventStore.back\nend""#),
+            "the LF is the JSON escape: {text}"
+        );
+        assert!(
+            !text.contains(r#"eventStore.back\\nend"#),
+            "the text was not escaped before JSON: {text}"
+        );
+        assert_eq!(
+            body["issues"][0]["path"].as_str(),
+            Some("eventStore.back\nend"),
+            "the field carries the real LF"
+        );
+    }
 }

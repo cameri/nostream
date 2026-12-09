@@ -20,6 +20,7 @@ use nostream_core::nip05::Nip05Fetch;
 use nostream_core::random::{RandomSource, SystemRandom};
 use nostream_relay::limits::{Limiter, RateLimitConfig, RateLimiter, strategy_from_settings};
 use nostream_services::{HttpClient, ServiceStores};
+use nostream_storage::error::EscapedStr;
 use nostream_storage::repositories::EventPurgeCounts;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1085,7 +1086,13 @@ fn validate_merged(merged: &serde_yaml::Value, defaults: &serde_yaml::Value) -> 
 
 fn log_issues(issues: &[Issue]) {
     for issue in issues {
-        tracing::warn!(issue = %issue, "the settings document does not validate");
+        // The rendered finding is escaped once, here: an operator key carrying a newline must
+        // not forge a second line in the log (`Issue::Display` stays verbatim, ADR 0022 D4).
+        let rendered = issue.to_string();
+        tracing::warn!(
+            issue = %EscapedStr(&rendered),
+            "the settings document does not validate"
+        );
     }
 }
 

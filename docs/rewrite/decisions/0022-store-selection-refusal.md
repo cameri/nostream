@@ -83,9 +83,20 @@ store and dials no Postgres.
 
 ### D4 — The check path is unchanged, and why the refusal is not in `load`
 
-`--check` returns `InvalidSettings` before the refusal branch, so its exit code, its issue lines
-and its `settings invalid: {count} issues` are byte-identical to what it printed before this
-record, and it never prints the refusal line. A refusal in `load` was rejected: `run` maps a
+`--check` returns `InvalidSettings` before the refusal branch, so its exit code and its
+`settings invalid: {count} issues` line are unchanged, and it never prints the refusal line.
+
+Its finding lines are not `Display`'s bytes, though. `Issue::Display` writes `{path}: {message}`
+verbatim, and every writer that puts a finding on a human-facing stream renders it through
+`nostream_storage::error::EscapedStr`: the gate's own report (`crates/nostreamd/src/settings_gate.rs:42`)
+and the CLI's `config validate`. Control, line-separator and bidi characters are therefore
+escaped and a literal backslash is doubled, so a finding renders exactly as `Display` would only
+when the text carries none of those characters — and an operator-controlled key cannot forge a
+line. The JSON writers are the other layer and are unchanged: `validation_failed_body` and
+`post_settings_validate` keep `path` and `message` as separate strings, whose control characters
+are `serde_json`'s business.
+
+A refusal in `load` was rejected: `run` maps a
 `load` error to `DaemonError::Setup` (`crates/nostreamd/src/main.rs:120-121`), and every other
 error exits **1** (`crates/nostreamd/src/main.rs:106-109`), so `--check` would lose its exit-2
 contract. Detection belongs where the document is, the decision where the one gate is.

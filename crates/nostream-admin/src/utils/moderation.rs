@@ -13,6 +13,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 use nostream_config::{Issue, validate_document};
+use nostream_storage::error::EscapedStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -101,7 +102,7 @@ impl From<ModerationError> for AdminError {
             ModerationError::Validation(issues) => AdminError::Invalid(
                 issues
                     .iter()
-                    .map(|issue| issue.to_string())
+                    .map(|issue| EscapedStr(&issue.to_string()).to_string())
                     .collect::<Vec<String>>()
                     .join("; "),
             ),
@@ -530,6 +531,32 @@ mod tests {
         assert_eq!(
             written["limits"]["event"]["pubkey"]["blacklist"][0],
             serde_yaml::Value::String("ab".repeat(32))
+        );
+    }
+
+    /// The join renders each finding escaped, so an operator-controlled path cannot forge a
+    /// second line in the logged `AdminError` (#1453).
+    #[test]
+    fn a_validation_join_escapes_a_newline_bearing_path() {
+        let error = AdminError::from(ModerationError::Validation(vec![Issue::new(
+            "eventStore.back\nend",
+            "Unknown setting key",
+        )]));
+
+        let rendered = error.to_string();
+        assert_eq!(rendered.lines().count(), 1, "{rendered:?}");
+        assert!(
+            rendered.starts_with("admin request is invalid: "),
+            "{rendered:?}"
+        );
+        assert!(rendered.contains("eventStore.back\\nend"), "{rendered:?}");
+        assert!(
+            !rendered.contains("eventStore.back\\\\nend"),
+            "the escape is not doubled: {rendered:?}"
+        );
+        assert!(
+            !rendered.chars().any(char::is_control),
+            "no raw control character: {rendered:?}"
         );
     }
 }

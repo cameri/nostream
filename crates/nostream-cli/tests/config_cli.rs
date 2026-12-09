@@ -359,3 +359,75 @@ fn config_get_json_stays_a_scalar_for_an_untouched_key_in_a_discarded_document()
     assert_eq!(output.lines, ["268435456"]);
     assert_eq!(output.exit_code, 0);
 }
+
+/// A key carrying a newline renders as one physical line: `config validate` writes the finding
+/// through `EscapedStr`, so an operator-controlled key cannot forge a second line (#1453,
+/// ADR 0022 D4). The vector is two entries at base as well; the join is what a terminal shows.
+#[test]
+fn config_validate_escapes_a_newline_bearing_key() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "eventStore:\n  \"back\\nend\": lmdb\n",
+    )
+    .expect("write");
+    let output = config::validate(&workspace_root(), Some(directory.path()), None, &no_env())
+        .expect("validate");
+
+    assert_eq!(output.exit_code, 2);
+    assert_eq!(
+        output.lines.join("\n").lines().count(),
+        2,
+        "one finding plus the summary: {:?}",
+        output.lines
+    );
+    assert!(
+        output.lines[0].contains("eventStore.back\\nend"),
+        "the key is escaped: {:?}",
+        output.lines[0]
+    );
+    assert!(
+        !output.lines[0].contains("eventStore.back\\\\nend"),
+        "the escape is not doubled: {:?}",
+        output.lines[0]
+    );
+    assert!(
+        !output.lines[0].chars().any(char::is_control),
+        "no raw control character: {:?}",
+        output.lines[0]
+    );
+    assert_eq!(output.lines[1], "settings invalid: 1 issues");
+}
+
+/// ESC, an OSC-8 hyperlink and a bidi override in a key stay one line and arrive escaped: the
+/// predicate already covers them (#1453), so the discriminating assertion is the raw bytes'
+/// absence from stdout.
+#[test]
+fn config_validate_escapes_an_escape_and_bidi_bearing_key() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "eventStore:\n  \"back\\e]8;;http://evil.example\\e\\\\x\\u202E\": lmdb\n",
+    )
+    .expect("write");
+    let output = config::validate(&workspace_root(), Some(directory.path()), None, &no_env())
+        .expect("validate");
+
+    assert_eq!(output.exit_code, 2);
+    assert_eq!(
+        output.lines.join("\n").lines().count(),
+        2,
+        "one finding plus the summary: {:?}",
+        output.lines
+    );
+    let line = &output.lines[0];
+    assert!(!line.contains('\u{1b}'), "the ESC is escaped: {line:?}");
+    assert!(
+        !line.contains('\u{202e}'),
+        "the bidi mark is escaped: {line:?}"
+    );
+    assert!(
+        !line.chars().any(char::is_control),
+        "no raw control character: {line:?}"
+    );
+}
