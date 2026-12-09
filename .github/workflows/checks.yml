@@ -404,7 +404,7 @@ jobs:
       # with the owner read bit cleared (`0666 & ~0400 = 0266`), so tarpaulin's in-process
       # merger cannot open it and the whole report is lost. tarpaulin 0.38.1 has no `--skip`
       # flag of its own; it forwards every argument after `--` to each test binary
-      # (`src/config/mod.rs:349`, `src/process_handling/mod.rs:278-280`), so libtest's
+      # (`src/config/mod.rs:349`, `src/process_handling/mod.rs:281`), so libtest's
       # `--skip` drops that one test from every binary and nothing else. The product test
       # is not edited.
       # `--timeout 180` is kept as shipped. It answered a real watchdog (run 48347570743:
@@ -419,6 +419,11 @@ jobs:
       # changed `--output-dir`, or a run that writes no report leaves the upload warning
       # instead of failing. `SF:` count, not "tests ran": nostream-scan runs 0 tests and
       # still emits a record.
+      # The same step makes every `SF:` workspace-relative. tarpaulin writes the absolute
+      # path it compiled, and Coveralls answers "Nothing to report" (exit 1) for records
+      # outside the repository — measured on run 48354810183, 151 records, all absolute.
+      # The count check is the guard: a record that cannot be rewritten fails here rather
+      # than vanishing from the upload.
       - name: Coverage report exists
         run: |
           set -eu
@@ -426,22 +431,29 @@ jobs:
           files=$(grep -c '^SF:' .coverage/rust/lcov.info || true)
           echo "lcov records: $files"
           test "$files" -gt 0
+          prefixed=$(grep '^SF:' .coverage/rust/lcov.info | grep -c "^SF:$GITHUB_WORKSPACE/" || true)
+          if [ "$prefixed" -ne "$files" ]; then
+            echo "lcov has $((files - prefixed)) of $files records outside $GITHUB_WORKSPACE" >&2
+            exit 1
+          fi
+          sed "s|^SF:$GITHUB_WORKSPACE/|SF:|" .coverage/rust/lcov.info > .coverage/rust/lcov.rel.info
+          mv .coverage/rust/lcov.rel.info .coverage/rust/lcov.info
+          grep -m1 '^SF:' .coverage/rust/lcov.info
       - name: Upload the Rust coverage report
         uses: actions/upload-artifact@v4.6.2
         with:
           name: rust-coverage-lcov
           path: .coverage/rust/lcov.info
       # Non-parallel on purpose: the TS uploads are the parallel group the `post-tests` job
-      # closes. On a rust-only PR both TS jobs skip, so `post-tests` never runs; a
+      # closes. On a rust-only PR both TS jobs skip, so `post-tests` runs with nothing to
+      # close: its `parallel-finished` step is skipped; a
       # `parallel: true` Rust upload would then wait for a `parallel-finished` that no step
       # sends and leave its Coveralls build open. Uploading the complete build here avoids
-      # that. `base-path` because tarpaulin writes `SF:` as absolute paths; the CLI strips this
-      # prefix, which is what the llvm-cov report's relative paths did not need.
+      # that. No `base-path`: the records are already workspace-relative (see the guard step).
       - name: Coveralls
         uses: coverallsapp/github-action@v2.3.6
         with:
           path-to-lcov: ./.coverage/rust/lcov.info
-          base-path: ${{ github.workspace }}
           flag-name: Rust
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
