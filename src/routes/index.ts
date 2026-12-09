@@ -10,8 +10,14 @@ import { getReadyzRequestHandler } from '../handlers/request-handlers/get-readyz
 import { getTermsRequestHandler } from '../handlers/request-handlers/get-terms-request-handler'
 import invoiceRouter from './invoices'
 import subscriptionRouter from './subscriptions'
+import { adminAuthGateMiddleware, adminNip98Middleware } from '../handlers/request-handlers/admin-auth-middleware'
+import { adminEnabledMiddleware } from '../handlers/request-handlers/admin-enabled-middleware'
+import { adminRateLimitMiddleware } from '../handlers/request-handlers/admin-rate-limit-middleware'
+import { createPostNip86Controller } from '../factories/controllers/post-nip86-controller-factory'
+import { isNip86Request, nip86JsonBodyMiddleware } from '../handlers/request-handlers/nip86-json-body-middleware'
 import { rateLimiterMiddleware } from '../handlers/request-handlers/rate-limiter-middleware'
 import { hasExplicitNostrJsonAcceptHeader, rootRequestHandler } from '../handlers/request-handlers/root-request-handler'
+import { withAdminController } from '../handlers/request-handlers/with-admin-controller-request-handler'
 
 const router: Router = express.Router()
 
@@ -24,6 +30,17 @@ router.use((req, res, next) => {
 })
 
 router.get('/', rootRequestHandler)
+// NIP-86 relay management: a POST to the relay URL with its own content type. Any other POST to / is not served.
+router.post(
+  '/',
+  (request, _response, next) => (isNip86Request(request) ? next() : next('route')),
+  adminEnabledMiddleware,
+  adminRateLimitMiddleware,
+  adminAuthGateMiddleware,
+  nip86JsonBodyMiddleware,
+  adminNip98Middleware,
+  withAdminController(createPostNip86Controller),
+)
 // Liveness: process is running (always 200). Used for "is the container up?" checks.
 router.get('/healthz', getHealthRequestHandler)
 router.get('/privacy', getPrivacyRequestHandler)

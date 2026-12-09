@@ -8,6 +8,7 @@ import * as settingsFactory from '../../../../src/factories/settings-factory'
 import {
   adminAuthGateMiddleware,
   adminAuthMiddleware,
+  adminNip98Middleware,
 } from '../../../../src/handlers/request-handlers/admin-auth-middleware'
 import { AdminRequest } from '../../../../src/handlers/request-handlers/admin-json-body-middleware'
 import { getPublicKey, identifyEvent, signEvent } from '../../../../src/utils/event'
@@ -195,6 +196,16 @@ describe('adminAuthMiddleware', () => {
 
     expect(next).to.have.been.calledOnce
     expect(response.status).not.to.have.been.called
+  })
+
+  it('does not look at the session when only NIP-98 is asked for', async () => {
+    isRequestAuthenticated.resolves(true)
+
+    await adminNip98Middleware(mockRequest(), response as any, next)
+
+    expect(isRequestAuthenticated).not.to.have.been.called
+    expect(next).not.to.have.been.called
+    expect(response.status).to.have.been.calledWith(401)
   })
 
   it('rejects unauthenticated requests when NIP-98 is disabled', async () => {
