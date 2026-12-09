@@ -370,17 +370,6 @@ describe('PeeringInvoiceRepository', () => {
     expect(recording.queries).to.be.empty
   })
 
-  it('counts invoices in a budget window without a capped list', async () => {
-    const recording = createRecordingKnex()
-    const repository = new PeeringInvoiceRepository(recording.db)
-    recording.respondWith([{ received: '2', paid: '1', held: '1' }])
-
-    const counts = await repository.countInWindow(peerPubkey, now, new Date(now.getTime() + 60_000))
-
-    expect(counts).to.deep.equal({ received: 2, paid: 1, held: 1 })
-    expect(recording.queries[0].sql.toLowerCase()).to.include('filter (where status =')
-  })
-
   it('releases spend and reads budget rows', async () => {
     const recording = createRecordingKnex()
     const repository = new PeeringInvoiceRepository(recording.db)
@@ -393,6 +382,15 @@ describe('PeeringInvoiceRepository', () => {
 
     expect(rows[0].spentMsats).to.equal(500_000_000n)
     expect(recording.queries[1].sql).to.include('(scope, period_start) in')
+  })
+
+  it('does not query budgets when there is no window to read', async () => {
+    const recording = createRecordingKnex()
+    const repository = new PeeringInvoiceRepository(recording.db)
+
+    expect(await repository.listBudgets([])).to.deep.equal([])
+    expect(await repository.countInWindows([])).to.deep.equal(new Map())
+    expect(recording.queries).to.be.empty
   })
 
   it('counts many budget windows in one grouped query', async () => {
@@ -470,6 +468,7 @@ describe('PeeringInvoiceRepository', () => {
 
     expect(reserved).to.equal(250_000_000n)
     expect(recording.queries[0].sql.toLowerCase()).to.include('on conflict')
+    expect(recording.queries[0].sql).to.include('GREATEST(peering_budgets.period_end, EXCLUDED.period_end)')
     expect(recording.queries[0].sql).to.include('<=')
     expect(recording.queries[0].bindings).to.have.length(8)
     expect(recording.queries[0].bindings[6]).to.equal('1000000000')

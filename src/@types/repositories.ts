@@ -237,12 +237,6 @@ export interface IPeeringInvoiceRepository {
   releaseBudget(scope: string, periodStart: Date, amountMsats: bigint, client: DatabaseClient): Promise<void>
   /** Budget counters only for the windows being summarised, never the whole history. */
   listBudgets(windows: Pick<PeeringBudgetWindow, 'scope' | 'periodStart'>[]): Promise<PeeringBudgetUsage[]>
-  /** Invoice counts in one budget window, optionally for one peer. */
-  countInWindow(
-    peerPubkey: string | undefined,
-    start: Date,
-    end: Date,
-  ): Promise<PeeringInvoiceCounts>
   /** Invoice counts for many windows in one grouped query, keyed by scope. */
   countInWindows(windows: PeeringBudgetWindow[]): Promise<Map<string, PeeringInvoiceCounts>>
   /** Deletes budget windows older than `before`, returning the number removed. */

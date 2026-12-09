@@ -400,6 +400,23 @@ describe('MaintenanceWorker', () => {
         expect(peeringInvoiceRepository.pruneBudgets).to.have.been.calledOnce
       })
 
+      it('does not prune again within the same day', async () => {
+        await (worker as any).onSchedule()
+        await (worker as any).onSchedule()
+
+        expect(peeringInvoiceRepository.pruneBudgets).to.have.been.calledOnce
+      })
+
+      it('retries pruning after a failed attempt', async () => {
+        peeringInvoiceRepository.pruneBudgets.onFirstCall().rejects(new Error('database down'))
+        peeringInvoiceRepository.pruneBudgets.onSecondCall().resolves(0)
+
+        await (worker as any).onSchedule()
+        await (worker as any).onSchedule()
+
+        expect(peeringInvoiceRepository.pruneBudgets).to.have.been.calledTwice
+      })
+
       it('still finishes the pass when pruning old budgets fails', async () => {
         peeringInvoiceRepository.pruneBudgets.rejects(new Error('database down'))
 

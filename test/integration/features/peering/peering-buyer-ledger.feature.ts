@@ -117,6 +117,59 @@ When('the retention sweep runs with an active long budget window', async functio
   this.parameters.ledgerEndedBudget = await db('peering_budgets').where('scope', endedScope).first()
 })
 
+When(
+  'the buyer reserves a longer budget and then a shorter one and counts the window',
+  async function (this: World<Record<string, any>>) {
+    const db = getMasterDbClient()
+    const repository = new PeeringInvoiceRepository(db)
+    const suffix = randomBytes(8).toString('hex')
+    const peerPubkey = randomBytes(32).toString('hex')
+    const otherPeerPubkey = randomBytes(32).toString('hex')
+    const scope = `peer:${peerPubkey}`
+    const windowStart = new Date('2026-12-01T00:00:00.000Z')
+    const annualEnd = new Date(windowStart.getTime() + 365 * 86_400_000)
+    const windowEnd = new Date(windowStart.getTime() + 60 * 60_000)
+    const paymentHashes = [randomBytes(32).toString('hex'), randomBytes(32).toString('hex'), randomBytes(32).toString('hex'), randomBytes(32).toString('hex')]
+
+    this.parameters.ledgerDb = db
+    this.parameters.ledgerScopes = [scope]
+    this.parameters.ledgerPaymentHashes = paymentHashes
+
+    await db('peering_invoices').insert(
+      paymentHashes.map((paymentHash, index) => ({
+        payment_hash: paymentHash,
+        event_id: `event-${suffix}-${index}`,
+        peer_pubkey: Buffer.from(index === 3 ? otherPeerPubkey : peerPubkey, 'hex'),
+        bolt11: INVOICE,
+        amount_msats: '1000',
+        status: index === 0 || index === 3 ? PeeringInvoiceStatus.PAID : index === 1 ? PeeringInvoiceStatus.HELD : PeeringInvoiceStatus.RECEIVED,
+        created_at: new Date(windowStart.getTime() + 1_000 + index),
+      })),
+    )
+
+    await repository.reserveBudget(scope, windowStart, annualEnd, 600n, 10_000n, db)
+    await repository.reserveBudget(scope, windowStart, new Date(windowStart.getTime() + 86_400_000), 100n, 10_000n, db)
+
+    const [budget] = await repository.listBudgets([{ scope, periodStart: windowStart }])
+    const counts = await repository.countInWindows([
+      { scope, peerPubkey, periodStart: windowStart, periodEnd: windowEnd },
+      { scope: 'global', periodStart: windowStart, periodEnd: windowEnd },
+    ])
+
+    this.parameters.ledgerBudget = budget
+    this.parameters.ledgerWindowCounts = counts.get(scope)
+    this.parameters.ledgerGlobalCounts = counts.get('global')
+    this.parameters.ledgerAnnualEnd = annualEnd
+  },
+)
+
+Then('the budget keeps its annual end and the grouped counts are correct', function (this: World<Record<string, any>>) {
+  expect(this.parameters.ledgerBudget.spentMsats).to.equal(700n)
+  expect(this.parameters.ledgerBudget.periodEnd.getTime()).to.equal(this.parameters.ledgerAnnualEnd.getTime())
+  expect(this.parameters.ledgerWindowCounts).to.deep.equal({ received: 3, paid: 1, held: 1 })
+  expect(this.parameters.ledgerGlobalCounts).to.deep.equal({ received: 4, paid: 2, held: 1 })
+})
+
 Then('the active window is kept and only ended windows are pruned', function (this: World<Record<string, any>>) {
   expect(this.parameters.ledgerActiveBudget).to.not.equal(undefined)
   expect(String(this.parameters.ledgerActiveBudget.spent_msats)).to.equal('500000000')
@@ -164,10 +217,14 @@ After({ tags: '@peering-buyer-ledger' }, async function (this: World<Record<stri
   if (this.parameters.ledgerPaymentHash) {
     await db('peering_invoices').where('payment_hash', this.parameters.ledgerPaymentHash).delete()
   }
+  if (this.parameters.ledgerPaymentHashes?.length) {
+    await db('peering_invoices').whereIn('payment_hash', this.parameters.ledgerPaymentHashes).delete()
+  }
   if (this.parameters.ledgerScopes?.length) {
     await db('peering_budgets').whereIn('scope', this.parameters.ledgerScopes).delete()
   }
   this.parameters.ledgerDb = undefined
   this.parameters.ledgerScopes = []
   this.parameters.ledgerPaymentHash = undefined
+  this.parameters.ledgerPaymentHashes = undefined
 })
