@@ -177,7 +177,7 @@ the board item's Actual Cost filled. It is written down here; it has not been ru
 
 **What blocks it, measured.** At 2026-12-09T14:01Z the mesh listed no `Ada` and no `tauceti`
 peer, one minute before the job that wrote this page was cut. The reproducible check for a
-later job is one `flock_discover`. Her host's last recorded contact is 2026-10-20T02:40–02:48Z,
+later job is one `flock_discover`. Her host's last recorded contact is 2026-10-20T02:40–02:44Z,
 the timestamps [#871](https://github.com/cameri/nostream/issues/871) carries. And the
 operator's gate stands: touching that host waits on the operator's word that the runbook is
 agreed with her, and no such word is on the record. A peer answering is not the gate; the gate
