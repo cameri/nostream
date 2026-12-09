@@ -243,6 +243,10 @@ echo "== containers (bound to $PARITY_BIND, per-run credentials)"
 # alternative, chmod 644 on a copy, is not one PostgreSQL accepts either — it refuses a key
 # with group or world access and the server exits. Running as this uid with its own PGDATA
 # on a bind keeps the key strict and the image unchanged.
+#
+# The CI twin of this server is the `Start the TLS Postgres` step in
+# `.github/workflows/checks.yml`: same image, uid and `ssl=on` flags, but a RUNNER_TEMP
+# directory, a published 127.0.0.1 port and a TCP readiness probe. Edit the two together.
 mkdir -p "$tls_dir/certs" "$tls_dir/pgdata"
 chmod 755 "$tls_dir" "$tls_dir/certs"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \

@@ -24,6 +24,12 @@ on:
       - '.github/workflows/audit.yml'
   workflow_dispatch:
 
+# Same shape as checks.yml: a burst of lockfile pushes (and the post-merge push) supersedes
+# the run it replaces instead of queueing a second ~38 s audit.
+concurrency:
+  group: '${{ github.workflow }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}'
+  cancel-in-progress: true
+
 jobs:
   audit:
     name: cargo-deny

@@ -7,12 +7,29 @@
 
 [advisories]
 db-urls = ["https://github.com/rustsec/advisory-db"]
+# cargo-deny 0.22.3 defaults both of these to "workspace": an advisory is reported only when
+# one of the affected crate's *direct* dependents is a workspace member, and every crate
+# reached deeper in the graph is skipped with no diagnostic (src/advisories.rs:137-155,
+# src/advisories/cfg.rs:290-291,455-456). "all" reports every crate in the graph, which is
+# what a policy that calls itself a dependency audit claims to do.
+unmaintained = "all"
+unsound = "all"
 ignore = [
   # chrono 0.4.45 is unmaintained and the advisory says no safe upgrade exists. Accepted
   # 2026-12-09; the expiry makes the acceptance lapse, so the next audit review (2027-03-01)
-  # must re-decide rather than inherit a permanent silence. The follow-up issue owns the
-  # replacement; delete this entry with it.
+  # must re-decide rather than inherit a permanent silence. A follow-up issue to be filed
+  # from #1208 owns the replacement; delete this entry with it.
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and no safe upgrade exists; accepted 2026-12-09, re-check 2027-03-01", expiry = "2027-03-01" },
+  # bincode 1.3.3 reaches both locks through heed-types 0.20.1 (heed -> nostream-storage). The
+  # advisory has patched = []: the team ceased development and calls 1.3.3 complete, so no
+  # upgrade retires it and replacing heed's metadata codec is not this row. Accepted
+  # 2026-12-09 until 2027-03-01; a follow-up to be filed from #1208 owns the replacement.
+  { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 is unmaintained via heed-types and has no patched release; accepted 2026-12-09, re-check 2027-03-01", expiry = "2027-03-01" },
+  # unsafe-libyaml 0.2.11 reaches both locks through serde_yaml 0.9.34+deprecated, which six
+  # workspace crates still use. The upstream repository is archived and patched = [], so no
+  # upgrade retires it; moving off serde_yaml is follow-up work to be filed from #1208.
+  # Accepted 2026-12-09 until 2027-03-01.
+  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml 0.2.11 is unmaintained via serde_yaml and has no patched release; accepted 2026-12-09, re-check 2027-03-01", expiry = "2027-03-01" },
 ]
 
 [licenses]
