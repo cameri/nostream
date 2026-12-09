@@ -34,6 +34,7 @@ describe('MaintenanceWorker', () => {
   let notificationDeliveryLogRepository: any
   let notificationOutboxRepository: any
   let peeringBillingService: { processLifecycle: Sinon.SinonStub; handleInvoiceExpired: Sinon.SinonStub }
+  let peeringInvoiceRepository: { pruneBudgets: Sinon.SinonStub }
   let verifyStub: Sinon.SinonStub
 
   const pendingInvoice = {
@@ -116,6 +117,10 @@ describe('MaintenanceWorker', () => {
       handleInvoiceExpired: sandbox.stub().resolves(),
     }
 
+    peeringInvoiceRepository = {
+      pruneBudgets: sandbox.stub().resolves(0),
+    }
+
     // Prevent real timeouts and randomized per-invoice delays.
     sandbox.stub(misc, 'delayMs').resolves()
 
@@ -131,6 +136,7 @@ describe('MaintenanceWorker', () => {
       undefined,
       undefined,
       peeringBillingService as any,
+      peeringInvoiceRepository as any,
     )
   })
 
@@ -376,6 +382,47 @@ describe('MaintenanceWorker', () => {
         await (worker as any).onSchedule()
 
         expect(peeringBillingService.processLifecycle).to.have.been.calledOnce
+      })
+
+      it('prunes old peering budget windows once per pass', async () => {
+        await (worker as any).onSchedule()
+
+        expect(peeringInvoiceRepository.pruneBudgets).to.have.been.calledOnce
+        const cutoff = peeringInvoiceRepository.pruneBudgets.firstCall.args[0] as Date
+        expect(Date.now() - cutoff.getTime()).to.be.closeTo(90 * 86_400_000, 5_000)
+      })
+
+      it('still prunes when payments are disabled', async () => {
+        settingsState.payments = { enabled: false } as any
+
+        await (worker as any).onSchedule()
+
+        expect(peeringInvoiceRepository.pruneBudgets).to.have.been.calledOnce
+      })
+
+      it('does not prune again within the same day', async () => {
+        await (worker as any).onSchedule()
+        await (worker as any).onSchedule()
+
+        expect(peeringInvoiceRepository.pruneBudgets).to.have.been.calledOnce
+      })
+
+      it('retries pruning after a failed attempt', async () => {
+        peeringInvoiceRepository.pruneBudgets.onFirstCall().rejects(new Error('database down'))
+        peeringInvoiceRepository.pruneBudgets.onSecondCall().resolves(0)
+
+        await (worker as any).onSchedule()
+        await (worker as any).onSchedule()
+
+        expect(peeringInvoiceRepository.pruneBudgets).to.have.been.calledTwice
+      })
+
+      it('still finishes the pass when pruning old budgets fails', async () => {
+        peeringInvoiceRepository.pruneBudgets.rejects(new Error('database down'))
+
+        await (worker as any).onSchedule()
+
+        expect(maintenanceService.clearOldEvents).to.have.been.calledOnce
       })
 
       it('still finishes the pass when the peering lifecycle fails', async () => {

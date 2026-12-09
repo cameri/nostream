@@ -91,7 +91,7 @@ describe('PeeringBuyerService', () => {
       reserveBudget: sandbox.stub().resolves(250_000_000n),
       releaseBudget: sandbox.stub().resolves(),
       listBudgets: sandbox.stub().resolves([]),
-      countInWindow: sandbox.stub().resolves({ received: 0, paid: 0, held: 0 }),
+      countInWindows: sandbox.stub().resolves(new Map()),
     }
 
     paymentsService = {
@@ -885,9 +885,70 @@ describe('PeeringBuyerService', () => {
     )
   })
 
+  it('returns no summaries when no budget is configured', async () => {
+    settings.peering!.autoPay!.globalBudget = undefined
+    settings.peering!.peers![0].budget = undefined
+
+    expect(await service.budgetSummary(now)).to.deep.equal([])
+    expect(invoiceRepository.listBudgets).not.to.have.been.called
+    expect(invoiceRepository.countInWindows).not.to.have.been.called
+  })
+
+  it('uses zeros when a grouped count has no row for a window', async () => {
+    invoiceRepository.countInWindows.resolves(new Map())
+    invoiceRepository.listBudgets.resolves([])
+
+    const [summary] = await service.budgetSummary(now)
+
+    expect(summary).to.include({ received: 0, paid: 0, held: 0, spentMsats: 0n })
+  })
+
+  it('summarizes peers with different periods in one grouped count', async () => {
+    const monthly = peeringBudgetWindow(now, 2592000)
+    const daily = peeringBudgetWindow(now, 86_400)
+    const otherPeer = 'c'.repeat(64)
+    settings.peering!.peers!.push({
+      pubkey: otherPeer,
+      relayUrl: 'wss://other.example.com',
+      budget: { amount: 500_000, unit: 'msats', period: 86_400 },
+    })
+    invoiceRepository.countInWindows.resolves(
+      new Map([
+        ['global', { received: 4, paid: 2, held: 1 }],
+        [`peer:${PEER}`, { received: 3, paid: 1, held: 1 }],
+        [`peer:${otherPeer}`, { received: 1, paid: 1, held: 0 }],
+      ]),
+    )
+    invoiceRepository.listBudgets.resolves([
+      { scope: 'global', periodStart: monthly.start, periodEnd: monthly.end, spentMsats: 200_000_000n },
+      { scope: `peer:${PEER}`, periodStart: monthly.start, periodEnd: monthly.end, spentMsats: 250_000_000n },
+      { scope: `peer:${otherPeer}`, periodStart: daily.start, periodEnd: daily.end, spentMsats: 100_000n },
+    ])
+
+    const summaries = await service.budgetSummary(now)
+
+    expect(invoiceRepository.countInWindows).to.have.been.calledOnce
+    expect(invoiceRepository.listBudgets).to.have.been.calledWith([
+      { scope: 'global', periodStart: monthly.start },
+      { scope: `peer:${PEER}`, periodStart: monthly.start },
+      { scope: `peer:${otherPeer}`, periodStart: daily.start },
+    ])
+    expect(summaries.find((summary) => summary.peerPubkey === otherPeer)).to.include({
+      received: 1,
+      paid: 1,
+      held: 0,
+      spentMsats: 100_000n,
+    })
+  })
+
   it('summarizes per-peer and global budget spend', async () => {
     const window = peeringBudgetWindow(now, 2592000)
-    invoiceRepository.countInWindow.resolves({ received: 2, paid: 1, held: 1 })
+    invoiceRepository.countInWindows.resolves(
+      new Map([
+        [`peer:${PEER}`, { received: 2, paid: 1, held: 1 }],
+        ['global', { received: 2, paid: 1, held: 1 }],
+      ]),
+    )
     invoiceRepository.listBudgets.resolves([
       { scope: `peer:${PEER}`, periodStart: window.start, periodEnd: window.end, spentMsats: 250_000_000n },
       { scope: 'global', periodStart: window.start, periodEnd: window.end, spentMsats: 250_000_000n },
@@ -906,5 +967,10 @@ describe('PeeringBuyerService', () => {
       held: 1,
     })
     expect(globalSummary?.remainingMsats).to.equal(9_750_000_000n)
+    expect(invoiceRepository.countInWindows).to.have.been.calledOnce
+    expect(invoiceRepository.listBudgets).to.have.been.calledWith([
+      { scope: 'global', periodStart: window.start },
+      { scope: `peer:${PEER}`, periodStart: window.start },
+    ])
   })
 })

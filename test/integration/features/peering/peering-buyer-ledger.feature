@@ -8,3 +8,11 @@ Feature: Buyer invoice ledger
   Scenario: A duplicate hash from another peer is not another sighting
     When the buyer ingests one invoice and then the same hash from a different peer
     Then the ledger keeps the first peer's row with one sighting
+
+  Scenario: Retention keeps a long budget window that has not ended
+    When the retention sweep runs with an active long budget window
+    Then the active window is kept and only ended windows are pruned
+
+  Scenario: Budget windows keep the longest end and count in one grouped query
+    When the buyer reserves a longer budget and then a shorter one and counts the window
+    Then the budget keeps its annual end and the grouped counts are correct

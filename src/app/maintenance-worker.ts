@@ -7,6 +7,7 @@ import { Nip05Verification } from '../@types/nip05'
 import { OperatorNotificationEventType } from '../@types/operator-notifications'
 import {
   INip05VerificationRepository,
+  IPeeringInvoiceRepository,
   INotificationDeliveryLogRepository,
   INotificationOutboxRepository,
 } from '../@types/repositories'
@@ -38,6 +39,10 @@ const NIP05_REVERIFICATION_BATCH_SIZE = 50
 const CLEAR_OLD_EVENTS_TIMEOUT_MS = 5000
 
 const logger = createLogger('maintenance-worker')
+
+/** Keep a few periods of budget history; the admin path only reads current windows. */
+export const PEERING_BUDGET_RETENTION_MS = 90 * 86_400_000
+export const PEERING_BUDGET_PRUNE_INTERVAL_MS = 24 * 60 * 60_000
 
 const isNotFoundError = (error: unknown): boolean => (error as any)?.response?.status === 404
 
@@ -100,6 +105,8 @@ export class MaintenanceWorker implements IRunnable {
    * not starve the ones behind them.
    */
   private retryPeeringInvoiceOffset = 0
+  /** Retention deletes are cheap but not free; once a day is enough. */
+  private lastPeeringBudgetPruneAt = 0
 
   public constructor(
     private readonly process: NodeJS.Process,
@@ -113,6 +120,7 @@ export class MaintenanceWorker implements IRunnable {
     private readonly opsCache?: ICacheAdapter,
     private readonly subscriptionService?: ISubscriptionService,
     private readonly peeringBillingService?: IPeeringBillingService,
+    private readonly peeringInvoiceRepository?: IPeeringInvoiceRepository,
   ) {
     this.process
       .on('SIGINT', this.onExit.bind(this))
@@ -184,6 +192,8 @@ export class MaintenanceWorker implements IRunnable {
 
     await this.processNip05Reverifications(currentSettings)
     await this.processNotificationOutbox()
+    // Retention is independent of whether billing is currently enabled.
+    await this.prunePeeringBudgets()
 
     if (!path(['payments', 'enabled'], currentSettings)) {
       await clearOldEventsPromise
@@ -359,6 +369,28 @@ export class MaintenanceWorker implements IRunnable {
       }
     } catch (error) {
       logger.error('Unable to process peering billing', error)
+    }
+  }
+
+  private async prunePeeringBudgets(): Promise<void> {
+    if (!this.peeringInvoiceRepository) {
+      return
+    }
+
+    const now = Date.now()
+    if (now - this.lastPeeringBudgetPruneAt < PEERING_BUDGET_PRUNE_INTERVAL_MS) {
+      return
+    }
+
+    try {
+      const before = new Date(now - PEERING_BUDGET_RETENTION_MS)
+      const deleted = await this.peeringInvoiceRepository.pruneBudgets(before)
+      this.lastPeeringBudgetPruneAt = now
+      if (deleted > 0) {
+        logger('pruned %d old peering budget window(s)', deleted)
+      }
+    } catch (error) {
+      logger.error('Unable to prune old peering budget windows', error)
     }
   }
 

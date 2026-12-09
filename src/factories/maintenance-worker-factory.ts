@@ -10,6 +10,7 @@ import { MaintenanceWorker } from '../app/maintenance-worker'
 import { NotificationDeliveryLogRepository } from '../repositories/notification-delivery-log-repository'
 import { NotificationOutboxRepository } from '../repositories/notification-outbox-repository'
 import { Nip05VerificationRepository } from '../repositories/nip05-verification-repository'
+import { PeeringInvoiceRepository } from '../repositories/peering-invoice-repository'
 
 export const maintenanceWorkerFactory = () => {
   const dbClient = getMasterDbClient()
@@ -28,5 +29,6 @@ export const maintenanceWorkerFactory = () => {
     createAdminOpsCacheAdapter(),
     createSubscriptionService(),
     createPeeringBillingService(),
+    new PeeringInvoiceRepository(dbClient),
   )
 }

@@ -303,7 +303,9 @@ even while lapsed, but cannot read the feed.
 Billing state is stored in `peering_payments`, one row per peer and direction
 (`sell` here; `buy` is reserved for the paying side). `GET /admin/peering`
 merges it with the sync and request rows, showing status, access end, the open
-invoice and the last processor error.
+invoice and the last processor error. Budget counters are kept only for recent
+windows: the admin summary reads the current window for each configured budget
+and the maintenance worker prunes windows older than 90 days.
 
 ## Buying side: auto-pay and budgets
 
