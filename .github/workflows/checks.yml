@@ -444,18 +444,25 @@ jobs:
         with:
           name: rust-coverage-lcov
           path: .coverage/rust/lcov.info
-      # Non-parallel on purpose: the TS uploads are the parallel group the `post-tests` job
-      # closes. On a rust-only PR both TS jobs skip, so `post-tests` runs with nothing to
-      # close: its `parallel-finished` step is skipped; a
-      # `parallel: true` Rust upload would then wait for a `parallel-finished` that no step
-      # sends and leave its Coveralls build open. Uploading the complete build here avoids
-      # that. No `base-path`: the records are already workspace-relative (see the guard step).
-      - name: Coveralls
-        uses: coverallsapp/github-action@v2.3.6
-        with:
-          path-to-lcov: ./.coverage/rust/lcov.info
-          flag-name: Rust
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+      # No Coveralls upload, and the reason is measured rather than preferred. Coveralls keeps
+      # one build per workflow run: the TS uploads are its parallel group and `post-tests`
+      # closes it with `parallel-finished`. An upload from this job arrives after the close and
+      # is refused — run 48359396514: "Can't add a job to a build that is already closed"
+      # (HTTP 422), the same build carrying the TS jobs; with absolute `SF:` paths it answered
+      # "Nothing to report" instead (run 48354810183). Joining the parallel group would mean
+      # this job's 12 minutes gate `post-tests`, and a second build needs its own service id,
+      # which is a Coveralls decision, not this row's. The report is measured, guarded and
+      # uploaded as an artifact; the total is in the job summary. See #1465.
+      - name: Coverage summary
+        run: |
+          set -eu
+          awk -F: '
+            /^LF:/ { lf += $2 }
+            /^LH:/ { lh += $2 }
+            END {
+              if (lf == 0) { print "no lines found in lcov" > "/dev/stderr"; exit 1 }
+              printf "lines: %d/%d (%.2f%%)\n", lh, lf, 100 * lh / lf
+            }' .coverage/rust/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
 
   kani-proofs:
     name: Kani proofs
