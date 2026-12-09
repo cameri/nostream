@@ -158,6 +158,7 @@ pub struct InMemoryEventRepository {
     fail_count: AtomicBool,
     fail_queries: AtomicBool,
     fail_delete: AtomicBool,
+    fail_find_stored: AtomicBool,
     fail_reads: AtomicBool,
     page_bound: std::sync::atomic::AtomicU64,
     search_rule: Mutex<Option<SearchRule>>,
@@ -380,6 +381,11 @@ impl InMemoryEventRepository {
     /// Makes both soft deletes fail.
     pub fn fail_delete(&self) {
         self.fail_delete.store(true, Ordering::SeqCst);
+    }
+
+    /// Makes `find_stored` answer an error before it looks at a row.
+    pub fn fail_find_stored(&self) {
+        self.fail_find_stored.store(true, Ordering::SeqCst);
     }
 
     /// Soft-deletes every live row matching `predicate`, returning how many it touched.
@@ -754,6 +760,12 @@ impl EventRepository for InMemoryEventRepository {
     /// The recorded rows, by exact id, ungated: this double applies no NIP-56 rule at all.
     fn find_stored<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<EventRecord>> {
         Box::pin(async move {
+            if self.fail_find_stored.load(Ordering::SeqCst) {
+                return Err(StorageError::InvalidArgument {
+                    message: "in-memory double: find_stored failed",
+                });
+            }
+
             Ok(self
                 .records
                 .lock()

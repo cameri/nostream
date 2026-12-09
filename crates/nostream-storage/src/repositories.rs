@@ -665,10 +665,12 @@ pub trait EventRepository: Send + Sync {
     /// Loads one row by exact id **without the NIP-56 gate**, deleted or not, hidden or not.
     ///
     /// The gate has always been a *read's*: `find_by_filters` drops a row an actionable report
-    /// names (`lmdb/events.rs`'s `reported`), which is what a REQ must not see. A delete is not a
-    /// read of that kind — it must be able to delete what a moderator just hid — so this one
-    /// exact-id lookup skips the gate, and **only the delete path may call it**. Every reader
-    /// that answers a client keeps the gated path.
+    /// names (`lmdb/events.rs`'s `reported`), which is what a REQ must not see. Two callers are
+    /// not that read. A delete must be able to delete what a moderator just hid. The membership
+    /// publisher compares the relay's own kind-13534 row against the member list it derived,
+    /// and that comparison is not a client read either: it answers no REQ, it compares an event
+    /// the relay signed, and a row a client must not see is still the right row to compare.
+    /// Every reader that answers a client keeps the gated path.
     fn find_stored<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<EventRecord>>;
 
     /// The row that holds `(author, kind)`'s replaceable slot as `(created_at, event_id)`.

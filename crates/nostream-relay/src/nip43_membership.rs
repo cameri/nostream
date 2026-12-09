@@ -2,7 +2,8 @@
 //!
 //! One replaceable event lists every admitted, not-vanished member and is signed with the
 //! relay's own key. A successful join, leave or vanish publishes it after the membership write
-//! and before that request's `OK`, so a refresh never fails the request. There is no timer and
+//! and before that request's `OK`, so a refresh never fails the request. A publish whose derived
+//! member list equals the stored list's writes and broadcasts nothing. There is no timer and
 //! no boot publish: v3 has neither, and the stored event is served by an ordinary REQ until the
 //! next membership change replaces it.
 
@@ -10,7 +11,9 @@ use std::sync::Arc;
 
 use nostream_core::Kind;
 use nostream_core::nip19;
-use nostream_core::nip43::{MAX_MEMBERSHIP_LIST_ENTRIES, build_membership_list_event};
+use nostream_core::nip43::{
+    MAX_MEMBERSHIP_LIST_ENTRIES, build_membership_list_event, membership_list_tags_match,
+};
 use nostream_storage::repositories::EventRecord;
 
 use crate::handlers::HandlerContext;
@@ -112,6 +115,24 @@ pub async fn publish_membership_list(context: &HandlerContext) {
             return;
         }
     };
+
+    // A publish whose derived list is the stored list's writes and broadcasts nothing. The
+    // comparison reads the slot's row because the slot carries no tags, and every state the
+    // guard cannot prove equal — an absent slot, a missing or soft-deleted row, a read error —
+    // falls through to publish: a read that only decides whether to skip must never become a
+    // new reason for a membership change not to land.
+    if let Some(item) = stored.as_ref() {
+        match context.stores.events.find_stored(&item.event_id).await {
+            Ok(Some(record))
+                if record.deleted_at.is_none()
+                    && membership_list_tags_match(&record.event.tags, members) =>
+            {
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => warn!("unable to publish the membership list: {error}"),
+        }
+    }
 
     let now = context.now_secs();
     let created_at = stored.map_or(now, |item| now.max(item.created_at.saturating_add(1)));
