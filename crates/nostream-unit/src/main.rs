@@ -60,14 +60,14 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Failure> {
     match cli.command {
         Command::Check {
-            unit,
+            unit: unit_path,
             test_list,
             source,
             preview,
         } => {
-            let unit = load_unit(&unit)?;
+            let unit = load_unit(&unit_path)?;
             let lists = parse_lists(&test_list)?;
-            let report = check(&unit, &lists, &source, &preview)?;
+            let report = check(&unit, &unit_path, &lists, &source, &preview)?;
 
             for warning in &report.warnings {
                 eprintln!("unit-check: {warning}");

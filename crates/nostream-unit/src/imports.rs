@@ -1,0 +1,393 @@
+//! Reading a module's `use` lines.
+//!
+//! Two things make a naive line scan wrong, and both are the failure mode this
+//! checker exists for: a grouped import (`use nostream_config::{settings::X};`)
+//! hides a path behind a brace, and a `use` inside a comment or a string is not
+//! an import at all. [`blank`] replaces comment and string contents with spaces
+//! while keeping every newline, so line numbers still point at the file; [`expand`]
+//! turns one use tree into the full paths it imports.
+
+/// A copy of `text` where every comment and every string or char literal body is
+/// spaces. Newlines are preserved, so byte positions and line numbers still match
+/// the source this came from.
+pub fn blank(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+
+    while index < characters.len() {
+        let character = characters[index];
+
+        if character == '/' && characters.get(index + 1) == Some(&'/') {
+            let end = line_end(&characters, index);
+            blank_range(&characters, index, end, &mut out);
+            index = end;
+        } else if character == '/' && characters.get(index + 1) == Some(&'*') {
+            let end = block_end(&characters, index);
+            blank_range(&characters, index, end, &mut out);
+            index = end;
+        } else if let Some((quotes, hashes)) = raw_start(&characters, index) {
+            let end = raw_end(&characters, quotes, hashes);
+            blank_range(&characters, index, end, &mut out);
+            index = end;
+        } else if character == '"' {
+            let end = string_end(&characters, index + 1);
+            blank_range(&characters, index, end, &mut out);
+            index = end;
+        } else if character == '\'' {
+            match char_literal_end(&characters, index) {
+                Some(end) => {
+                    blank_range(&characters, index, end, &mut out);
+                    index = end;
+                }
+                None => {
+                    out.push(character);
+                    index += 1;
+                }
+            }
+        } else {
+            out.push(character);
+            index += 1;
+        }
+    }
+
+    out
+}
+
+fn blank_range(characters: &[char], start: usize, end: usize, out: &mut String) {
+    for character in &characters[start..end] {
+        out.push(if *character == '\n' { '\n' } else { ' ' });
+    }
+}
+
+fn line_end(characters: &[char], start: usize) -> usize {
+    let mut index = start + 2;
+
+    while index < characters.len() && characters[index] != '\n' {
+        index += 1;
+    }
+
+    index
+}
+
+fn block_end(characters: &[char], start: usize) -> usize {
+    let mut index = start + 2;
+    let mut depth = 1;
+
+    while index < characters.len() {
+        if characters[index] == '/' && characters.get(index + 1) == Some(&'*') {
+            depth += 1;
+            index += 2;
+        } else if characters[index] == '*' && characters.get(index + 1) == Some(&'/') {
+            depth -= 1;
+            index += 2;
+
+            if depth == 0 {
+                break;
+            }
+        } else {
+            index += 1;
+        }
+    }
+
+    index
+}
+
+/// The index of the opening quote and the number of `#`s, for `r"…"`, `r#"…"#`,
+/// `br"…"` and their `#` forms.
+fn raw_start(characters: &[char], start: usize) -> Option<(usize, usize)> {
+    let mut index = start;
+
+    if characters.get(index) == Some(&'b') {
+        index += 1;
+    }
+
+    if characters.get(index) != Some(&'r') {
+        return None;
+    }
+
+    index += 1;
+    let mut hashes = 0;
+
+    while characters.get(index) == Some(&'#') {
+        hashes += 1;
+        index += 1;
+    }
+
+    if characters.get(index) == Some(&'"') {
+        Some((index, hashes))
+    } else {
+        None
+    }
+}
+
+fn raw_end(characters: &[char], quotes: usize, hashes: usize) -> usize {
+    let mut index = quotes + 1;
+
+    while index < characters.len() {
+        if characters[index] == '"' {
+            let mut closed = true;
+
+            for offset in 1..=hashes {
+                if characters.get(index + offset) != Some(&'#') {
+                    closed = false;
+                    break;
+                }
+            }
+
+            if closed {
+                return index + 1 + hashes;
+            }
+        }
+
+        index += 1;
+    }
+
+    characters.len()
+}
+
+fn string_end(characters: &[char], start: usize) -> usize {
+    let mut index = start;
+
+    while index < characters.len() {
+        match characters[index] {
+            '\\' => index += 2,
+            '"' => return index + 1,
+            _ => index += 1,
+        }
+    }
+
+    characters.len()
+}
+
+/// The end of a char literal, or `None` when the `'` opens a lifetime (`'a`).
+fn char_literal_end(characters: &[char], start: usize) -> Option<usize> {
+    match characters.get(start + 1) {
+        Some(&'\\') => {
+            let mut index = start + 2;
+
+            while index < characters.len() {
+                if characters[index] == '\'' {
+                    return Some(index + 1);
+                }
+
+                index += 1;
+            }
+
+            None
+        }
+        Some(_) if characters.get(start + 2) == Some(&'\'') => Some(start + 3),
+        _ => None,
+    }
+}
+
+/// Expand one use tree (`foo::{bar, baz::qux as q, *}`) into full paths.
+pub fn expand(body: &str) -> Vec<Vec<String>> {
+    let body = body.trim_start().trim_start_matches("::");
+    let mut parser = Parser {
+        characters: body.chars().collect(),
+        position: 0,
+    };
+    let mut paths = Vec::new();
+    parser.tree(&[], &mut paths);
+    paths
+}
+
+struct Parser {
+    characters: Vec<char>,
+    position: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<char> {
+        self.characters.get(self.position).copied()
+    }
+
+    fn eat(&mut self, character: char) -> bool {
+        if self.peek() == Some(character) {
+            self.position += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn starts_with(&self, text: &str) -> bool {
+        let characters: Vec<char> = text.chars().collect();
+
+        self.characters.len() - self.position >= characters.len()
+            && self.characters[self.position..]
+                .iter()
+                .zip(&characters)
+                .all(|(actual, expected)| actual == expected)
+    }
+
+    fn skip_space(&mut self) {
+        while self.peek().is_some_and(char::is_whitespace) {
+            self.position += 1;
+        }
+    }
+
+    fn identifier(&mut self) -> Option<String> {
+        let start = self.position;
+
+        while self
+            .peek()
+            .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
+        {
+            self.position += 1;
+        }
+
+        (self.position > start).then(|| self.characters[start..self.position].iter().collect())
+    }
+
+    fn tree(&mut self, prefix: &[String], out: &mut Vec<Vec<String>>) {
+        self.skip_space();
+
+        if self.eat('{') {
+            loop {
+                self.skip_space();
+
+                if self.eat('}') || self.peek().is_none() {
+                    break;
+                }
+
+                self.tree(prefix, out);
+                self.skip_space();
+
+                if self.eat(',') {
+                    continue;
+                }
+
+                if self.eat('}') || self.peek().is_none() {
+                    break;
+                }
+
+                // Not a separator this parser knows: consume one character rather
+                // than loop forever on malformed input.
+                self.position += 1;
+            }
+
+            return;
+        }
+
+        let mut local: Vec<String> = Vec::new();
+
+        loop {
+            self.skip_space();
+
+            if self.eat('*') {
+                local.push("*".to_owned());
+            } else if let Some(identifier) = self.identifier() {
+                local.push(identifier);
+            } else {
+                break;
+            }
+
+            self.skip_space();
+
+            if self.starts_with("::") {
+                self.position += 2;
+                self.skip_space();
+
+                if self.peek() == Some('{') {
+                    let mut nested = prefix.to_vec();
+                    nested.extend(local);
+                    self.tree(&nested, out);
+                    return;
+                }
+
+                continue;
+            }
+
+            break;
+        }
+
+        self.skip_space();
+
+        if self.starts_with("as") {
+            let after = self.characters.get(self.position + 2).copied();
+            let boundary = after.is_none_or(|character| {
+                character.is_whitespace() || character == ',' || character == '}'
+            });
+
+            if boundary {
+                self.position += 2;
+                self.skip_space();
+                self.identifier();
+            }
+        }
+
+        if local.is_empty() {
+            return;
+        }
+
+        let mut full = prefix.to_vec();
+        full.extend(local);
+
+        match full.last().map(String::as_str) {
+            Some("self") | Some("*") => {
+                full.pop();
+            }
+            _ => {}
+        }
+
+        if !full.is_empty() {
+            out.push(full);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::{blank, expand};
+
+    fn paths(body: &str) -> Vec<String> {
+        expand(body)
+            .into_iter()
+            .map(|path| path.join("::"))
+            .collect()
+    }
+
+    #[test]
+    fn a_grouped_path_keeps_every_segment() {
+        assert_eq!(
+            paths("nostream_config::{settings::Nip05Settings}"),
+            ["nostream_config::settings::Nip05Settings"]
+        );
+    }
+
+    #[test]
+    fn a_leading_group_is_expanded() {
+        assert_eq!(paths("{reqwest::Client}"), ["reqwest::Client"]);
+    }
+
+    #[test]
+    fn aliases_self_and_globs_keep_the_path_they_import() {
+        assert_eq!(
+            paths("foo::{self, bar::baz as b, qux::*}"),
+            ["foo", "foo::bar::baz", "foo::qux"]
+        );
+    }
+
+    #[test]
+    fn comments_and_strings_are_blanked_and_keep_the_line_count() {
+        let source = "use reqwest::Client;\n// use hyper::Client;\n/* use a::{\n b };\n */\nconst D: &str = \"use sqlx::PgPool;\";\nconst E: &str = r#\"\nuse redis::Client;\n\"#;\n";
+        let blanked = blank(source);
+
+        assert_eq!(blanked.lines().count(), source.lines().count());
+        assert!(blanked.contains("use reqwest::Client;"));
+        assert!(!blanked.contains("hyper"));
+        assert!(!blanked.contains("sqlx"));
+        assert!(!blanked.contains("redis"));
+    }
+
+    #[test]
+    fn a_lifetime_is_not_a_char_literal() {
+        let blanked = blank("fn f<'a>(x: &'a str) -> &'a str { x }");
+
+        assert_eq!(blanked, "fn f<'a>(x: &'a str) -> &'a str { x }");
+    }
+}

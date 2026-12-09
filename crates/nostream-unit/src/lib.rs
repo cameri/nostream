@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod imports;
+
 /// One `*.unit.toml`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -302,13 +304,14 @@ fn is_cargo_summary(line: &str) -> bool {
 /// Run the three checks in order, stopping at the first failure.
 pub fn check(
     unit: &Unit,
+    unit_path: &Path,
     test_lists: &BTreeMap<String, Vec<String>>,
     source: &Path,
     preview: &Path,
 ) -> Result<Report, Failure> {
     let tests = check_stories(unit, test_lists)?;
     let (capabilities, warnings) = check_capabilities(unit, source)?;
-    check_preview(unit, preview)?;
+    check_preview(unit, unit_path, preview)?;
 
     Ok(Report {
         stories: unit.story.len(),
@@ -490,7 +493,7 @@ fn sanitise(entry: &str) -> String {
     name.trim_matches('_').to_owned()
 }
 
-fn check_preview(unit: &Unit, preview: &Path) -> Result<(), Failure> {
+fn check_preview(unit: &Unit, unit_path: &Path, preview: &Path) -> Result<(), Failure> {
     let generated = preview_fragment(unit)?;
     let committed = match fs::read_to_string(preview) {
         Ok(text) => text,
@@ -498,7 +501,7 @@ fn check_preview(unit: &Unit, preview: &Path) -> Result<(), Failure> {
             return Err(Failure::Check(format!(
                 "preview fragment is missing: {}; write it with `unit-check preview {} > {}`",
                 preview.display(),
-                unit.surface.name,
+                unit_path.display(),
                 preview.display()
             )));
         }
@@ -524,7 +527,7 @@ fn check_preview(unit: &Unit, preview: &Path) -> Result<(), Failure> {
                 index + 1,
                 want.map_or("(end of file)".to_owned(), |line| (*line).to_owned()),
                 have.map_or("(end of file)".to_owned(), |line| (*line).to_owned()),
-                unit.surface.name,
+                unit_path.display(),
                 preview.display()
             )));
         }
@@ -625,13 +628,17 @@ fn scan_imports(source: &Path) -> Result<Vec<Import>, Failure> {
         files.push(source.to_path_buf());
     }
 
-    let mut imports = Vec::new();
+    let mut found = Vec::new();
 
     for file in files {
         let text = fs::read_to_string(&file).map_err(|error| {
             Failure::Invalid(format!("cannot read {}: {error}", file.display()))
         })?;
-        let lines: Vec<&str> = text.lines().collect();
+        // Comments and string contents are blanked before the scan, so a `use`
+        // that is not code neither fails nor satisfies a declaration.
+        let code = imports::blank(&text);
+        let lines: Vec<&str> = code.lines().collect();
+        let original: Vec<&str> = text.lines().collect();
         let mut index = 0;
 
         while index < lines.len() {
@@ -642,54 +649,48 @@ fn scan_imports(source: &Path) -> Result<Vec<Import>, Failure> {
 
             let statement_line = index + 1;
             let mut statement = start.to_owned();
+            let mut last = index;
 
-            while !statement.contains(';') && index + 1 < lines.len() {
-                index += 1;
+            while !statement.contains(';') && last + 1 < lines.len() {
+                last += 1;
                 statement.push(' ');
-                statement.push_str(lines[index]);
+                statement.push_str(lines[last].trim_start());
             }
 
-            index += 1;
-
-            let text = statement
+            let last = last.min(original.len().saturating_sub(1));
+            let original_text = original[statement_line - 1..=last]
+                .iter()
+                .map(|line| line.trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let original_text = original_text
                 .split(';')
                 .next()
                 .unwrap_or_default()
                 .trim()
                 .to_owned();
 
-            let head = statement
-                .split(['{', ';'])
-                .next()
-                .unwrap_or_default()
-                .split(" as ")
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .trim_end_matches("::");
+            index = last + 1;
 
-            let path: Vec<String> = head
-                .split("::")
-                .map(str::trim)
-                .filter(|segment| !segment.is_empty())
-                .map(str::to_owned)
-                .collect();
+            let body = statement.split(';').next().unwrap_or_default();
 
-            if path.is_empty() || is_internal(&path[0]) {
-                continue;
+            for path in imports::expand(body) {
+                if path.is_empty() || is_internal(&path[0]) {
+                    continue;
+                }
+
+                found.push(Import {
+                    file: file.clone(),
+                    line: statement_line,
+                    text: original_text.clone(),
+                    layer: layer_of(&path[0]),
+                    path,
+                });
             }
-
-            imports.push(Import {
-                file: file.clone(),
-                line: statement_line,
-                text,
-                layer: layer_of(&path[0]),
-                path,
-            });
         }
     }
 
-    Ok(imports)
+    Ok(found)
 }
 
 fn is_internal(root: &str) -> bool {

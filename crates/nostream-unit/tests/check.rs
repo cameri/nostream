@@ -27,6 +27,7 @@ fn run(name: &str) -> Result<Report, Failure> {
 
     check(
         &unit,
+        &directory.join("unit.toml"),
         &lists,
         &directory.join("src/m.rs"),
         &directory.join("preview.yml"),
@@ -139,4 +140,41 @@ fn a_test_list_that_is_not_cargo_output_is_refused() {
         }
         other => panic!("expected an invalid list, got {other:?}"),
     }
+}
+
+#[test]
+fn a_nested_group_is_expanded_and_an_undeclared_capability_fails() {
+    let message = reason("nested_group");
+
+    assert!(
+        message.contains("capability \"config\" is used but not declared"),
+        "{message}"
+    );
+    assert!(
+        message.contains("nostream_config::settings::Nip05Settings"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_leading_group_is_expanded_and_an_undeclared_capability_fails() {
+    let message = reason("leading_group");
+
+    assert!(
+        message.contains("capability \"egress\" is used but not declared"),
+        "{message}"
+    );
+    assert!(message.contains("reqwest::Client"), "{message}");
+}
+
+#[test]
+fn a_commented_or_quoted_import_neither_fails_nor_satisfies_a_declaration() {
+    let report = run("commented_import").expect("a comment is not a capability use");
+
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(
+        report.warnings[0].contains("[capabilities].egress declares \"reqwest\""),
+        "{:?}",
+        report.warnings
+    );
 }

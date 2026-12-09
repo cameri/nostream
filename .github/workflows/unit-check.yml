@@ -9,6 +9,12 @@ on:
       - 'crates/nostream-unit/**'
       - 'crates/*/spec/*.unit.toml'
       - 'crates/*/spec/*.preview.yml'
+      # The sources and tests the two units describe: a test added to one of
+      # them, or an undeclared import in a source, must run this job.
+      - 'crates/nostream-core/src/nip05.rs'
+      - 'crates/nostream-core/tests/nip05_verify.rs'
+      - 'crates/nostream-services/src/nip05_egress.rs'
+      - 'crates/nostream-services/src/http.rs'
       - '.github/workflows/unit-check.yml'
 
 jobs:
