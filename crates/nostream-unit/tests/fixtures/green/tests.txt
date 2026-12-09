@@ -1,0 +1,2 @@
+1 test, 0 benchmarks
+m::tests::a_test: test

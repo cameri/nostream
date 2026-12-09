@@ -1,0 +1,744 @@
+//! One surface's declaration, checked against the three things that drift apart:
+//! its tests, the layers its code imports, and the preview fragment it deploys.
+//!
+//! The declaration is a `*.unit.toml` beside the code. `unit-check` enforces, in
+//! this order and stopping at the first failure:
+//!
+//! 1. story ↔ test — every `[[story]]` names a test in the list for its `target`,
+//!    and every test in every supplied list is named by a story;
+//! 2. capability ↔ code — the surface's `use` lines are classified into the egress,
+//!    db and config layers, and an import of a layer the declaration does not cover
+//!    fails (a declared capability that no import uses warns);
+//! 3. capability ↔ preview — the compose fragment is generated from
+//!    `[capabilities]`, never written by hand, and a difference fails.
+//!
+//! Nothing here reads the network, shells out, or needs a running crate: the test
+//! list is a file the caller produced with `cargo test -- --list`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+mod imports;
+
+/// One `*.unit.toml`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unit {
+    pub surface: Surface,
+    #[serde(default)]
+    pub capabilities: Capabilities,
+    #[serde(default)]
+    pub story: Vec<Story>,
+    pub proof: Proof,
+}
+
+/// The seam the unit describes: one crate's module and its public symbol.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Surface {
+    pub name: String,
+    #[serde(rename = "crate")]
+    pub krate: String,
+    pub module: String,
+    pub symbol: String,
+}
+
+/// What the surface may reach. Each entry is an import path, or a prefix of one,
+/// so `[capabilities].egress` and a `use` line can be compared without a second
+/// place that maps a name to a crate.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capabilities {
+    #[serde(default)]
+    pub egress: Vec<String>,
+    #[serde(default)]
+    pub db: Vec<String>,
+    #[serde(default)]
+    pub config: Vec<String>,
+}
+
+/// One given/when/then, bound to the test that proves it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Story {
+    pub name: String,
+    /// The cargo test target the test lives in: a lib target's name, or the
+    /// file stem of an integration test (`nip05_verify` for `tests/nip05_verify.rs`).
+    pub target: String,
+    /// The test's name exactly as `cargo test -- --list` prints it.
+    pub test: String,
+    pub given: String,
+    #[serde(rename = "when")]
+    pub when_text: String,
+    pub then: String,
+}
+
+/// The command that proves the stories, and the line that proves it ran.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proof {
+    pub command: String,
+    pub expect: String,
+}
+
+/// Why a check did not pass.
+#[derive(Debug)]
+pub enum Failure {
+    /// The declaration or an input file cannot be used (exit 2).
+    Invalid(String),
+    /// A comparison failed (exit 1).
+    Check(String),
+}
+
+impl Failure {
+    /// The exit code this failure maps to.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Invalid(_) => 2,
+            Self::Check(_) => 1,
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Check(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// What a passing check measured.
+#[derive(Debug)]
+pub struct Report {
+    pub stories: usize,
+    pub tests: usize,
+    pub targets: usize,
+    pub capabilities: usize,
+    pub warnings: Vec<String>,
+}
+
+impl Report {
+    /// The line a passing run prints.
+    pub fn ok_line(&self, unit: &Unit, preview: &Path) -> String {
+        format!(
+            "unit \"{}\": ok — {} stories / {} tests across {} target{}; {} capabilities; {} matches",
+            unit.surface.name,
+            self.stories,
+            self.tests,
+            self.targets,
+            if self.targets == 1 { "" } else { "s" },
+            self.capabilities,
+            preview.display(),
+        )
+    }
+}
+
+/// Read and validate one declaration.
+pub fn load_unit(path: &Path) -> Result<Unit, Failure> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| Failure::Invalid(format!("cannot read {}: {error}", path.display())))?;
+    let unit: Unit = toml::from_str(&text)
+        .map_err(|error| Failure::Invalid(format!("cannot parse {}: {error}", path.display())))?;
+    validate(&unit, path)?;
+    Ok(unit)
+}
+
+fn validate(unit: &Unit, path: &Path) -> Result<(), Failure> {
+    let invalid = |message: String| Failure::Invalid(format!("{}: {message}", path.display()));
+
+    for (field, value) in [
+        ("surface.name", &unit.surface.name),
+        ("surface.crate", &unit.surface.krate),
+        ("surface.module", &unit.surface.module),
+        ("surface.symbol", &unit.surface.symbol),
+        ("proof.command", &unit.proof.command),
+        ("proof.expect", &unit.proof.expect),
+    ] {
+        if value.trim().is_empty() {
+            return Err(invalid(format!("{field} is empty")));
+        }
+    }
+
+    if unit.story.is_empty() {
+        return Err(invalid(
+            "no [[story]] entries: a unit with no story declares nothing to check".to_owned(),
+        ));
+    }
+
+    let mut names = BTreeSet::new();
+    let mut bound = BTreeSet::new();
+
+    for story in &unit.story {
+        for (field, value) in [
+            ("name", &story.name),
+            ("target", &story.target),
+            ("test", &story.test),
+            ("given", &story.given),
+            ("when", &story.when_text),
+            ("then", &story.then),
+        ] {
+            if value.trim().is_empty() {
+                return Err(invalid(format!(
+                    "story \"{}\": {field} is empty",
+                    story.name
+                )));
+            }
+        }
+
+        if !names.insert(story.name.as_str()) {
+            return Err(invalid(format!("two stories are named \"{}\"", story.name)));
+        }
+
+        if !bound.insert((story.target.as_str(), story.test.as_str())) {
+            return Err(invalid(format!(
+                "two stories claim the test \"{}\" in target \"{}\"",
+                story.test, story.target
+            )));
+        }
+    }
+
+    let mut declared = BTreeSet::new();
+
+    for (layer, entries) in layers_of(&unit.capabilities) {
+        for entry in entries {
+            if entry.trim().is_empty() {
+                return Err(invalid(format!(
+                    "[capabilities].{layer} contains an empty entry"
+                )));
+            }
+            if entry.contains(char::is_whitespace) {
+                return Err(invalid(format!(
+                    "[capabilities].{layer} entry \"{entry}\" contains whitespace; an entry is an import path, not prose"
+                )));
+            }
+            if !declared.insert((layer, entry.as_str())) {
+                return Err(invalid(format!(
+                    "[capabilities].{layer} declares \"{entry}\" twice"
+                )));
+            }
+        }
+    }
+
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for (layer, entries) in layers_of(&unit.capabilities) {
+        for entry in entries {
+            if let Some(other) = seen.insert(entry.as_str(), layer) {
+                return Err(invalid(format!(
+                    "\"{entry}\" is declared under both [capabilities].{other} and [capabilities].{layer}"
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn layers_of(capabilities: &Capabilities) -> [(&'static str, &[String]); 3] {
+    [
+        ("egress", capabilities.egress.as_slice()),
+        ("db", capabilities.db.as_slice()),
+        ("config", capabilities.config.as_slice()),
+    ]
+}
+
+/// Read a `cargo test -- --list` capture. Blank lines and the summary line
+/// (`7 tests, 0 benchmarks`) are ignored; a line that is neither a `: test` entry
+/// nor a summary is an error, so a list produced by the wrong command cannot pass.
+pub fn read_test_list(path: &Path) -> Result<Vec<String>, Failure> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| Failure::Invalid(format!("cannot read {}: {error}", path.display())))?;
+    let mut tests = Vec::new();
+
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+
+        if line.is_empty() || is_cargo_summary(line) || line.ends_with(": benchmark") {
+            continue;
+        }
+
+        match line.strip_suffix(": test") {
+            Some(test) if !test.is_empty() => tests.push(test.to_owned()),
+            _ => {
+                return Err(Failure::Invalid(format!(
+                    "{}:{}: not a `cargo test -- --list` line: \"{line}\"",
+                    path.display(),
+                    index + 1
+                )));
+            }
+        }
+    }
+
+    Ok(tests)
+}
+
+fn is_cargo_summary(line: &str) -> bool {
+    let Some((tests, benchmarks)) = line.split_once(", ") else {
+        return false;
+    };
+
+    let tests = tests
+        .strip_suffix(" tests")
+        .or_else(|| tests.strip_suffix(" test"));
+    let benchmarks = benchmarks
+        .strip_suffix(" benchmarks")
+        .or_else(|| benchmarks.strip_suffix(" benchmark"));
+
+    match (tests, benchmarks) {
+        (Some(tests), Some(benchmarks)) => {
+            tests.chars().all(|character| character.is_ascii_digit())
+                && benchmarks
+                    .chars()
+                    .all(|character| character.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+/// Run the three checks in order, stopping at the first failure.
+pub fn check(
+    unit: &Unit,
+    unit_path: &Path,
+    test_lists: &BTreeMap<String, Vec<String>>,
+    source: &Path,
+    preview: &Path,
+) -> Result<Report, Failure> {
+    let tests = check_stories(unit, test_lists)?;
+    let (capabilities, warnings) = check_capabilities(unit, source)?;
+    check_preview(unit, unit_path, preview)?;
+
+    Ok(Report {
+        stories: unit.story.len(),
+        tests,
+        targets: test_lists.len(),
+        capabilities,
+        warnings,
+    })
+}
+
+fn check_stories(
+    unit: &Unit,
+    test_lists: &BTreeMap<String, Vec<String>>,
+) -> Result<usize, Failure> {
+    let mut listed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+
+    for (target, tests) in test_lists {
+        listed
+            .entry(target.as_str())
+            .or_default()
+            .extend(tests.iter().map(String::as_str));
+    }
+
+    for story in &unit.story {
+        let Some(tests) = listed.get(story.target.as_str()) else {
+            return Err(Failure::Check(format!(
+                "story \"{}\" names target \"{}\", but no --test-list was supplied for it; pass --test-list {}=<file>",
+                story.name, story.target, story.target
+            )));
+        };
+
+        if !tests.contains(story.test.as_str()) {
+            return Err(Failure::Check(format!(
+                "story \"{}\" names \"{}\", which target \"{}\" does not list",
+                story.name, story.test, story.target
+            )));
+        }
+    }
+
+    let mut tests = 0;
+
+    for (target, names) in &listed {
+        tests += names.len();
+
+        for name in names {
+            let claimed = unit
+                .story
+                .iter()
+                .any(|story| story.target == *target && story.test == *name);
+
+            if !claimed {
+                return Err(Failure::Check(format!(
+                    "test \"{name}\" in target \"{target}\" has no story; add a [[story]] whose test is \"{name}\""
+                )));
+            }
+        }
+    }
+
+    Ok(tests)
+}
+
+fn check_capabilities(unit: &Unit, source: &Path) -> Result<(usize, Vec<String>), Failure> {
+    let imports = scan_imports(source)?;
+    let mut warnings = Vec::new();
+
+    for (layer, entries) in layers_of(&unit.capabilities) {
+        for entry in entries {
+            let used = imports
+                .iter()
+                .any(|import| import.layer == Some(layer) && path_starts_with(&import.path, entry));
+
+            if !used {
+                warnings.push(format!(
+                    "[capabilities].{layer} declares \"{entry}\", which no import in {} uses (warning)",
+                    source.display()
+                ));
+            }
+        }
+    }
+
+    for import in &imports {
+        let Some(layer) = import.layer else {
+            continue;
+        };
+
+        let Some((_, entries)) = layers_of(&unit.capabilities)
+            .into_iter()
+            .find(|(name, _)| *name == layer)
+        else {
+            continue;
+        };
+
+        let covered = entries
+            .iter()
+            .any(|entry| path_starts_with(&import.path, entry));
+
+        if !covered {
+            let root = import.path.first().map(String::as_str).unwrap_or_default();
+            return Err(Failure::Check(format!(
+                "capability \"{layer}\" is used but not declared: {}:{} imports {} (`{}`); declare \"{root}\" under [capabilities].{layer}",
+                import.file.display(),
+                import.line,
+                import.path.join("::"),
+                import.text,
+            )));
+        }
+    }
+
+    Ok((
+        layers_of(&unit.capabilities)
+            .into_iter()
+            .map(|(_, entries)| entries.len())
+            .sum(),
+        warnings,
+    ))
+}
+
+/// The compose fragment `[capabilities]` generates: one environment binding per
+/// declared capability, naming the variable and carrying no value. Its value comes
+/// from the deployment's `.env`.
+pub fn preview_fragment(unit: &Unit) -> Result<String, Failure> {
+    let mut names = BTreeSet::new();
+
+    for (_, entries) in layers_of(&unit.capabilities) {
+        for entry in entries {
+            if !names.insert(sanitise(entry)) {
+                return Err(Failure::Invalid(format!(
+                    "two capabilities generate the same binding \"NOSTREAM_CAP_{}\"; rename one entry",
+                    sanitise(entry)
+                )));
+            }
+        }
+    }
+
+    if names.is_empty() {
+        return Ok(
+            "# Generated by `unit-check preview` from [capabilities]. Do not edit by hand.\nservices:\n  nostreamd:\n    environment: {}\n"
+                .to_owned(),
+        );
+    }
+
+    let mut fragment = String::from(
+        "# Generated by `unit-check preview` from [capabilities]. Do not edit by hand:\n\
+         # `unit-check check` regenerates this file and fails on any difference.\n\
+         # Each line binds a declared capability to an environment variable; the value\n\
+         # comes from the deployment's .env, never from this file.\nservices:\n  nostreamd:\n    environment:\n",
+    );
+
+    for (layer, entries) in layers_of(&unit.capabilities) {
+        if entries.is_empty() {
+            continue;
+        }
+
+        fragment.push_str(&format!("      # {layer}\n"));
+
+        for entry in entries {
+            let variable = format!("NOSTREAM_CAP_{}", sanitise(entry));
+            fragment.push_str(&format!("      {variable}: ${{{variable}}}\n"));
+        }
+    }
+
+    Ok(fragment)
+}
+
+fn sanitise(entry: &str) -> String {
+    let mut name = String::new();
+    let mut underscore = false;
+
+    for character in entry.chars() {
+        if character.is_ascii_alphanumeric() {
+            name.push(character.to_ascii_uppercase());
+            underscore = false;
+        } else if !underscore {
+            name.push('_');
+            underscore = true;
+        }
+    }
+
+    name.trim_matches('_').to_owned()
+}
+
+fn check_preview(unit: &Unit, unit_path: &Path, preview: &Path) -> Result<(), Failure> {
+    let generated = preview_fragment(unit)?;
+    let committed = match fs::read_to_string(preview) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Failure::Check(format!(
+                "preview fragment is missing: {}; write it with `unit-check preview {} > {}`",
+                preview.display(),
+                unit_path.display(),
+                preview.display()
+            )));
+        }
+        Err(error) => {
+            return Err(Failure::Invalid(format!(
+                "cannot read {}: {error}",
+                preview.display()
+            )));
+        }
+    };
+
+    let expected: Vec<&str> = generated.lines().collect();
+    let found: Vec<&str> = committed.lines().collect();
+
+    for index in 0..expected.len().max(found.len()) {
+        let want = expected.get(index);
+        let have = found.get(index);
+
+        if want != have {
+            return Err(Failure::Check(format!(
+                "preview fragment is out of date: {}: line {} expected {:?}, found {:?}; regenerate it with `unit-check preview {} > {}`",
+                preview.display(),
+                index + 1,
+                want.map_or("(end of file)".to_owned(), |line| (*line).to_owned()),
+                have.map_or("(end of file)".to_owned(), |line| (*line).to_owned()),
+                unit_path.display(),
+                preview.display()
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// One `use` line, with the layer it belongs to when its root is a layer root.
+#[derive(Debug)]
+pub struct Import {
+    pub file: PathBuf,
+    pub line: usize,
+    pub text: String,
+    pub path: Vec<String>,
+    pub layer: Option<&'static str>,
+}
+
+struct Layer {
+    name: &'static str,
+    roots: &'static [&'static str],
+}
+
+/// The roots that belong to each layer. A `use` whose first segment is one of
+/// these is a capability the declaration must cover; anything else (serde, tokio,
+/// `nostream_core`) is an ordinary dependency.
+const LAYERS: [Layer; 3] = [
+    Layer {
+        name: "egress",
+        roots: &[
+            "http_body_util",
+            "hyper",
+            "hyper_util",
+            "hickory_resolver",
+            "reqwest",
+            "rustls",
+            "tokio_rustls",
+            "tokio_tungstenite",
+            "trust_dns_resolver",
+            "webpki_roots",
+        ],
+    },
+    Layer {
+        name: "db",
+        roots: &[
+            "diesel",
+            "heed",
+            "nostream_storage",
+            "redis",
+            "rusqlite",
+            "sqlx",
+            "tokio_postgres",
+        ],
+    },
+    Layer {
+        name: "config",
+        roots: &["nostream_config"],
+    },
+];
+
+fn layer_of(root: &str) -> Option<&'static str> {
+    LAYERS
+        .iter()
+        .find(|layer| layer.roots.contains(&root))
+        .map(|layer| layer.name)
+}
+
+fn path_starts_with(path: &[String], entry: &str) -> bool {
+    let mut segments = entry.split("::");
+
+    let Some(first) = segments.next() else {
+        return false;
+    };
+
+    if path.first().map(String::as_str) != Some(first) {
+        return false;
+    }
+
+    let mut index = 1;
+
+    for segment in segments {
+        match path.get(index) {
+            Some(actual) if actual == segment => index += 1,
+            _ => return false,
+        }
+    }
+
+    true
+}
+
+fn scan_imports(source: &Path) -> Result<Vec<Import>, Failure> {
+    let mut files = Vec::new();
+
+    if source.is_dir() {
+        collect_rust_files(source, &mut files)?;
+        files.sort();
+    } else {
+        files.push(source.to_path_buf());
+    }
+
+    let mut found = Vec::new();
+
+    for file in files {
+        let text = fs::read_to_string(&file).map_err(|error| {
+            Failure::Invalid(format!("cannot read {}: {error}", file.display()))
+        })?;
+        // Comments and string contents are blanked before the scan, so a `use`
+        // that is not code neither fails nor satisfies a declaration.
+        let code = imports::blank(&text);
+        let lines: Vec<&str> = code.lines().collect();
+        let original: Vec<&str> = text.lines().collect();
+        let mut index = 0;
+
+        while index < lines.len() {
+            let Some(start) = use_statement_start(lines[index].trim_start()) else {
+                index += 1;
+                continue;
+            };
+
+            let statement_line = index + 1;
+            let mut statement = start.to_owned();
+            let mut last = index;
+
+            while !statement.contains(';') && last + 1 < lines.len() {
+                last += 1;
+                statement.push(' ');
+                statement.push_str(lines[last].trim_start());
+            }
+
+            let last = last.min(original.len().saturating_sub(1));
+            let original_text = original[statement_line - 1..=last]
+                .iter()
+                .map(|line| line.trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let original_text = original_text
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+
+            index = last + 1;
+
+            let body = statement.split(';').next().unwrap_or_default();
+
+            for path in imports::expand(body) {
+                if path.is_empty() || is_internal(&path[0]) {
+                    continue;
+                }
+
+                found.push(Import {
+                    file: file.clone(),
+                    line: statement_line,
+                    text: original_text.clone(),
+                    layer: layer_of(&path[0]),
+                    path,
+                });
+            }
+        }
+    }
+
+    Ok(found)
+}
+
+fn is_internal(root: &str) -> bool {
+    matches!(root, "crate" | "self" | "super" | "std" | "core" | "alloc")
+}
+
+fn use_statement_start(line: &str) -> Option<&str> {
+    if let Some(rest) = line.strip_prefix("use ") {
+        return Some(rest);
+    }
+
+    for prefix in [
+        "pub use ",
+        "pub(crate) use ",
+        "pub(super) use ",
+        "pub(self) use ",
+    ] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            return Some(rest);
+        }
+    }
+
+    if let Some(rest) = line.strip_prefix("pub(in ")
+        && let Some((_, after)) = rest.split_once(") use ")
+    {
+        return Some(after);
+    }
+
+    None
+}
+
+fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failure> {
+    let entries = fs::read_dir(directory).map_err(|error| {
+        Failure::Invalid(format!("cannot read {}: {error}", directory.display()))
+    })?;
+
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            Failure::Invalid(format!("cannot read {}: {error}", directory.display()))
+        })?;
+        let path = entry.path();
+
+        if path.is_dir() {
+            collect_rust_files(&path, files)?;
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            files.push(path);
+        }
+    }
+
+    Ok(())
+}

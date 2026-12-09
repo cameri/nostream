@@ -1,0 +1,22 @@
+[surface]
+name = "fixture-story"
+crate = "fixture"
+module = "m"
+symbol = "s"
+
+[capabilities]
+egress = []
+db = []
+config = []
+
+[[story]]
+name = "a_story_with_no_test"
+target = "fixture"
+test = "m::tests::a_test_nobody_wrote"
+given = "a story is declared"
+when = "the unit is checked"
+then = "the check names the first disagreement"
+
+[proof]
+command = "cargo test -p fixture"
+expect = "test result: ok"
