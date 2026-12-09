@@ -198,7 +198,7 @@ parser.
 ## The longer campaign (written, not run)
 
 The 24-hour campaign is deliberately not started here: this sandbox has no spare cores for it,
-and the host that does — `tauceti` — is the subject of #871's runbook, which has not been
+and the host that does — `tauceti` — is the subject of [`factory-logistics.md`](factory-logistics.md), which has not been
 agreed with its owner. The gate is that runbook and the operator's word, in that order. Nothing
 in this document starts it.
 
