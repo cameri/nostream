@@ -32,26 +32,26 @@ pub async fn handle(
         return Ok(invalid_request());
     };
 
-    // The current limits, the patch, the validation and the save are one step.
-    let _guard = state.lock_settings().await;
-    let saved = state
-        .blocking(move |state| update_locked(state, patch, &client.address))
-        .await??;
-    let (next, payload) = match saved {
-        Ok(saved) => saved,
-        Err(error) => return Ok(moderation_error_response(error)),
-    };
-    state.enqueue_settings_changed(payload).await;
-
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "ok": true, "limits": next }),
-    ))
+    // The current limits, the patch, the validation and the save are one write.
+    state
+        .write(
+            move |state| match update_locked(state, patch, &client.address) {
+                Ok(Ok((next, payload))) => (
+                    Some(payload),
+                    Ok(json_response(
+                        StatusCode::OK,
+                        &json!({ "ok": true, "limits": next }),
+                    )),
+                ),
+                Ok(Err(error)) => (None, Ok(moderation_error_response(error))),
+                Err(error) => (None, Err(error.into())),
+            },
+        )
+        .await?
 }
 
-/// The update's file steps, on the blocking pool under the caller's lock (#1214): the current
-/// limits, the patch and [`persist`]. The new limits come back with the `settings.changed`
-/// payload.
+/// The update's file steps, in [`AdminState::write`] (#1214): the current limits, the patch
+/// and [`persist`]. The new limits come back with the `settings.changed` payload.
 #[allow(clippy::type_complexity)]
 fn update_locked(
     state: &AdminState,

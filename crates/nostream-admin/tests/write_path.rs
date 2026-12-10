@@ -10,6 +10,9 @@
 //! | `a_moderation_ban_with_a_valid_npub_bans_the_pubkey` | `POST /admin/moderation/actions` decodes a valid `npub1…` and stores its hex pubkey |
 //! | `the_ban_form_label_and_refusal_name_the_accepted_forms` | the console form label, client prompt and `400` refusal each name both hex and npub |
 //! | `a_container_write_redacts_its_secrets_in_the_echo_and_the_row` | a write above a target's secrets, padded path included, echoes and queues `***` but saves the values (#1193) |
+//! | `a_limits_patch_answers_the_limits_it_saved` | `PATCH /admin/moderation/limits` answers `ok` and the saved limits |
+//! | `a_refused_write_enqueues_no_settings_changed_row` | a notifications patch, a moderation action and a limits patch that are refused queue nothing |
+//! | `a_settings_restore_enqueues_no_settings_changed_row` | a restore queues no row, as the capture's controller queues none |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -395,5 +398,113 @@ async fn a_write_above_the_password_hash_is_refused() {
     assert!(
         outbox_rows(&server).await.is_empty(),
         "a refused write announces nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_limits_patch_answers_the_limits_it_saved() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+    let listed = "02".repeat(32);
+
+    let response = server
+        .send_json(
+            "PATCH",
+            "/admin/moderation/limits",
+            &cookie,
+            json!({ "pubkey": { "blacklist": [listed] } }),
+        )
+        .await;
+
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["ok"], true);
+    assert_eq!(
+        response.json()["limits"]["pubkey"]["blacklist"],
+        json!([listed]),
+        "the answer carries the limits the patch saved"
+    );
+}
+
+/// A route hands the write its `settings.changed` payload only for a change it saved.
+#[tokio::test]
+async fn a_refused_write_enqueues_no_settings_changed_row() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+
+    let refused = [
+        // Two targets with one id: the body schema allows it, the document validator refuses it.
+        (
+            "PATCH",
+            "/admin/notifications",
+            json!({ "targets": [
+                { "id": "dup", "type": "http", "enabled": true, "url": "http://127.0.0.1:1/a" },
+                { "id": "dup", "type": "http", "enabled": true, "url": "http://127.0.0.1:1/b" }
+            ] }),
+        ),
+        // A ban needs a pubkey.
+        (
+            "POST",
+            "/admin/moderation/actions",
+            json!({ "action": "ban-pubkey" }),
+        ),
+        // A list entry that is neither a hex pubkey nor an npub.
+        (
+            "PATCH",
+            "/admin/moderation/limits",
+            json!({ "pubkey": { "blacklist": ["not-a-pubkey"] } }),
+        ),
+    ];
+    for (method, path, body) in refused {
+        let response = server.send_json(method, path, &cookie, body).await;
+        assert_eq!(response.status, 400, "{method} {path}: {}", response.text());
+    }
+
+    assert!(
+        outbox_rows(&server).await.is_empty(),
+        "a refused write announces nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_settings_restore_enqueues_no_settings_changed_row() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+    // A save first, so a backup exists to restore. It queues the one row a save owes.
+    let saved = server
+        .send_json(
+            "PATCH",
+            "/admin/settings",
+            &cookie,
+            json!({ "path": "wot.enabled", "value": false }),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    let backup = std::fs::read_dir(server.config_dir.join("backups"))
+        .expect("the backups directory")
+        .map(|entry| {
+            entry
+                .expect("a backup entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .next()
+        .expect("the save left a backup");
+
+    let restored = server
+        .send_json(
+            "POST",
+            "/admin/settings/restore",
+            &cookie,
+            json!({ "filename": backup }),
+        )
+        .await;
+    assert_eq!(restored.status, 200, "{}", restored.text());
+
+    let rows = outbox_rows(&server).await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "the save queued its row and the restore queued none: {rows:?}"
     );
 }

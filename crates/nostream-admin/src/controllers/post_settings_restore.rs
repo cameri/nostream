@@ -27,14 +27,14 @@ pub async fn handle(
         return Ok(invalid_request());
     };
 
-    // The restored document replaces the user file, so it takes the settings write lock.
-    let _guard = state.lock_settings().await;
+    // The restored document replaces the user file, so it is a settings write. It queues no
+    // `settings.changed` row, as the capture's controller queues none.
     state
-        .blocking(move |state| restore_locked(state, &filename, &client.address))
+        .write(move |state| (None, restore_locked(state, &filename, &client.address)))
         .await?
 }
 
-/// The restore's file steps, on the blocking pool under the caller's lock (#1214).
+/// The restore's file steps, in [`AdminState::write`] (#1214).
 fn restore_locked(state: &AdminState, filename: &str, remote_address: &str) -> HandlerResult {
     let defaults = state.defaults_document()?;
 

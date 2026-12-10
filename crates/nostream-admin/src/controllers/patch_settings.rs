@@ -96,22 +96,22 @@ pub async fn apply(
         });
     };
 
-    // The whole read → change → validate → write sequence runs under the settings write
-    // lock, so a concurrent save cannot land between this request's read and its write.
-    let _guard = state.lock_settings().await;
+    // The whole read → change → validate → write sequence is one write under the settings
+    // write lock, so a concurrent save cannot land between this request's read and its write.
     let remote_address = remote_address.to_owned();
-    let (write, outbox_payload) = state
-        .blocking(move |state| write_locked(state, &changes, list_form, &remote_address))
-        .await??;
-    if let Some(payload) = outbox_payload {
-        state.enqueue_settings_changed(payload).await;
-    }
-    Ok(write)
+    state
+        .write(
+            move |state| match write_locked(state, &changes, list_form, &remote_address) {
+                Ok((write, outbox_payload)) => (outbox_payload, Ok(write)),
+                Err(error) => (None, Err(error)),
+            },
+        )
+        .await?
 }
 
-/// The locked steps that touch files: read, guard, merge, validate, save, audit. They run on
-/// the blocking pool (#1214); the `settings.changed` payload of a write comes back so the
-/// caller enqueues it under the same lock.
+/// The locked steps that touch files: read, guard, merge, validate, save, audit. They run in
+/// [`AdminState::write`] (#1214); the `settings.changed` payload of a write comes back so
+/// that it is enqueued under the same lock.
 fn write_locked(
     state: &AdminState,
     changes: &[SettingsChange],

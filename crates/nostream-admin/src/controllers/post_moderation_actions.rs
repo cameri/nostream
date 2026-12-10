@@ -25,11 +25,11 @@ use crate::utils::moderation::{
 /// Writes the limits into the user document, validates the merged result, saves it with a
 /// backup, appends one settings-audit line and records **one** admin audit entry carrying
 /// `detail` — the capture's `saveModerationLimitsFromRequest`, which both moderation routes
-/// share. It returns the `settings.changed` payload for the caller to enqueue.
+/// share. It returns the `settings.changed` payload for [`AdminState::write`] to enqueue.
 ///
-/// The caller holds the settings write lock, so the read, the change, the validation and the
-/// save are one step, and runs this on the blocking pool, because every step is file work
-/// (#1214).
+/// It runs inside that write, which holds the settings write lock, so the read, the change,
+/// the validation and the save are one step, on the blocking pool, because every step is
+/// file work (#1214).
 pub fn persist(
     state: &AdminState,
     defaults: &serde_yaml::Value,
@@ -90,27 +90,27 @@ pub async fn handle(
         return Ok(invalid_request());
     };
 
-    // The current limits, the change, the validation and the save are one step.
-    let _guard = state.lock_settings().await;
+    // The current limits, the change, the validation and the save are one write.
     let fields = ActionFields { pubkey, ip };
-    let saved = state
-        .blocking(move |state| act_locked(state, action, &fields, &client.address))
-        .await??;
-    let (next, payload) = match saved {
-        Ok(saved) => saved,
-        Err(error) => return Ok(moderation_error_response(error)),
-    };
-    state.enqueue_settings_changed(payload).await;
-
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "ok": true, "limits": next }),
-    ))
+    state
+        .write(
+            move |state| match act_locked(state, action, &fields, &client.address) {
+                Ok(Ok((next, payload))) => (
+                    Some(payload),
+                    Ok(json_response(
+                        StatusCode::OK,
+                        &json!({ "ok": true, "limits": next }),
+                    )),
+                ),
+                Ok(Err(error)) => (None, Ok(moderation_error_response(error))),
+                Err(error) => (None, Err(error.into())),
+            },
+        )
+        .await?
 }
 
-/// The action's file steps, on the blocking pool under the caller's lock (#1214): the
-/// current limits, the change and [`persist`]. The new limits come back with the
-/// `settings.changed` payload.
+/// The action's file steps, in [`AdminState::write`] (#1214): the current limits, the change
+/// and [`persist`]. The new limits come back with the `settings.changed` payload.
 #[allow(clippy::type_complexity)]
 fn act_locked(
     state: &AdminState,

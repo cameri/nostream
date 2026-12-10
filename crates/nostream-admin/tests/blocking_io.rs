@@ -15,6 +15,15 @@
 //! | `a_notifications_patch_writes_off_the_runtime` | `PATCH /admin/notifications` does too |
 //! | `a_moderation_action_writes_off_the_runtime` | `POST /admin/moderation/actions` does too |
 //! | `a_moderation_limits_patch_writes_off_the_runtime` | `PATCH /admin/moderation/limits` does too |
+//!
+//! The file work leaving the request's future must not let that future split a write. The
+//! last two cases park a write on a pipe part way through and take its request away or
+//! break its last step.
+//!
+//! | case | what it proves |
+//! |---|---|
+//! | `a_dropped_settings_patch_finishes_before_the_next_write_starts` | a write whose request is dropped keeps the lock until it has saved and queued its `settings.changed` row |
+//! | `a_notifications_patch_queues_its_row_when_the_read_back_fails` | `PATCH /admin/notifications` queues the row for a saved change even when reading it back fails |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -27,7 +36,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use common::{Fixture, TestServer};
-use serde_json::{Value, json};
+use nostream_admin::controllers::patch_settings::{self, SettingsWrite};
+use serde_json::{Map, Value, json};
 
 /// How long a case lets the runtime run before it checks that it could.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -254,4 +264,139 @@ async fn a_moderation_limits_patch_writes_off_the_runtime() {
         json!({ "pubkey": { "blacklist": ["ab".repeat(32)] } }),
     )
     .await;
+}
+
+/// One `PATCH /admin/settings` body.
+fn change(path: &str, value: &str) -> Map<String, Value> {
+    Map::from_iter([
+        ("path".to_owned(), json!(path)),
+        ("value".to_owned(), json!(value)),
+    ])
+}
+
+/// The payloads of the queued `settings.changed` rows, oldest first.
+async fn queued(server: &TestServer) -> Vec<Value> {
+    server
+        .state
+        .stores()
+        .notification_outbox
+        .claim_batch(50)
+        .await
+        .expect("the outbox")
+        .into_iter()
+        .map(|row| row.payload)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_dropped_settings_patch_finishes_before_the_next_write_starts() {
+    let server = TestServer::start().await;
+    // A save copies the stored file to a backup named from the clock before it replaces it.
+    // A pipe at that name parks the first write after its read and before its save.
+    let backups = server.config_dir.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let far = FarEnd::new(
+        &backups.join(nostream_config::store::backup_filename(
+            server.state.now_utc(),
+        )),
+        None,
+    );
+
+    // Its request goes away while it is parked, as when the client hangs up.
+    let first = change("info.name", "first");
+    assert!(
+        tokio::time::timeout(SETTLE, patch_settings::apply(&server.state, &first, ""))
+            .await
+            .is_err(),
+        "the first write is parked on its backup"
+    );
+
+    // A later clock reading gives the second write a backup name of its own, a regular file,
+    // so nothing but the settings lock can hold it.
+    server.clock.advance(1_000);
+    let second = change("info.description", "second");
+    let second = patch_settings::apply(&server.state, &second, "");
+    tokio::pin!(second);
+    assert!(
+        tokio::time::timeout(SETTLE, &mut second).await.is_err(),
+        "the second write ran while the first was still between its read and its save"
+    );
+
+    assert!(
+        far.release().await,
+        "the pipe opened on its own before the test let the first write go on"
+    );
+    let second = second.await.unwrap();
+    assert!(matches!(second, SettingsWrite::Written(_)), "{second:?}");
+    far.finish();
+
+    let saved: Value = serde_yaml::from_str(
+        &std::fs::read_to_string(server.config_dir.join("settings.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["info"]["name"], "first", "the dropped write landed");
+    assert_eq!(
+        saved["info"]["description"], "second",
+        "the second write kept the first one's change"
+    );
+    let paths: Vec<Value> = queued(&server)
+        .await
+        .iter()
+        .map(|payload| payload["changes"][0]["path"].clone())
+        .collect();
+    assert_eq!(
+        paths,
+        [json!("info.name"), json!("info.description")],
+        "each save queued its row, in the order the saves landed"
+    );
+}
+
+#[tokio::test]
+async fn a_notifications_patch_queues_its_row_when_the_read_back_fails() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+    // The route appends its settings audit line after the save and before it reads the
+    // saved block back, so a pipe there parks it between the two.
+    let audit = server.config_dir.join("settings-audit.jsonl");
+    let _ = std::fs::remove_file(&audit);
+    let far = FarEnd::new(&audit, None);
+    let settings = server.config_dir.join("settings.yaml");
+    let before = std::fs::read(&settings).unwrap();
+
+    let spoil_the_read_back = async {
+        tokio::time::timeout(FALLBACK, async {
+            while std::fs::read(&settings).unwrap() == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the save landed");
+        // The change is on disk. What the read-back finds no longer parses.
+        std::fs::write(&settings, "{").unwrap();
+        far.release().await
+    };
+    let (response, waited) = tokio::join!(
+        server.send_json(
+            "PATCH",
+            "/admin/notifications",
+            &cookie,
+            json!({ "enabled": true })
+        ),
+        spoil_the_read_back
+    );
+
+    assert!(
+        waited,
+        "the pipe opened on its own before the test spoiled the read-back"
+    );
+    assert_eq!(response.status, 500, "{}", response.text());
+    far.finish();
+    assert_eq!(
+        queued(&server).await,
+        [json!({
+            "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
+            "remoteAddress": "127.0.0.1",
+        })],
+        "the saved change is announced although the answer could not be built"
+    );
 }

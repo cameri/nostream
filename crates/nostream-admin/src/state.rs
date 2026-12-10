@@ -134,10 +134,10 @@ pub struct AdminRuntime {
     /// The shared limiter (`nostream_relay::limits`), chosen by
     /// `limits.rateLimiter.strategy` and rebuilt when that setting changes (D14).
     limiter: Mutex<LimiterSlot>,
-    /// The write lock every settings-mutating route holds across its read → change →
-    /// validate → write → audit sequence. The capture's Express handler runs that sequence
-    /// synchronously, so two requests cannot interleave; axum runs them concurrently, so
-    /// this is what keeps a concurrent save from overwriting another.
+    /// The write lock [`AdminState::write`] holds across a settings-mutating route's read →
+    /// change → validate → write → audit sequence. The capture's Express handler runs that
+    /// sequence synchronously, so two requests cannot interleave; axum runs them
+    /// concurrently, so this is what keeps a concurrent save from overwriting another.
     settings_write: tokio::sync::Mutex<()>,
 }
 
@@ -429,23 +429,36 @@ impl AdminState {
         &self.runtime
     }
 
-    /// The settings write lock. Held for a whole write route's read → change → validate →
-    /// write → audit sequence, so two saves cannot lose one another's change.
-    pub async fn lock_settings(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.runtime.settings_write.lock().await
-    }
-
-    /// Runs file work on the blocking pool, so a slow disk stalls this request and not the
-    /// runtime thread every other request shares (#1214). A write route calls it while it
-    /// holds [`lock_settings`](Self::lock_settings), which keeps its steps one step.
-    pub async fn blocking<T: Send + 'static>(
+    /// Runs one settings write whole. It takes the settings write lock, so two saves cannot
+    /// lose one another's change, runs `work` (a route's read → change → validate → write →
+    /// audit steps) on the blocking pool, so a slow disk stalls this request and not the
+    /// runtime thread every other request shares (#1214), and enqueues the
+    /// `settings.changed` payload `work` returns for a change it saved.
+    ///
+    /// All of that happens in a task of its own, not in the caller's future. A request's
+    /// future is dropped when its client goes away and a started blocking closure is not, so
+    /// a lock held by the request would be released under a save that is still running, and
+    /// the row that save owes would never be enqueued.
+    pub async fn write<T: Send + 'static>(
         self: &Arc<Self>,
-        work: impl FnOnce(&AdminState) -> T + Send + 'static,
+        work: impl FnOnce(&AdminState) -> (Option<serde_json::Value>, T) + Send + 'static,
     ) -> Result<T, AdminError> {
         let state = Arc::clone(self);
-        tokio::task::spawn_blocking(move || work(&state))
-            .await
-            .map_err(|error| AdminError::Internal(format!("a blocking admin task failed: {error}")))
+        tokio::spawn(async move {
+            let _guard = state.runtime.settings_write.lock().await;
+            let files = Arc::clone(&state);
+            let (payload, out) = tokio::task::spawn_blocking(move || work(&files))
+                .await
+                .map_err(|error| {
+                    AdminError::Internal(format!("a blocking admin task failed: {error}"))
+                })?;
+            if let Some(payload) = payload {
+                state.enqueue_settings_changed(payload).await;
+            }
+            Ok::<T, AdminError>(out)
+        })
+        .await
+        .map_err(|error| AdminError::Internal(format!("an admin write task failed: {error}")))?
     }
 
     /// The admin audit file: `<config>/admin-audit.jsonl` (D9).
@@ -473,7 +486,7 @@ impl AdminState {
     ///
     /// This read blocks the caller's thread, and it is left that way on purpose: every
     /// handler reads the settings, from two small files the page cache holds, and the write
-    /// routes that do far more file work run it on [`blocking`](Self::blocking) (#1214).
+    /// routes that do far more file work run it in [`write`](Self::write) (#1214).
     pub fn settings(&self) -> Result<Settings, AdminError> {
         let defaults = self.defaults_document()?;
         let user = self.user_document()?;

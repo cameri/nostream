@@ -32,37 +32,33 @@ pub async fn handle(
             Err(_) => return Ok(invalid_request()),
         };
 
-    // The whole read → merge → validate → write sequence runs under the settings write lock.
-    let _guard = state.lock_settings().await;
-    let address = client.address.clone();
-    let saved = state
-        .blocking(move |state| update_locked(state, &patch, &address))
-        .await??;
-    let notifications = match saved {
-        Ok(notifications) => notifications,
-        Err(refusal) => return Ok(refusal),
-    };
+    // The whole read → merge → validate → write sequence is one write under the settings
+    // write lock.
     state
-        .enqueue_settings_changed(json!({
-            "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
-            "remoteAddress": client.address,
-        }))
-        .await;
-
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "ok": true, "notifications": notifications }),
-    ))
+        .write(
+            move |state| match update_locked(state, &patch, &client.address) {
+                // Saved: the row is owed from here on, whatever reading the block back does.
+                Ok(Ok(())) => (
+                    Some(json!({
+                        "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
+                        "remoteAddress": client.address,
+                    })),
+                    saved_notifications(state),
+                ),
+                Ok(Err(refusal)) => (None, Ok(refusal)),
+                Err(error) => (None, Err(error.into())),
+            },
+        )
+        .await?
 }
 
-/// The update's file steps, on the blocking pool under the caller's lock (#1214): read,
-/// merge, validate, save, audit, and the saved block read back for the answer. A validation
-/// refusal comes back as the response to send.
+/// The update's file steps, in [`AdminState::write`] (#1214): read, merge, validate, save,
+/// audit. A validation refusal comes back as the response to send.
 fn update_locked(
     state: &AdminState,
     patch: &nostream_config::notifications::AdminNotificationsPatch,
     remote_address: &str,
-) -> Result<Result<serde_json::Value, axum::response::Response>, crate::error::AdminError> {
+) -> Result<Result<(), axum::response::Response>, crate::error::AdminError> {
     let settings = state.settings()?;
     let defaults = state.defaults_document()?;
     let configured = settings
@@ -102,9 +98,15 @@ fn update_locked(
         remote_address,
         None,
     );
+    Ok(Ok(()))
+}
 
+/// The saved block, read back for the answer.
+fn saved_notifications(state: &AdminState) -> HandlerResult {
     let settings = state.settings()?;
-    Ok(Ok(
-        crate::controllers::get_notifications::redacted_notifications(&settings)?,
+    let notifications = crate::controllers::get_notifications::redacted_notifications(&settings)?;
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "ok": true, "notifications": notifications }),
     ))
 }
