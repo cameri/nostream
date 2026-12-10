@@ -241,6 +241,38 @@ describe('EventMessageHandler', () => {
       expect(strategyExecuteStub).not.to.have.been.called
     })
 
+    it('rejects a banned event without creating the strategy', async () => {
+      isEventValidStub.returns(undefined)
+      canAcceptEventStub.returns(undefined)
+      eventRepository.isEventBanned.resolves(true)
+
+      await handler.handleMessage(message)
+
+      expect(onMessageSpy).to.have.been.calledOnceWithExactly([
+        MessageType.OK,
+        event.id,
+        false,
+        'blocked: this event has been banned by the relay',
+      ])
+      expect(strategyFactoryStub).not.to.have.been.called
+    })
+
+    it('does not store the event when it cannot be checked against the bans', async () => {
+      isEventValidStub.returns(undefined)
+      canAcceptEventStub.returns(undefined)
+      eventRepository.isEventBanned.rejects(new Error('database is down'))
+
+      await handler.handleMessage(message)
+
+      expect(onMessageSpy).to.have.been.calledOnceWithExactly([
+        MessageType.OK,
+        event.id,
+        false,
+        'error: unable to process event',
+      ])
+      expect(strategyFactoryStub).not.to.have.been.called
+    })
+
     it('calls strategy with event', async () => {
       isEventValidStub.returns(undefined)
       canAcceptEventStub.returns(undefined)

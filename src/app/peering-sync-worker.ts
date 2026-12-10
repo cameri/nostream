@@ -849,6 +849,7 @@ class PeeringPeerSession {
       cache: this.options.admissionCache,
       wotGraphService: this.options.wotGraphService,
       userSubscriptionRepository: this.options.userSubscriptionRepository,
+      eventRepository: this.eventRepository,
     }
   }
 

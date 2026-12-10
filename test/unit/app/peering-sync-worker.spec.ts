@@ -132,6 +132,7 @@ describe('PeeringSyncWorker', () => {
   let connection: FakeConnection
   let stateStore: FakeStateStore
   let localEvents: Event[]
+  let bannedIds: Set<string>
   let eventRepository: IEventRepository
   let worker: PeeringSyncWorker
   let settingsState: Settings
@@ -142,6 +143,7 @@ describe('PeeringSyncWorker', () => {
       exit: () => {},
     })
     localEvents = []
+    bannedIds = new Set()
     stateStore = new FakeStateStore()
     settingsState = {
       info: { relay_url: 'wss://relay.example.com' },
@@ -152,6 +154,7 @@ describe('PeeringSyncWorker', () => {
     } as Settings
 
     eventRepository = {
+      isEventBanned: async (id: string) => bannedIds.has(id),
       findReconciliationItems: async (filter: Parameters<typeof isEventMatchingFilter>[0]) =>
         localEvents
           .filter((event) => isEventMatchingFilter(filter)(event))
@@ -487,6 +490,21 @@ describe('PeeringSyncWorker', () => {
 
     await waitFor(() => localEvents.some((event) => event.id === accepted.id))
     expect(localEvents.some((event) => event.id === rejected.id)).to.equal(false)
+  })
+
+  it('refuses a live peering event the relay manager banned, and does not rebroadcast it', async () => {
+    startWorker([])
+    await waitFor(() => connection.liveOnEvent !== undefined)
+
+    const banned = await makeEvent('banned', Math.floor(Date.now() / 1000))
+    const accepted = await makeEvent('fine', Math.floor(Date.now() / 1000))
+    bannedIds.add(banned.id)
+
+    connection.liveOnEvent?.(banned)
+    connection.liveOnEvent?.(accepted)
+
+    await waitFor(() => localEvents.some((event) => event.id === accepted.id))
+    expect(localEvents.some((event) => event.id === banned.id)).to.equal(false)
   })
 
   it('stores a live peering event that is within the admission limits', async () => {
