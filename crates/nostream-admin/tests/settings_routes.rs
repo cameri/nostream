@@ -386,8 +386,52 @@ async fn the_console_reports_restart_required_on_settings_writes() {
     );
 
     let moderation_js = server.get("/admin/assets/admin-moderation.js").await.text();
+    let script = r#"
+const byId = {};
+const el = (id) => (byId[id] ||= {
+  value: '', textContent: '', innerHTML: '', listeners: {},
+  classList: { set: new Set(), add(c){this.set.add(c)}, remove(c){this.set.delete(c)}, contains(c){return this.set.has(c)} },
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+});
+for (const id of [
+  'moderation-sync', 'moderation-error', 'moderation-success', 'moderation-ban-pubkey',
+  'moderation-ip', 'moderation-ban-button', 'moderation-unban-button',
+  'moderation-whitelist-ip-button', 'moderation-unwhitelist-ip-button',
+  'moderation-refresh-button', 'moderation-top-pubkeys-body', 'moderation-top-ips-body',
+  'moderation-rate-pubkeys-body', 'moderation-pubkey-blacklist', 'moderation-pubkey-whitelist',
+  'moderation-kind-blacklist', 'moderation-kind-whitelist', 'moderation-bypass-pubkeys',
+  'moderation-bypass-ips',
+]) el(id);
+global.document = { getElementById: (id) => el(id) };
+global.window = { __ADMIN_DASHBOARD__: { pathPrefix: '' } };
+global.CustomEvent = class { constructor(type) { this.type = type; } };
+global.fetch = async (url) => String(url).includes('/moderation/actions')
+  ? { status: 200, ok: true, json: async () => ({ limits: {} }) }
+  : String(url).includes('/moderation/limits')
+    ? { status: 200, ok: true, json: async () => ({ limits: {} }) }
+    : { status: 200, ok: true, json: async () => ({ aggregatesAvailable: false }) };
+eval(process.argv[1]);
+(async () => {
+  byId['moderation-ban-pubkey'].value = '02'.repeat(32);
+  byId['moderation-ban-button'].listeners.click[0]();
+  await new Promise((r) => setTimeout(r, 30));
+  const ok = byId['moderation-success'];
+  if (ok.classList.contains('d-none')) throw new Error('success banner was hidden after load()');
+  if (ok.textContent !== 'Limits saved. Restart the relay to apply changes.') {
+    throw new Error(`unexpected banner: ${ok.textContent}`);
+  }
+})().catch((err) => { console.error(err); process.exit(1); });
+"#;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .arg(&moderation_js)
+        .output()
+        .expect("run node moderation restart-banner check");
     assert!(
-        moderation_js.contains("Restart the relay to apply changes."),
-        "admin-moderation.js must inform operator that restart is required"
+        output.status.success(),
+        "node moderation check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
