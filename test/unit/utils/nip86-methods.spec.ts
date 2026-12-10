@@ -1,11 +1,17 @@
 import { expect } from 'chai'
 
+import { AdminModerationLimits } from '../../../src/utils/admin-moderation'
 import {
   InvalidParams,
+  KIND_CHANGES,
+  KIND_LISTS,
   NIP86_SUPPORTED_METHODS,
   PUBKEY_CHANGES,
   PUBKEY_LISTS,
+  readKind,
   readPubkey,
+  readRelayInformation,
+  RELAY_INFORMATION_FIELDS,
 } from '../../../src/utils/nip86-methods'
 
 const A = 'a'.repeat(64)
@@ -63,6 +69,60 @@ describe('NIP-86 methods', () => {
       'supportedmethods',
       ...Object.keys(PUBKEY_CHANGES),
       ...Object.keys(PUBKEY_LISTS),
+      ...Object.keys(KIND_CHANGES),
+      ...Object.keys(KIND_LISTS),
+      ...Object.keys(RELAY_INFORMATION_FIELDS),
     ])
+  })
+
+  describe('KIND_CHANGES', () => {
+    it('disallows a kind and takes it off the allow list, and the other way round', () => {
+      expect(KIND_CHANGES.disallowkind({ blacklist: [], whitelist: [1, 7] }, 1)).to.deep.equal({
+        blacklist: [1],
+        whitelist: [7],
+      })
+      expect(KIND_CHANGES.allowkind({ blacklist: [1, 7], whitelist: [] }, 1)).to.deep.equal({
+        blacklist: [7],
+        whitelist: [1],
+      })
+    })
+
+    it('leaves a [min, max] range alone', () => {
+      const current = { blacklist: [[10, 20]], whitelist: [[30, 40]] } as unknown as AdminModerationLimits['kind']
+
+      expect(KIND_CHANGES.disallowkind(current, 4)).to.deep.equal({ blacklist: [[10, 20], 4], whitelist: [[30, 40]] })
+    })
+  })
+
+  describe('readKind', () => {
+    it('accepts a whole number from 0 to 65535', () => {
+      expect(readKind([0])).to.equal(0)
+      expect(readKind([65535])).to.equal(65535)
+    })
+
+    it('refuses anything else', () => {
+      for (const params of [[], ['4'], [4.5], [-1], [65536], [null], [4, 5]]) {
+        expect(() => readKind(params), JSON.stringify(params)).to.throw(InvalidParams)
+      }
+    })
+  })
+
+  describe('readRelayInformation', () => {
+    it('trims the value', () => {
+      expect(readRelayInformation('name', ['  My relay  '])).to.equal('My relay')
+    })
+
+    it('refuses an empty name but takes an empty description or icon', () => {
+      expect(() => readRelayInformation('name', [' '])).to.throw(InvalidParams)
+      expect(readRelayInformation('description', [''])).to.equal('')
+      expect(readRelayInformation('icon', [''])).to.equal('')
+    })
+
+    it('refuses an icon that is not an http or https URL, and a value that is too long', () => {
+      expect(() => readRelayInformation('icon', ['javascript:alert(1)'])).to.throw(InvalidParams)
+      expect(() => readRelayInformation('icon', ['not a url'])).to.throw(InvalidParams)
+      expect(readRelayInformation('icon', ['https://example.com/a.png'])).to.equal('https://example.com/a.png')
+      expect(() => readRelayInformation('name', ['x'.repeat(257)])).to.throw(InvalidParams)
+    })
   })
 })
