@@ -359,6 +359,9 @@ params gets `200` with an `error`.
 | `changerelayname` | Sets `info.name`. It is required, so an empty one is refused. 256 characters at most. |
 | `changerelaydescription` | Sets `info.description`. An empty string clears it. 4096 characters at most. |
 | `changerelayicon` | Sets `info.icon`, an `http` or `https` URL of 2048 characters at most. An empty string clears it. |
+| `banevent` | Adds the event id and its reason to the banned events and deletes the stored copy of the event. |
+| `allowevent` | Takes the event id off the banned events. A deleted event is not brought back. |
+| `listbannedevents` | `[{"id": "<hex>", "reason": "<text or null>"}, ...]`, newest first. |
 | `blockip` | Adds the IP address to `limits.connection.ipBlacklist`. |
 | `unblockip` | Takes the IP address off `limits.connection.ipBlacklist`. |
 | `listblockedips` | `[{"ip": "<address>"}, ...]` from `limits.connection.ipBlacklist`. |
@@ -377,6 +380,11 @@ A blocked address cannot open a WebSocket connection or make an HTTP request to 
 `limits.connection.ipWhitelist` is never blocked. The address is the one the relay uses for its connection rate limits,
 so behind a reverse proxy the `network.remoteIpHeader` and `network.trustedProxies` settings decide which address is
 blocked. Blocking the address your own requests come from locks you out of this API, unless it is also whitelisted.
+
+An event id is 64 hex characters. Banned events are kept in the `banned_events` table, not in the settings file, together
+with the reason of the ban. A banned event is refused with `blocked:` when a client publishes it, and the database
+refuses it too on the paths that do not go through the relay's message handler, such as event import and sync.
+`listeventsneedingmoderation` is not served: the relay has no way to flag events for review.
 
 **A non-empty whitelist means only those pubkeys can publish.** The first `allowpubkey` on a relay with an empty
 whitelist therefore turns an open relay into an allowlist-only one. That is what `limits.event.pubkey.whitelist` does
