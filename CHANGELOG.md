@@ -1,5 +1,11 @@
 # nostream
 
+## 3.18.1
+
+### Patch Changes
+
+- [#1479](https://github.com/cameri/nostream/pull/1479) [`a5c361e`](https://github.com/cameri/nostream/commit/a5c361eee7a3edd405922723891a9d2b5c3d9c2d) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - The NIP-86 method tables and param readers now live in `src/utils/nip86-methods.ts`, so the controller only dispatches. No change in behaviour.
+
 ## 3.18.0
 
 ### Minor Changes
