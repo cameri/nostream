@@ -61,10 +61,13 @@ export const RELAY_INFORMATION_FIELDS: Record<string, RelayInformationField> = {
   changerelayicon: 'icon',
 }
 
+export const EVENT_METHODS = ['banevent', 'allowevent', 'listbannedevents']
+
 export const IP_METHODS = ['blockip', 'unblockip', 'listblockedips']
 
 export const NIP86_SUPPORTED_METHODS = [
   'supportedmethods',
+  ...EVENT_METHODS,
   ...IP_METHODS,
   ...Object.keys(PUBKEY_CHANGES),
   ...Object.keys(PUBKEY_LISTS),
@@ -134,6 +137,22 @@ export const readRelayInformation = (field: RelayInformationField, params: unkno
   }
 
   return trimmed
+}
+
+const HEX_EVENT_ID = /^[0-9a-fA-F]{64}$/
+
+export const readEventId = (params: unknown[]): { id: string; reason?: string } => {
+  const [id, reason] = params
+
+  if (params.length < 1 || params.length > 2 || typeof id !== 'string' || !HEX_EVENT_ID.test(id)) {
+    throw new InvalidParams('params must be ["<32-byte-hex-event-id>", "<optional-reason>"]')
+  }
+
+  if (reason !== undefined && typeof reason !== 'string') {
+    throw new InvalidParams('the reason must be a string')
+  }
+
+  return { id: id.toLowerCase(), reason: reason as string | undefined }
 }
 
 export const readIp = (params: unknown[]): string => {

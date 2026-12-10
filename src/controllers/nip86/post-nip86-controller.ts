@@ -1,10 +1,11 @@
 import { Request, Response } from 'express'
 
 import { IController } from '../../@types/controllers'
-import { INotificationOutboxRepository } from '../../@types/repositories'
+import { IEventRepository, INotificationOutboxRepository } from '../../@types/repositories'
 import { readAdminModerationLimits, ValidationError } from '../../utils/admin-moderation'
 import { readBlockedIps, saveBlockedIpsFromRequest } from '../../utils/admin-ip-block'
 import { isSameAddress } from '../../utils/ip-block'
+import { recordAdminAuditFromRequest } from '../../utils/record-admin-audit'
 import { saveModerationLimitsFromRequest } from '../../utils/admin-moderation-persist'
 import { saveRelayInformationFromRequest } from '../../utils/admin-relay-info'
 import {
@@ -12,6 +13,7 @@ import {
   KIND_CHANGES,
   KIND_LISTS,
   readIp,
+  readEventId,
   NIP86_SUPPORTED_METHODS,
   PUBKEY_CHANGES,
   PUBKEY_LISTS,
@@ -27,7 +29,10 @@ import { AdminRequest } from '../../handlers/request-handlers/admin-json-body-mi
  * its payload tag). Only the methods that map onto settings the relay already has are served.
  */
 export class PostNip86Controller implements IController {
-  public constructor(private readonly notificationOutboxRepository: INotificationOutboxRepository) {}
+  public constructor(
+    private readonly notificationOutboxRepository: INotificationOutboxRepository,
+    private readonly eventRepository: IEventRepository,
+  ) {}
 
   public async handleRequest(request: Request, response: Response): Promise<void> {
     const { method, params } = (request.body ?? {}) as { method?: unknown; params?: unknown }
@@ -69,6 +74,27 @@ export class PostNip86Controller implements IController {
         this.notificationOutboxRepository,
         { action: method, ip, source: 'nip86', actor: (request as AdminRequest).nip98Pubkey },
       )
+
+      return true
+    }
+
+    if (method === 'listbannedevents') {
+      return this.eventRepository.findBannedEvents()
+    }
+
+    if (method === 'banevent' || method === 'allowevent') {
+      const { id, reason } = readEventId(params)
+      if (method === 'banevent') {
+        await this.eventRepository.banEvent(id, reason)
+      } else {
+        await this.eventRepository.unbanEvent(id)
+      }
+      await recordAdminAuditFromRequest('moderation.action', request, {
+        action: method,
+        eventId: id,
+        source: 'nip86',
+        actor: (request as AdminRequest).nip98Pubkey,
+      })
 
       return true
     }

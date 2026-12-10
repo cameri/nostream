@@ -18,6 +18,8 @@ describe('post-nip86-controller factory', () => {
   it('creates the controller on the master database', () => {
     const getMasterDbClient = Sinon.stub(databaseClient, 'getMasterDbClient').returns(Sinon.stub() as any)
 
+    Sinon.stub(databaseClient, 'getReadReplicaDbClient').returns(Sinon.stub() as any)
+
     expect(createPostNip86Controller()).to.be.instanceOf(PostNip86Controller)
     expect(getMasterDbClient).to.have.been.calledOnce
   })
