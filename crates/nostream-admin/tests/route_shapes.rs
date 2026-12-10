@@ -406,6 +406,7 @@ async fn get_moderation_stats_answers_the_summary() {
         &[
             "windowHours",
             "since",
+            "aggregatesAvailable",
             "topPublishingPubkeys",
             "topClientIps",
             "rateLimitHits",
