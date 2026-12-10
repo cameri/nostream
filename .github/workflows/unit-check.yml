@@ -18,6 +18,7 @@ on:
       # The settings-bound surface: the walk, the composition, and the two doors' tests.
       - 'crates/nostream-config/spec/settings-bound-report.unit.toml'
       - 'crates/nostream-config/spec/settings-bound-report.preview.yml'
+      - 'crates/nostream-config/src/validate.rs'
       - 'crates/nostream-config/tests/validator.rs'
       - 'crates/nostream-config/tests/load.rs'
       - 'crates/nostreamd/tests/check_flag.rs'

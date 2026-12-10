@@ -150,7 +150,7 @@ target = "check_flag"
 test = "check_reports_a_ceiling_and_a_schema_fault_together"
 given = "an over-ceiling frame-memory budget and an unknown rate-limiter strategy"
 when = "nostreamd --check runs"
-then = "both lines print on stderr in the walk's order, settings invalid: 2 issues and exit 2"
+then = "both walk lines print on stderr in the walk's order, the class-level $ line follows them, settings invalid: 3 issues and exit 2"
 
 [[story]]
 name = "check_reports_nothing_for_the_shipped_defaults"
@@ -206,7 +206,7 @@ target = "config_cli"
 test = "config_validate_reports_a_ceiling_and_a_schema_fault_together"
 given = "an over-ceiling frame-memory budget and an unknown rate-limiter strategy"
 when = "nostream-cli config validate runs"
-then = "both lines print on stdout in the walk's order, settings invalid: 2 issues and exit 2"
+then = "both walk lines print on stdout in the walk's order, the class-level $ line follows them, settings invalid: 3 issues and exit 2"
 
 [[story]]
 name = "config_validate_reports_a_typed_fault_beside_a_walk_fault"

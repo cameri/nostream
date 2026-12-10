@@ -273,10 +273,10 @@ pub fn fit(candidate: &Value, defaults: &Value) -> Result<Settings, Issue> {
 /// the document does not fit the typed schema. The typed finding is admitted unless a walk
 /// finding's path is *equal* to it — exact string equality over the rendered paths, not a
 /// prefix — because the walk's array-element parent line would otherwise swallow the typed
-/// child that names the offending key. `$` is admitted like any other path: the walk reaches
-/// it only for a non-mapping root and the merged document's root is the defaults mapping, so
-/// equality cannot duplicate a finding, and `$` is the only report a class-level typed fault
-/// has.
+/// child that names the offending key. `$` is admitted like any other path: a scalar or
+/// sequence user document survives the merge, so both stages can report `$`, and equality
+/// keeps one line rather than two because their messages differ; `$` is also the only report
+/// a class-level typed fault has.
 pub fn validate_document_and_fit(candidate: &Value, defaults: &Value) -> Vec<Issue> {
     let mut issues = validate_document(candidate, defaults);
     if let Err(issue) = fit(candidate, defaults) {

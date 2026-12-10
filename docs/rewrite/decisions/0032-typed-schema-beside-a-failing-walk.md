@@ -51,15 +51,24 @@ that already parsed it whenever the walk was clean.
 The typed finding is admitted unless a walk finding's `path` is byte-equal to its own; both are
 rendered by `format_path_tokens`. Equality is the whole rule:
 
-- the walk never emits `$` for the merged document — it reaches `$` only for a non-mapping root
-  (`crates/nostream-config/src/validate.rs:533-540`) and the merged root is the defaults
-  mapping — so equality cannot duplicate a walk finding;
-- a `$` finding is the only report a `u32` overflow has, so excluding `$` would keep exactly the
-  suppression this record removes;
+- `$` is admitted like any other path even though both stages can report it: a scalar or
+  sequence user document survives `merge_deep_right` as the right-hand value
+  (`crates/nostream-config/src/value.rs:132-147`), so the walk renders `$` for a non-mapping
+  root (`crates/nostream-config/src/validate.rs:533-540`). The two `$` findings carry
+  different messages — the walk's `Expected object, got …`, `fit`'s `settings do not fit the
+  typed schema` — and equality keeps one line rather than two, which is the dedup this rule
+  exists for;
+- a `$` finding is otherwise the only report a `u32` overflow has, so excluding `$` would keep
+  exactly the suppression this record removes;
 - a prefix rule is refused because the array-element parent line
   `limits.event.rateLimits[0]: Array element does not match expected schema shape` would swallow
   the typed child `limits.event.rateLimits[0].rate: must not be negative`, the line that names
-  the actionable key.
+  the actionable key;
+- rendered paths are not injective: a key spelled `a.b` and the nesting `a: {b:}` both render
+  `a.b` (`format_path_tokens`, `crates/nostream-config/src/path.rs:36-54`), so equality can
+  treat two locations as one. It can suppress a second finding and lower a count on a document
+  that already fails; it cannot flip a verdict, because the walk's finding at the colliding
+  render still reports the document as invalid.
 
 A consequence, deliberate and not an oversight: a shape fault that also defeats the typed parse
 now carries the class-level `$: settings do not fit the typed schema` line after the shape line
@@ -84,8 +93,10 @@ The admin API is not converted. Five call sites use `validate_document` alone:
 (`POST /admin/settings/validate`), `crates/nostream-admin/src/state.rs:1084`,
 `crates/nostream-admin/src/controllers/patch_settings.rs:154`,
 `crates/nostream-admin/src/controllers/patch_notifications.rs:58` and
-`crates/nostream-admin/src/utils/moderation.rs:412`. The last two are **write paths** that gate
-`save_user_settings` on `validate_document` alone, so a typed-only fault is persisted by the
+`crates/nostream-admin/src/utils/moderation.rs:412`. Three of them are **write paths** that
+gate `save_user_settings` on `validate_document` alone — `patch_settings.rs:154` (save at
+`:162`), `patch_notifications.rs:58` (save at `:63`) and `moderation.rs:412` (called from
+`post_moderation_actions.rs:48`, save at `:53`) — so a typed-only fault is persisted by the
 admin API and discarded by the daemon on the next load. That gap is a follow-up issue, not a
 claim of this record.
 
@@ -94,8 +105,8 @@ claim of this record.
 An existing empty directory, a nonexistent directory and a checkout with no `settings.yaml`
 all report `settings valid: 0 issues` at exit 0 on both doors, as they did before this change.
 The shipped defaults are parsed into `Settings` before any walk
-(`crates/nostream-config/src/load.rs:414-415`), and an absent user document returns before the
-walk (`:432-439`), so the composition never runs on either path.
+(`crates/nostream-config/src/load.rs:443-444`), and an absent user document returns before the
+walk (`:461-468`), so the composition never runs on either path.
 
 ## Consequences
 
@@ -112,3 +123,9 @@ walk (`:432-439`), so the composition never runs on either path.
 - The worked surface is declared as a unit (`crates/nostream-config/spec/
   settings-bound-report.unit.toml`, 27 stories across four targets) with empty capability
   lists, so a storage, egress or settings import in the walk fails `unit-check`.
+- The `unit-check` job filters each `--list` capture to the declaration's names rather than
+  supplying the raw list: a raw list fails the check on the first test no story claims
+  (`crates/nostream-unit/src/lib.rs:354-371`), and each of the four targets holds tests outside
+  this surface, so the enumeration is deliberate (spec R8) and the declaration, not the tree,
+  is the index of what the surface covers. The cost is that a newly added test in one of those
+  four targets is not reported as unclaimed by this job.
