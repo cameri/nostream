@@ -267,6 +267,32 @@ pub fn fit(candidate: &Value, defaults: &Value) -> Result<Settings, Issue> {
     }
 }
 
+/// Validates a document with both stages: the walk, then the typed schema.
+///
+/// [`validate_document`]'s findings come first, in its own order, then [`fit`]'s finding when
+/// the document does not fit the typed schema. The typed finding is admitted unless a walk
+/// finding's path is *equal* to it — exact string equality over the rendered paths, not a
+/// prefix — because the walk's array-element parent line would otherwise swallow the typed
+/// child that names the offending key. `$` is admitted like any other path: a scalar or
+/// sequence user document survives the merge, so both stages can report `$`, and equality
+/// keeps one line rather than two because their messages differ; `$` is also the only report
+/// a class-level typed fault has.
+pub fn validate_document_and_fit(candidate: &Value, defaults: &Value) -> Vec<Issue> {
+    let mut issues = validate_document(candidate, defaults);
+    if let Err(issue) = fit(candidate, defaults) {
+        admit(&mut issues, issue);
+    }
+    issues
+}
+
+/// Appends the typed finding unless the walk already reported its exact path.
+fn admit(issues: &mut Vec<Issue>, issue: Issue) {
+    if issues.iter().any(|existing| existing.path == issue.path) {
+        return;
+    }
+    issues.push(issue);
+}
+
 /// Restores the declared type of every `f64` leaf the projection lost to [`serialize_js_number`].
 ///
 /// Each path in [`crate::settings::FLOAT_FIELDS`] that the projection carries is replaced by
@@ -396,7 +422,8 @@ pub struct DiscardedStoreSelection {
 pub struct LoadOutcome {
     /// The effective typed settings (the defaults when `used_defaults` is true).
     pub settings: Settings,
-    /// Findings from the user's document, in the validator's order. Empty on success.
+    /// Findings from the user's document: the document walk's in its capture order, then the
+    /// typed stage's finding when it is not already there. Empty on success.
     pub issues: Vec<Issue>,
     /// Whether the user's document was rejected and the defaults were substituted.
     pub used_defaults: bool,
@@ -409,6 +436,9 @@ pub struct LoadOutcome {
 }
 
 /// Loads and validates the effective settings, falling back to the defaults on any failure.
+///
+/// `issues` is [`validate_document_and_fit`]'s list: the document walk's findings in their
+/// capture order, then the typed stage's finding when it is not already there.
 pub fn load(paths: &SettingsPaths) -> Result<LoadOutcome, ConfigError> {
     let defaults = load_defaults(&paths.default_settings_file)?;
     let defaults_settings: Settings =
@@ -439,35 +469,28 @@ pub fn load(paths: &SettingsPaths) -> Result<LoadOutcome, ConfigError> {
     };
 
     let merged = merge(&defaults, &user);
-    let issues = validate_document(&merged, &defaults);
-    if !issues.is_empty() {
-        let discarded_store_selection = discarded_store_selection(&user, &issues);
-        return Ok(LoadOutcome {
-            settings: defaults_settings,
-            issues,
-            used_defaults: true,
-            discarded_store_selection,
-        });
+    let mut issues = validate_document(&merged, &defaults);
+    match fit(&merged, &defaults) {
+        Ok(settings) => {
+            if issues.is_empty() {
+                return Ok(LoadOutcome {
+                    settings,
+                    issues,
+                    used_defaults: false,
+                    discarded_store_selection: None,
+                });
+            }
+        }
+        Err(issue) => admit(&mut issues, issue),
     }
 
-    match fit(&merged, &defaults) {
-        Ok(settings) => Ok(LoadOutcome {
-            settings,
-            issues,
-            used_defaults: false,
-            discarded_store_selection: None,
-        }),
-        Err(issue) => {
-            let discarded_store_selection =
-                discarded_store_selection(&user, std::slice::from_ref(&issue));
-            Ok(LoadOutcome {
-                settings: defaults_settings,
-                issues: vec![issue],
-                used_defaults: true,
-                discarded_store_selection,
-            })
-        }
-    }
+    let discarded_store_selection = discarded_store_selection(&user, &issues);
+    Ok(LoadOutcome {
+        settings: defaults_settings,
+        issues,
+        used_defaults: true,
+        discarded_store_selection,
+    })
 }
 
 /// Records the store the rejected document selected: `eventStore.backend` when the document

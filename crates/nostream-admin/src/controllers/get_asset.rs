@@ -43,7 +43,7 @@ pub async fn handle(
         return Ok(not_found());
     }
     let path = state.assets_dir().join(&name);
-    match std::fs::read(&path) {
+    match tokio::fs::read(&path).await {
         Ok(bytes) => Ok((
             StatusCode::OK,
             [(header::CONTENT_TYPE, content_type(&name))],
