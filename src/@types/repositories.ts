@@ -62,6 +62,11 @@ export interface EventQueryOptions {
   excludeDeleted?: boolean
 }
 
+export interface BannedEvent {
+  id: EventId
+  reason: string | null
+}
+
 export interface IEventRepository {
   create(event: Event): Promise<number>
   createMany(events: Event[]): Promise<number>
@@ -74,6 +79,12 @@ export interface IEventRepository {
   deleteByPubkeyAndIds(pubkey: Pubkey, ids: EventId[]): Promise<number>
   deleteByPubkeyExceptKinds(pubkey: Pubkey, excludedKinds: number[]): Promise<number>
   hasActiveRequestToVanish(pubkey: Pubkey, client?: DatabaseClient): Promise<boolean>
+  /** Bans an event id (a repeated ban only changes the reason) and deletes the stored copy, if any. */
+  banEvent(id: EventId, reason?: string): Promise<void>
+  /** Resolves with whether the id was banned. */
+  unbanEvent(id: EventId): Promise<boolean>
+  isEventBanned(id: EventId): Promise<boolean>
+  findBannedEvents(): Promise<BannedEvent[]>
   deleteExpiredAndRetained(options?: EventRetentionOptions): Promise<EventPurgeCounts>
 }
 
