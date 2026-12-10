@@ -97,7 +97,12 @@ fn an_invalid_override_falls_back_to_the_defaults_and_reports_the_issues() {
             .iter()
             .map(|issue| issue.to_string())
             .collect::<Vec<_>>(),
-        vec!["limits.rateLimiter.strategy: strategy must be ewma or sliding_window"]
+        vec![
+            "limits.rateLimiter.strategy: strategy must be ewma or sliding_window",
+            "$: settings do not fit the typed schema",
+        ],
+        "the strategy is an enum the typed parse cannot hold, so the walk's line is followed by \
+         the class-level finding (ADR 0032 D37)"
     );
     assert_eq!(
         outcome.settings.info.name, "nostream.your-domain.com",
@@ -376,6 +381,134 @@ fn a_fractional_integer_field_is_refused_by_validation_and_by_the_daemon_alike()
 }
 
 #[test]
+fn a_typed_fault_is_reported_beside_a_walk_fault() {
+    // The typed stage used to run only when the document walk was empty, so a document the
+    // walk refused lost the typed fault the same document reports alone (job 075, ADR 0032).
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "admin:\n  notifications:\n    deliveryLogRetentionDays: 0\nnetwork:\n  maxPayloadSize: -1\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert!(outcome.used_defaults);
+    assert_eq!(
+        outcome
+            .issues
+            .iter()
+            .map(|issue| issue.to_string())
+            .collect::<Vec<_>>(),
+        vec![
+            "admin.notifications.deliveryLogRetentionDays: deliveryLogRetentionDays must be at least 1",
+            "network.maxPayloadSize: must not be negative",
+        ]
+    );
+}
+
+#[test]
+fn a_shared_path_is_reported_once_by_the_walk() {
+    // A walk finding and the typed finding at the same path are one finding: the typed stage
+    // is admitted by exact path equality, not appended beside the walk's line.
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "network:\n  frameMemoryBudgetBytes: -1\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert!(outcome.used_defaults);
+    assert_eq!(
+        outcome
+            .issues
+            .iter()
+            .map(|issue| issue.to_string())
+            .collect::<Vec<_>>(),
+        vec!["network.frameMemoryBudgetBytes: frameMemoryBudgetBytes must be greater than 0"]
+    );
+}
+
+#[test]
+fn a_parent_path_does_not_swallow_a_typed_child() {
+    // The walk's array-element line is a prefix of the typed child's path, and the child is
+    // the line that names the actionable key: equality admits it, a prefix rule would not.
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "limits:\n  event:\n    rateLimits:\n      - period: nope\n        rate: -1\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert!(outcome.used_defaults);
+    assert_eq!(
+        outcome
+            .issues
+            .iter()
+            .map(|issue| issue.to_string())
+            .collect::<Vec<_>>(),
+        vec![
+            "limits.event.rateLimits[0].period: period must be a number of milliseconds",
+            "limits.event.rateLimits[0]: Array element does not match expected schema shape",
+            "limits.event.rateLimits[0].rate: must not be negative",
+        ]
+    );
+}
+
+#[test]
+fn a_class_level_typed_fault_is_reported_beside_a_walk_fault() {
+    // A `u32` overflow is invisible to the numeric walk, so `fit` falls back to `$`; that
+    // finding is the only report the overflow has and is admitted beside the walk's.
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "admin:\n  notifications:\n    retry:\n      maxAttempts: 4294967296\n    deliveryLogRetentionDays: 0\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert!(outcome.used_defaults);
+    assert_eq!(
+        outcome
+            .issues
+            .iter()
+            .map(|issue| issue.to_string())
+            .collect::<Vec<_>>(),
+        vec![
+            "admin.notifications.deliveryLogRetentionDays: deliveryLogRetentionDays must be at least 1",
+            "$: settings do not fit the typed schema",
+        ]
+    );
+}
+
+#[test]
+fn a_class_level_typed_fault_follows_a_shape_fault() {
+    // A shape fault defeats the typed parse, so the class-level line follows the walk's: a
+    // deliberate consequence of admitting `$`, not an oversight (ADR 0032 D37).
+    let config_dir = TempDir::new().expect("tempdir");
+    write(
+        config_dir.path(),
+        "settings.yaml",
+        "network:\n  maxPayloadSize: abc\n",
+    );
+    let outcome = load(&paths(config_dir.path())).expect("the settings load");
+
+    assert!(outcome.used_defaults);
+    assert_eq!(
+        outcome
+            .issues
+            .iter()
+            .map(|issue| issue.to_string())
+            .collect::<Vec<_>>(),
+        vec![
+            "network.maxPayloadSize: Expected number, got string",
+            "$: settings do not fit the typed schema",
+        ]
+    );
+}
+
+#[test]
 fn a_fractional_rate_blames_the_period_not_the_rate() {
     // `targetEventsPerSecond` is an `f64` and `periodMs` a `u64`, and the walk reads the
     // field's type off the serialized projection - where `serialize_js_number` writes the
@@ -552,7 +685,12 @@ fn nip05_proxy_unknown_mode_discards_the_document() {
             .iter()
             .map(|issue| issue.to_string())
             .collect::<Vec<_>>(),
-        vec!["nip05.proxy: proxy must be disabled or pin"]
+        vec![
+            "nip05.proxy: proxy must be disabled or pin",
+            "$: settings do not fit the typed schema",
+        ],
+        "the proxy is an enum the typed parse cannot hold, so the walk's line is followed by the \
+         class-level finding (ADR 0032 D37)"
     );
     assert_eq!(
         outcome.settings.nip05.and_then(|nip05| nip05.proxy),
