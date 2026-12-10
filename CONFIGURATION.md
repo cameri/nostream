@@ -350,10 +350,18 @@ params gets `200` with an `error`.
 | `unallowpubkey` | Takes the pubkey off the whitelist. It is not added to the blacklist. |
 | `listbannedpubkeys` | `[{"pubkey": "<hex>"}, ...]` from the blacklist. |
 | `listallowedpubkeys` | `[{"pubkey": "<hex>"}, ...]` from the whitelist. |
+| `banevent` | Adds the event id and its reason to the banned events and deletes the stored copy of the event. |
+| `allowevent` | Takes the event id off the banned events. A deleted event is not brought back. |
+| `listbannedevents` | `[{"id": "<hex>", "reason": "<text or null>"}, ...]`, newest first. |
 
 A pubkey is 64 hex characters. The optional reason of the ban and allow methods is accepted and not stored, and the
 lists do not return one. Changes are written to the settings file like the admin console's, take effect without a
 restart, and are recorded in the admin audit log.
+
+An event id is 64 hex characters. Banned events are kept in the `banned_events` table, not in the settings file, together
+with the reason of the ban. A banned event is refused with `blocked:` when a client publishes it, and the database
+refuses it too on the paths that do not go through the relay's message handler, such as event import and sync.
+`listeventsneedingmoderation` is not served: the relay has no way to flag events for review.
 
 **A non-empty whitelist means only those pubkeys can publish.** The first `allowpubkey` on a relay with an empty
 whitelist therefore turns an open relay into an allowlist-only one. That is what `limits.event.pubkey.whitelist` does
