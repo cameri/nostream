@@ -24,6 +24,7 @@ use axum::response::{IntoResponse, Response};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use nostream_admin::{AdminState, GrafanaSettings, PrometheusMetrics};
+use nostream_config::settings::Settings;
 use nostream_core::Pubkey;
 use nostream_core::lifecycle::ShutdownState;
 use nostream_relay::connection_cap::ConnectionCap;
@@ -43,10 +44,19 @@ impl AdminHttp {
     ///
     /// The document answers on the public root before the admin gate runs, so it is reachable
     /// with `admin.enabled: false`. Every other request continues to the admin router.
-    pub fn new(router: Router, state: Arc<AdminState>, relay_pubkey: Option<Pubkey>) -> Arc<Self> {
+    pub fn new(
+        router: Router,
+        state: Arc<AdminState>,
+        settings: Arc<Settings>,
+        relay_pubkey: Option<Pubkey>,
+    ) -> Arc<Self> {
+        let path_prefix =
+            nostream_admin::utils::http::path_prefix_from_relay_url(&settings.info.relay_url);
         let router = router.layer(middleware::from_fn_with_state(
             Nip11State {
                 state,
+                settings,
+                path_prefix,
                 relay_pubkey,
             },
             nip11_middleware,
@@ -55,11 +65,14 @@ impl AdminHttp {
     }
 }
 
-/// The state the NIP-11 middleware reads: the admin state (settings, paths, clock) and the
-/// daemon's own signing key, resolved where the environment was read.
+/// The state the NIP-11 middleware reads: the daemon's **running** settings (the ones every
+/// relay handler enforces, not `AdminState::settings()`'s per-request reread), the admin state
+/// (paths and clock), the mount prefix and the daemon's signing key.
 #[derive(Clone)]
 struct Nip11State {
     state: Arc<AdminState>,
+    settings: Arc<Settings>,
+    path_prefix: String,
     relay_pubkey: Option<Pubkey>,
 }
 
@@ -73,21 +86,13 @@ async fn nip11_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    if !is_nip11_request(&request, &nip11.state) {
+    if !is_nip11_request(&request, &nip11) {
         return next.run(request).await;
     }
 
     if request.method() == Method::OPTIONS {
         return with_cors(StatusCode::NO_CONTENT.into_response());
     }
-
-    let settings = match nip11.state.settings() {
-        Ok(settings) => settings,
-        Err(error) => {
-            tracing::warn!(error = %error, "the NIP-11 document could not read the settings");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    };
 
     // The status document's key is authoritative while it is fresh; otherwise the daemon's
     // own signing key is. `resolve_self` keeps a parsable `info.self`/`info.pubkey` as the
@@ -96,8 +101,8 @@ async fn nip11_middleware(
         nostream_admin::utils::status::read(nip11.state.paths(), nip11.state.clock().now_ms())
             .ok()
             .and_then(|published| published.document.relay_pubkey);
-    let self_pubkey = nip11::resolve_self(&settings, status_pubkey.or(nip11.relay_pubkey));
-    let document = nip11::document(&settings, env!("CARGO_PKG_VERSION"), self_pubkey);
+    let self_pubkey = nip11::resolve_self(&nip11.settings, status_pubkey.or(nip11.relay_pubkey));
+    let document = nip11::document(&nip11.settings, env!("CARGO_PKG_VERSION"), self_pubkey);
 
     let mut response = axum::Json(document).into_response();
     response.headers_mut().insert(
@@ -107,35 +112,44 @@ async fn nip11_middleware(
     with_cors(response)
 }
 
-/// Whether the request is the NIP-11 probe: the public root, a GET/OPTIONS, and an explicit
-/// `application/nostr+json` accept token with a positive quality.
-fn is_nip11_request(request: &Request, state: &AdminState) -> bool {
-    if request.method() != Method::GET && request.method() != Method::OPTIONS {
+/// Whether the request is the NIP-11 probe: the public root, a GET/OPTIONS, and — for GET —
+/// an explicit `application/nostr+json` accept token with a positive quality. A browser
+/// preflight carries `Accept: */*`, so OPTIONS is accepted on the root without the token.
+fn is_nip11_request(request: &Request, nip11: &Nip11State) -> bool {
+    let get = request.method() == Method::GET;
+    let options = request.method() == Method::OPTIONS;
+    if !get && !options {
         return false;
     }
-    if !has_nostr_json_accept(request.headers()) {
+    if !is_root_path(request.uri().path(), &nip11.path_prefix) {
         return false;
     }
 
-    let path = request.uri().path();
+    options || has_nostr_json_accept(request.headers())
+}
+
+/// The public root, with or without the configured mount prefix.
+fn is_root_path(path: &str, prefix: &str) -> bool {
     if path == "/" {
         return true;
     }
-
-    let prefix = state.path_prefix();
-    !prefix.is_empty() && (path == prefix || path == format!("{prefix}/"))
+    if prefix.is_empty() {
+        return false;
+    }
+    path == prefix || path == format!("{prefix}/")
 }
 
 /// `hasExplicitNostrJsonAcceptHeader`: any `application/nostr+json` token with `q > 0`
-/// (or no `q`) in the `Accept` header.
+/// (or no `q`) across every `Accept` header value.
 fn has_nostr_json_accept(headers: &HeaderMap) -> bool {
-    let Some(value) = headers.get(header::ACCEPT) else {
-        return false;
-    };
-    let Ok(value) = value.to_str() else {
-        return false;
-    };
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .any(|value| value.to_str().is_ok_and(accepts_nostr_json))
+}
 
+/// Whether one `Accept` value carries an acceptable `application/nostr+json` token.
+fn accepts_nostr_json(value: &str) -> bool {
     value.split(',').any(|token| {
         let mut parts = token.split(';');
         let media = parts.next().unwrap_or_default().trim();
@@ -455,5 +469,14 @@ mod tests {
             "application/nostr+json;q=nope"
         )));
         assert!(!has_nostr_json_accept(&HeaderMap::new()));
+
+        // Repeated `Accept` headers are combined, as the capture's helper does.
+        let mut repeated = HeaderMap::new();
+        repeated.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+        repeated.append(
+            header::ACCEPT,
+            HeaderValue::from_static("application/nostr+json"),
+        );
+        assert!(has_nostr_json_accept(&repeated));
     }
 }

@@ -351,6 +351,7 @@ async fn serve(
     let http_fallback = nostreamd::admin_http::AdminHttp::new(
         admin_router,
         Arc::clone(&admin_state),
+        Arc::clone(&settings),
         relay_public_key,
     );
     let accept_task =

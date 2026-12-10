@@ -125,16 +125,17 @@ async fn request_with(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, 
     (status, body)
 }
 
-/// One `GET` carrying `headers`, returning the status, the response head and the body.
+/// One request carrying `headers`, returning the status, the response head and the body.
 async fn request_with_head(
     port: u16,
+    method: &str,
     path: &str,
     headers: &[(&str, &str)],
 ) -> (u16, String, String) {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
-    let mut head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -281,7 +282,7 @@ async fn the_daemon_serves_nip11_with_admin_disabled() {
     assert_eq!(wait_for_daemon(port).await, 404);
 
     let (status, head, body) =
-        request_with_head(port, "/", &[("Accept", "application/nostr+json")]).await;
+        request_with_head(port, "GET", "/", &[("Accept", "application/nostr+json")]).await;
     assert_eq!(status, 200, "the NIP-11 document: {body}");
     let head = head.to_ascii_lowercase();
     assert!(
@@ -314,6 +315,34 @@ async fn the_daemon_serves_nip11_with_admin_disabled() {
     assert_eq!(
         document["peering"]["terms"],
         serde_json::json!([{ "amount": 1000, "unit": "msats", "period": 2592000 }])
+    );
+
+    // Repeated `Accept` headers are combined, as the capture's helper does.
+    let (status, _head, body) = request_with_head(
+        port,
+        "GET",
+        "/",
+        &[
+            ("Accept", "text/html"),
+            ("Accept", "application/nostr+json"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "the second Accept header: {body}");
+
+    // A browser preflight carries `Accept: */*`, not the GET's NIP-11 token.
+    let (status, head, _) = request_with_head(
+        port,
+        "OPTIONS",
+        "/",
+        &[("Accept", "*/*"), ("Access-Control-Request-Method", "GET")],
+    )
+    .await;
+    assert_eq!(status, 204, "the preflight: {head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("access-control-allow-origin: *"),
+        "the preflight CORS: {head}"
     );
 
     // Without the explicit NIP-11 accept header, the root keeps the admin router's behaviour.
