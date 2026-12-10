@@ -29,8 +29,11 @@ export const PUBKEY_LISTS: Record<string, keyof AdminModerationLimits['pubkey']>
   listallowedpubkeys: 'whitelist',
 }
 
+export const EVENT_METHODS = ['banevent', 'allowevent', 'listbannedevents']
+
 export const NIP86_SUPPORTED_METHODS = [
   'supportedmethods',
+  ...EVENT_METHODS,
   ...Object.keys(PUBKEY_CHANGES),
   ...Object.keys(PUBKEY_LISTS),
 ]
@@ -49,4 +52,20 @@ export const readPubkey = (params: unknown[]): string => {
   }
 
   return pubkey.toLowerCase()
+}
+
+const HEX_EVENT_ID = /^[0-9a-fA-F]{64}$/
+
+export const readEventId = (params: unknown[]): { id: string; reason?: string } => {
+  const [id, reason] = params
+
+  if (params.length < 1 || params.length > 2 || typeof id !== 'string' || !HEX_EVENT_ID.test(id)) {
+    throw new InvalidParams('params must be ["<32-byte-hex-event-id>", "<optional-reason>"]')
+  }
+
+  if (reason !== undefined && typeof reason !== 'string') {
+    throw new InvalidParams('the reason must be a string')
+  }
+
+  return { id: id.toLowerCase(), reason: reason as string | undefined }
 }

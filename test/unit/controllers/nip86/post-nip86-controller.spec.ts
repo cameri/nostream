@@ -27,7 +27,7 @@ describe('PostNip86Controller', () => {
   })
 
   const handle = (body: unknown) =>
-    new PostNip86Controller({ enqueue: sandbox.stub().resolves() } as any).handleRequest(
+    new PostNip86Controller({ enqueue: sandbox.stub().resolves() } as any, {} as any).handleRequest(
       { body, ip: '127.0.0.1' } as any,
       response as any,
     )
