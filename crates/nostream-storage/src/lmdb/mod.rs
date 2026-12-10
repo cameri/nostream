@@ -20,6 +20,8 @@ mod users;
 pub use search::{
     SEARCH_INDEX_DB, SEARCH_INDEX_MARKER, SEARCH_INDEX_VERSION, term_key, term_range,
 };
+#[doc(hidden)]
+pub use search::{SearchQuery, terms as search_terms};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
