@@ -35,12 +35,14 @@ fn a_malformed_user_file_loads_the_defaults_with_findings() {
     // The gate on the serve path (check=false): findings logged, no error.
     nostreamd::settings_gate::apply_settings_gate(&outcome, false).expect("serve continues");
 
-    // The gate on the check path (check=true): findings are fatal.
+    // The gate on the check path (check=true): findings are fatal. The unknown strategy is an
+    // enum the typed parse cannot hold, so the walk's line and the class-level `$` line count
+    // two (ADR 0032 D37).
     let error = nostreamd::settings_gate::apply_settings_gate(&outcome, true)
         .expect_err("check refuses an invalid document");
     assert!(matches!(
         error,
-        nostreamd::DaemonError::InvalidSettings { count: 1 }
+        nostreamd::DaemonError::InvalidSettings { count: 2 }
     ));
 }
 
@@ -155,7 +157,7 @@ fn a_rejected_document_that_selected_lmdb_refuses_the_serve_path() {
         .expect_err("a discarded lmdb selection refuses the serve path");
     assert!(matches!(
         error,
-        nostreamd::DaemonError::InvalidSettings { count: 1 }
+        nostreamd::DaemonError::InvalidSettings { count: 2 }
     ));
 }
 

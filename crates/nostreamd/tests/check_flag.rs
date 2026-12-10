@@ -289,7 +289,11 @@ fn check_reports_a_ceiling_and_a_schema_fault_together() {
         "stderr: {stderr}"
     );
     assert!(
-        stderr.contains("settings invalid: 2 issues"),
+        stderr.contains("$: settings do not fit the typed schema"),
+        "the unknown strategy defeats the typed parse: {stderr}"
+    );
+    assert!(
+        stderr.contains("settings invalid: 3 issues"),
         "stderr: {stderr}"
     );
 }
@@ -309,6 +313,94 @@ fn check_reports_nothing_for_the_shipped_defaults() {
     assert_eq!(code, Some(0), "exit code");
     assert_eq!(stdout.trim(), "settings valid: 0 issues");
     assert_eq!(stderr, "", "the shipped defaults are not a violation");
+}
+
+#[test]
+fn check_reports_a_typed_fault_beside_a_walk_fault() {
+    // The typed stage runs on every document now, so a walk fault no longer hides a fault the
+    // same document reports alone (job 075, ADR 0032).
+    let directory = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        directory.path().join("settings.yaml"),
+        "admin:\n  notifications:\n    deliveryLogRetentionDays: 0\nnetwork:\n  maxPayloadSize: -1\n",
+    )
+    .expect("write");
+
+    let config_dir = directory.path().to_string_lossy().into_owned();
+    let (code, stdout, stderr) = run_check(
+        Duration::from_secs(30),
+        &["--check", "--config-dir", &config_dir],
+    );
+    assert_eq!(code, Some(2), "exit code");
+    assert!(stdout.is_empty(), "nothing on stdout: {stdout:?}");
+    assert!(
+        stderr.contains(
+            "admin.notifications.deliveryLogRetentionDays: deliveryLogRetentionDays must be at least 1"
+        ),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("network.maxPayloadSize: must not be negative"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("settings invalid: 2 issues"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn check_reports_a_zero_bound_and_a_retention_fault_together() {
+    // The issue's original pair: both bounds are ordinary walk rules, and the pair has to
+    // print both lines and count both (#994, ADR 0032).
+    let directory = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        directory.path().join("settings.yaml"),
+        "network:\n  frameMemoryBudgetBytes: 0\nadmin:\n  notifications:\n    deliveryLogRetentionDays: 0\n",
+    )
+    .expect("write");
+
+    let config_dir = directory.path().to_string_lossy().into_owned();
+    let (code, _stdout, stderr) = run_check(
+        Duration::from_secs(30),
+        &["--check", "--config-dir", &config_dir],
+    );
+    assert_eq!(code, Some(2), "exit code");
+    assert!(
+        stderr.contains(
+            "network.frameMemoryBudgetBytes: frameMemoryBudgetBytes must be greater than 0"
+        ),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "admin.notifications.deliveryLogRetentionDays: deliveryLogRetentionDays must be at least 1"
+        ),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("settings invalid: 2 issues"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn check_reports_nothing_for_an_absent_config_dir() {
+    // An absent directory is absence, not an empty document: the defaults load, nothing walks
+    // and the check is clean (ADR 0032 D39).
+    let directory = tempfile::tempdir().expect("tempdir");
+    let config_dir = directory
+        .path()
+        .join("absent")
+        .to_string_lossy()
+        .into_owned();
+    let (code, stdout, stderr) = run_check(
+        Duration::from_secs(30),
+        &["--check", "--config-dir", &config_dir],
+    );
+    assert_eq!(code, Some(0), "exit code");
+    assert_eq!(stdout.trim(), "settings valid: 0 issues");
+    assert_eq!(stderr, "", "absence is not a finding");
 }
 
 #[test]
@@ -333,7 +425,9 @@ fn check_exits_two_on_a_rejected_document_that_selected_lmdb() {
     assert_eq!(
         stderr.trim(),
         "limits.rateLimiter.strategy: strategy must be ewma or sliding_window\n\
-         settings invalid: 1 issues",
-        "the check path is byte-identical and prints no refusal"
+         $: settings do not fit the typed schema\n\
+         settings invalid: 2 issues",
+        "the check path is byte-identical and prints no refusal; the unknown strategy also \
+         defeats the typed parse, so the class-level line follows it (ADR 0032 D37)"
     );
 }

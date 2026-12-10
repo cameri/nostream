@@ -36,7 +36,7 @@ pub use error::ConfigError;
 pub use issue::Issue;
 pub use load::{
     DiscardedStoreSelection, LoadOutcome, fit, load, load_defaults, load_document,
-    load_user_settings, merge,
+    load_user_settings, merge, validate_document_and_fit,
 };
 pub use paths::SettingsPaths;
 pub use settings::Settings;
