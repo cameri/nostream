@@ -1,5 +1,4 @@
 ---
-"nostream": minor
 ---
 
 Serve NIP-11 on the public relay listener: add the `peering` block, resolve `self` from the
