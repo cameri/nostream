@@ -160,6 +160,13 @@ export class EventMessageHandler implements IMessageHandler {
       return
     }
 
+    reason = await this.isBannedEvent(event)
+    if (reason) {
+      logger('event %s rejected: %s', event.id, reason)
+      this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, false, reason))
+      return
+    }
+
     reason = await this.isUserAdmitted(event)
     if (reason) {
       logger('event %s rejected: %s', event.id, reason)
@@ -273,6 +280,12 @@ export class EventMessageHandler implements IMessageHandler {
 
   protected async isEventValid(event: Event): Promise<string | undefined> {
     return getEventValidationError(event, () => this.settings().info.relay_url)
+  }
+
+  protected async isBannedEvent(event: Event): Promise<string | undefined> {
+    if (await this.eventRepository.isEventBanned(event.id)) {
+      return 'blocked: this event has been banned by the relay'
+    }
   }
 
   protected async isBlockedByRequestToVanish(event: Event): Promise<string | undefined> {
