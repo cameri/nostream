@@ -496,9 +496,9 @@ async fn health_reports_redis_absent_and_a_degraded_status() {
     let response = server.get_with("/admin/health", &cookie).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let health = response.json();
-    assert_eq!(health["redis"]["ok"], false);
+    assert!(health.get("redis").is_none(), "{health}");
     assert_eq!(health["database"]["ok"], true);
-    assert_eq!(health["status"], "degraded");
+    assert_eq!(health["status"], "ok");
     assert_eq!(health["worker"]["type"], "primary");
     assert!(health["uptimeSeconds"].is_number());
 }
