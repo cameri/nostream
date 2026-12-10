@@ -362,7 +362,7 @@ a schema change. Each name is `mcp.` plus the tool's own name: the tool name is 
 **One name per tool, not one `mcp.tool_call` with the tool in `detail`.** The console's trust page
 renders `entry.action` verbatim (`resources/admin/assets/admin-trust.js:93`), so the action column
 is the only place an operator reads *which* surface did what without opening the entry: a single
-`mcp.tool_call` would print the same words for four different operations and push the distinction
+`mcp.tool_call` would print the same words for every tool and push the distinction
 into a field the page does not show. The cost is one more line in this record; the alternative
 costs the column its meaning.
 
