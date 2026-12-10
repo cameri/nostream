@@ -19,3 +19,4 @@ commit.
 | 0029 | job 062 | `0029-rate-limiter-per-prefix-bound` |
 | 0030 | job 066 | `0030-nip05-egress-embedding-forms` |
 | 0031 | job 073 | `0031-membership-list-state-change-guard` |
+| 0032 | job 075 | `0032-typed-schema-beside-a-failing-walk` |
