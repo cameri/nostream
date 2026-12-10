@@ -305,6 +305,15 @@ pub async fn import_with(
     write(format!("Import completed in {elapsed:.2}s"));
     write(format_progress(&stats));
 
+    // The capture has no such line. The totals above stay its own, and a refused deletion is
+    // one of their skipped rows, so this says which ones were not duplicates (#1202).
+    if stats.refused_deletions > 0 {
+        write(format!(
+            "Deletion requests refused over the per-request cap: {} (counted as skipped)",
+            format_number(stats.refused_deletions)
+        ));
+    }
+
     if let Some(error) = failure.into_inner() {
         return Err(CliError::Import(format!(
             "unable to write the import's output: {error}"

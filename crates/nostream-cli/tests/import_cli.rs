@@ -14,7 +14,8 @@ use std::process::{Command, Output};
 
 use nostream_cli::commands::import::{self, DEFAULT_BATCH_SIZE, ImportFormat, ParsedArgs};
 use nostream_core::Kind;
-use nostream_services::testing::{RecordingPersister, signed_event};
+use nostream_services::services::event_import_service::RepositoryEventPersister;
+use nostream_services::testing::{InMemoryEventRepository, RecordingPersister, signed_event};
 
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
@@ -304,6 +305,40 @@ async fn the_counters_use_en_us_separators() {
     assert_eq!(
         String::from_utf8(out).expect("utf-8").lines().next(),
         Some("[Processed: 1,000 | Inserted: 1,000 | Skipped: 0 | Errors: 0]")
+    );
+}
+
+/// A deletion request refused for naming more than 100 event ids is one of the skipped rows, and
+/// the summary says so on a line of its own, after the capture's totals (#1202). An import with
+/// no refusal prints no such line (`a_successful_import_prints_progress_then_the_summary`).
+#[tokio::test]
+async fn a_refused_deletion_is_named_after_the_summary() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("events.jsonl");
+    let tags: Vec<Vec<String>> = (0..101)
+        .map(|index| vec!["e".to_owned(), format!("{index:064x}")])
+        .collect();
+    let delete = signed_event(&[1; 32], Kind::DELETE, tags, "");
+    let delete = serde_json::to_string(&delete).expect("serialize");
+    fs::write(&path, format!("{}\n{delete}\n", an_event_line())).expect("write");
+    let persister =
+        std::sync::Arc::new(RepositoryEventPersister::new(InMemoryEventRepository::new()));
+
+    let mut out: Vec<u8> = Vec::new();
+    import::import_with(&path, ImportFormat::Jsonl, 1_000, persister, &mut out)
+        .await
+        .expect("a refused deletion is not an import failure");
+
+    let printed = String::from_utf8(out).expect("utf-8");
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(lines.len(), 4, "{printed}");
+    assert_eq!(
+        lines[2],
+        "[Processed: 2 | Inserted: 1 | Skipped: 1 | Errors: 0]"
+    );
+    assert_eq!(
+        lines[3],
+        "Deletion requests refused over the per-request cap: 1 (counted as skipped)"
     );
 }
 
