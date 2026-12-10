@@ -2,54 +2,16 @@ import { Request, Response } from 'express'
 
 import { IController } from '../../@types/controllers'
 import { INotificationOutboxRepository } from '../../@types/repositories'
-import { AdminModerationLimits, readAdminModerationLimits, ValidationError } from '../../utils/admin-moderation'
+import { readAdminModerationLimits, ValidationError } from '../../utils/admin-moderation'
 import { saveModerationLimitsFromRequest } from '../../utils/admin-moderation-persist'
-import { isHexPubkey } from '../../utils/nip43-invites'
+import {
+  InvalidParams,
+  NIP86_SUPPORTED_METHODS,
+  PUBKEY_CHANGES,
+  PUBKEY_LISTS,
+  readPubkey,
+} from '../../utils/nip86-methods'
 import { AdminRequest } from '../../handlers/request-handlers/admin-json-body-middleware'
-
-type PubkeyListChange = (current: AdminModerationLimits['pubkey'], pubkey: string) => AdminModerationLimits['pubkey']
-
-const without = (list: string[], pubkey: string): string[] => list.filter((entry) => entry.toLowerCase() !== pubkey)
-
-const with_ = (list: string[], pubkey: string): string[] => [...without(list, pubkey), pubkey]
-
-// A ban takes the pubkey off the allow list and an allow takes it off the ban list, as NIP-86 asks. Removing a pubkey
-// from one list does not put it on the other.
-const PUBKEY_CHANGES: Record<string, PubkeyListChange> = {
-  banpubkey: (current, pubkey) => ({
-    blacklist: with_(current.blacklist, pubkey),
-    whitelist: without(current.whitelist, pubkey),
-  }),
-  unbanpubkey: (current, pubkey) => ({ ...current, blacklist: without(current.blacklist, pubkey) }),
-  allowpubkey: (current, pubkey) => ({
-    blacklist: without(current.blacklist, pubkey),
-    whitelist: with_(current.whitelist, pubkey),
-  }),
-  unallowpubkey: (current, pubkey) => ({ ...current, whitelist: without(current.whitelist, pubkey) }),
-}
-
-const PUBKEY_LISTS: Record<string, keyof AdminModerationLimits['pubkey']> = {
-  listbannedpubkeys: 'blacklist',
-  listallowedpubkeys: 'whitelist',
-}
-
-const NIP86_SUPPORTED_METHODS = ['supportedmethods', ...Object.keys(PUBKEY_CHANGES), ...Object.keys(PUBKEY_LISTS)]
-
-class InvalidParams extends Error {}
-
-const readPubkey = (params: unknown[]): string => {
-  const [pubkey, reason] = params
-
-  if (params.length < 1 || params.length > 2 || typeof pubkey !== 'string' || !isHexPubkey(pubkey)) {
-    throw new InvalidParams('params must be ["<32-byte-hex-public-key>", "<optional-reason>"]')
-  }
-
-  if (reason !== undefined && typeof reason !== 'string') {
-    throw new InvalidParams('the reason must be a string')
-  }
-
-  return pubkey.toLowerCase()
-}
 
 /**
  * NIP-86 relay management over HTTP. The caller is authenticated before it gets here (NIP-98, with the body bound by
