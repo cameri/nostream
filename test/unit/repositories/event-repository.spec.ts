@@ -1189,11 +1189,15 @@ describe('EventRepository', () => {
     it('bans an id and deletes the stored copy in one transaction', async () => {
       const primary = createRecordingKnex()
       const replica = createRecordingKnex()
-      primary.respondWith(1, 1)
+      primary.respondWith([], [], 1, 1)
 
       await new EventRepository(primary.db, replica.db).banEvent(id, 'spam')
 
-      expect(primary.steps).to.deep.equal(['begin', 'insert', 'update', 'commit'])
+      // The lock that makes the ban wait for the inserts in flight comes first, inside the transaction.
+      expect(primary.steps).to.deep.equal(['begin', 'set', 'lock', 'insert', 'update', 'commit'])
+      expect(primary.queries[0].sql).to.equal("set local lock_timeout = '5s'")
+      expect(primary.queries[1].sql).to.equal('lock table events in share row exclusive mode')
+      primary.queries.splice(0, 2)
       expect(primary.queries[0].sql).to.equal(
         'insert into "banned_events" ("event_id", "reason") values ($1, $2) on conflict ("event_id") do update set "reason" = excluded."reason"',
       )
@@ -1207,11 +1211,11 @@ describe('EventRepository', () => {
 
     it('stores no reason as null', async () => {
       const primary = createRecordingKnex()
-      primary.respondWith(1, 0)
+      primary.respondWith([], [], 1, 0)
 
       await new EventRepository(primary.db, createRecordingKnex().db).banEvent(id)
 
-      expect(primary.queries[0].bindings).to.deep.equal([Buffer.from(id, 'hex'), null])
+      expect(primary.queries[2].bindings).to.deep.equal([Buffer.from(id, 'hex'), null])
     })
 
     it('says whether unbanning removed a ban', async () => {

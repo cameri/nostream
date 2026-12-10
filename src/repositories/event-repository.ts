@@ -555,6 +555,13 @@ export class EventRepository implements IEventRepository {
     logger('banning event %s', id)
 
     await this.masterDbClient.transaction(async (trx) => {
+      // An insert that passed the trigger's check before this ban commits cannot be seen by the update below. This
+      // lock conflicts with the row exclusive lock of every insert, so the ban waits for the inserts in flight to
+      // commit (and then deletes them) and the inserts that come after it see the ban. It is held only for this
+      // transaction, and a ban that cannot get it in time fails instead of stalling writes for long.
+      await trx.raw("set local lock_timeout = '5s'")
+      await trx.raw('lock table events in share row exclusive mode')
+
       await trx('banned_events')
         .insert({ event_id: toBuffer(id), reason: reason ?? null })
         .onConflict('event_id')
