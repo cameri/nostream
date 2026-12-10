@@ -42,7 +42,12 @@ export const saveRelayInformationFromRequest = async (
   })
 
   const changes = [{ path: `info.${field}`, reload: 'hot-reload' as const }]
-  appendSettingsAuditLog({ action: 'settings.updated', changes, remoteAddress: request.ip })
+  // The change is already saved, so a failure to write a log entry must not stop the audit record and the notification.
+  try {
+    appendSettingsAuditLog({ action: 'settings.updated', changes, remoteAddress: request.ip })
+  } catch (error) {
+    logger.error('Unable to append relay information settings audit log entry', error)
+  }
   await recordAdminAuditFromRequest('settings.updated', request, { changes, ...auditDetail })
 
   try {

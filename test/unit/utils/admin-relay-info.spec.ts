@@ -18,6 +18,7 @@ describe('saveRelayInformationFromRequest', () => {
   let audit: Sinon.SinonStub
   let enqueue: Sinon.SinonStub
   let validateSettings: Sinon.SinonStub
+  let appendAuditLog: Sinon.SinonStub
   const request = { ip: '203.0.113.7' } as any
 
   beforeEach(() => {
@@ -29,7 +30,7 @@ describe('saveRelayInformationFromRequest', () => {
     sandbox.stub(settingsConfig, 'loadDefaults').returns({ info: { relay_url: 'wss://relay.example.com' } } as any)
     validateSettings = sandbox.stub(settingsConfig, 'validateSettings').returns([])
     saveSettings = sandbox.stub(settingsConfig, 'saveSettings')
-    sandbox.stub(settingsConfig, 'appendSettingsAuditLog')
+    appendAuditLog = sandbox.stub(settingsConfig, 'appendSettingsAuditLog')
     audit = sandbox.stub(recordAdminAudit, 'recordAdminAuditFromRequest').resolves()
     enqueue = sandbox.stub().resolves()
   })
@@ -67,6 +68,16 @@ describe('saveRelayInformationFromRequest', () => {
     expect(saveSettings).not.to.have.been.called
     expect(audit).not.to.have.been.called
     expect(enqueue).not.to.have.been.called
+  })
+
+  it('still records the change and announces it when the settings audit log cannot be written', async () => {
+    appendAuditLog.throws(new Error('disk is full'))
+
+    await saveRelayInformationFromRequest('description', 'About', request, { enqueue } as any)
+
+    expect(saveSettings).to.have.been.calledOnce
+    expect(audit).to.have.been.calledOnce
+    expect(enqueue).to.have.been.calledOnce
   })
 
   it('still succeeds when the notification cannot be queued, because the change is already saved', async () => {
