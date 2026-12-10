@@ -15,6 +15,13 @@ on:
       - 'crates/nostream-core/tests/nip05_verify.rs'
       - 'crates/nostream-services/src/nip05_egress.rs'
       - 'crates/nostream-services/src/http.rs'
+      # The settings-bound surface: the walk, the composition, and the two doors' tests.
+      - 'crates/nostream-config/spec/settings-bound-report.unit.toml'
+      - 'crates/nostream-config/spec/settings-bound-report.preview.yml'
+      - 'crates/nostream-config/tests/validator.rs'
+      - 'crates/nostream-config/tests/load.rs'
+      - 'crates/nostreamd/tests/check_flag.rs'
+      - 'crates/nostream-cli/tests/config_cli.rs'
       - '.github/workflows/unit-check.yml'
 
 jobs:
@@ -35,6 +42,33 @@ jobs:
       - name: List the NIP-05 egress tests
         run: cargo test -p nostream-services --lib -- --list | grep '^http::tests::nip05_egress_' > "$RUNNER_TEMP/nip05-egress.txt"
 
+      # The settings-bound stories span four targets; each list is filtered to the names the
+      # declaration claims, because an unfiltered list fails the check on the first test no
+      # story claims.
+      - name: List the settings-bound validator tests
+        run: >-
+          cargo test -p nostream-config --test validator -- --list
+          | grep -E '^(rejects_a_zero_frame_memory_budget|rejects_an_over_ceiling_frame_memory_budget|rejects_a_zero_max_connections_per_ip|rejects_an_over_ceiling_max_connections_per_ip|accepts_both_bounds_at_their_ceilings|the_frame_memory_budget_reports_one_issue_per_probe|the_max_connections_per_ip_reports_one_issue_per_probe|a_non_number_frame_memory_budget_is_only_a_shape_fault|rejects_a_retention_below_one_day): test$'
+          > "$RUNNER_TEMP/settings-bound-validator.txt"
+
+      - name: List the settings-bound loader tests
+        run: >-
+          cargo test -p nostream-config --test load -- --list
+          | grep -E '^(a_typed_fault_is_reported_beside_a_walk_fault|a_shared_path_is_reported_once_by_the_walk|a_parent_path_does_not_swallow_a_typed_child|a_class_level_typed_fault_is_reported_beside_a_walk_fault|a_class_level_typed_fault_follows_a_shape_fault|a_fractional_integer_field_is_refused_by_validation_and_by_the_daemon_alike): test$'
+          > "$RUNNER_TEMP/settings-bound-load.txt"
+
+      - name: List the settings-bound check tests
+        run: >-
+          cargo test -p nostreamd --test check_flag -- --list
+          | grep -E '^(check_refuses_a_zero_bound|check_reports_a_ceiling_and_a_schema_fault_together|check_reports_nothing_for_the_shipped_defaults|check_exits_two_on_a_value_the_typed_schema_cannot_hold|check_reports_a_typed_fault_beside_a_walk_fault|check_reports_a_zero_bound_and_a_retention_fault_together|check_reports_nothing_for_an_absent_config_dir): test$'
+          > "$RUNNER_TEMP/settings-bound-check_flag.txt"
+
+      - name: List the settings-bound config tests
+        run: >-
+          cargo test -p nostream-cli --test config_cli -- --list
+          | grep -E '^(config_validate_refuses_a_zero_bound|config_validate_reports_a_ceiling_and_a_schema_fault_together|config_validate_reports_a_typed_fault_beside_a_walk_fault|config_validate_reports_a_zero_bound_and_a_retention_fault_together|config_validate_refuses_a_value_the_typed_schema_cannot_hold): test$'
+          > "$RUNNER_TEMP/settings-bound-config_cli.txt"
+
       - name: Check the NIP-05 decision unit
         run: >-
           cargo run -p nostream-unit -- check crates/nostream-core/spec/nip05.unit.toml
@@ -48,3 +82,13 @@ jobs:
           --test-list nostream-services="$RUNNER_TEMP/nip05-egress.txt"
           --source crates/nostream-services/src/nip05_egress.rs
           --preview crates/nostream-services/spec/nip05-egress.preview.yml
+
+      - name: Check the settings-bound unit
+        run: >-
+          cargo run -p nostream-unit -- check crates/nostream-config/spec/settings-bound-report.unit.toml
+          --test-list validator="$RUNNER_TEMP/settings-bound-validator.txt"
+          --test-list load="$RUNNER_TEMP/settings-bound-load.txt"
+          --test-list check_flag="$RUNNER_TEMP/settings-bound-check_flag.txt"
+          --test-list config_cli="$RUNNER_TEMP/settings-bound-config_cli.txt"
+          --source crates/nostream-config/src/validate.rs
+          --preview crates/nostream-config/spec/settings-bound-report.preview.yml
