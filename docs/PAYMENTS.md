@@ -27,7 +27,7 @@ The restart uses `nostream stop` and `nostream start`, which is the quick start'
 | Processor | `payments.processor` | Environment variables | Settings |
 | --- | --- | --- | --- |
 | [ZEBEDEE](../CONFIGURATION.md#zebedee) | `zebedee` | `ZEBEDEE_API_KEY` | `paymentsProcessors.zebedee.callbackBaseURL` |
-| [Nodeless](../CONFIGURATION.md#nodeless) | `nodeless` | `NODELESS_API_KEY`, `NODELESS_WEBHOOK_SECRET` | `paymentsProcessors.nodeless.storeId` |
+| [Nodeless](../CONFIGURATION.md#nodeless) | `nodeless` | `NODELESS_API_KEY`, `NODELESS_WEBHOOK_SECRET` | `paymentsProcessors.nodeless.baseURL`, `paymentsProcessors.nodeless.storeId` |
 | [OpenNode](../CONFIGURATION.md#opennode) | `opennode` | `OPENNODE_API_KEY` | `paymentsProcessors.opennode.callbackBaseURL` |
 | [LNbits](../CONFIGURATION.md#lnbits) | `lnbits` | `LNBITS_API_KEY` | `paymentsProcessors.lnbits.baseURL`, `paymentsProcessors.lnbits.callbackBaseURL` |
 | [LNURL](../CONFIGURATION.md#lnurl) | `lnurl` | — | `paymentsProcessors.lnurl.invoiceURL` |
