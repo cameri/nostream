@@ -15,7 +15,7 @@ use chrono::Utc;
 use nostream_config::path::{get_by_path, parse_typed_json, parse_value, set_by_path};
 use nostream_config::store::save_with_backup;
 use nostream_config::{
-    Issue, SettingsPaths, fit, load, load_defaults, load_user_settings, merge, validate_document,
+    SettingsPaths, fit, load, load_defaults, load_user_settings, merge, validate_document_and_fit,
 };
 use nostream_storage::error::EscapedStr;
 use serde_yaml::{Number, Value};
@@ -98,19 +98,6 @@ pub fn effective_settings(paths: &SettingsPaths) -> Result<nostream_config::Sett
     fit(&merged, &defaults).map_err(|issue| CliError::Config(issue.to_string()))
 }
 
-/// Every issue `config validate` and `config set` report: the document walk, then the typed
-/// schema, so a document the walk approves but the daemon cannot load is refused with the field
-/// named.
-pub fn validate_documents(merged: &Value, defaults: &Value) -> Vec<Issue> {
-    let mut issues = validate_document(merged, defaults);
-    if issues.is_empty()
-        && let Err(issue) = fit(merged, defaults)
-    {
-        issues.push(issue);
-    }
-    issues
-}
-
 /// `config validate`: print one `path: message` line per issue and exit 2, or confirm a clean
 /// document and exit 0.
 ///
@@ -131,7 +118,7 @@ pub fn validate(
         None => defaults.clone(),
     };
 
-    let issues = validate_documents(&merged, &defaults);
+    let issues = validate_document_and_fit(&merged, &defaults);
 
     if issues.is_empty() {
         return Ok(CommandOutput {
@@ -326,7 +313,7 @@ pub fn set(
             .unwrap_or(Value::Null);
         let merged_next = set_by_path(&merged, path, introduced)
             .map_err(|error| CliError::Config(error.to_string()))?;
-        let issues = validate_documents(&merged_next, &defaults);
+        let issues = validate_document_and_fit(&merged_next, &defaults);
 
         if !issues.is_empty() {
             let mut lines = vec!["Config update rejected by validation:".to_owned()];

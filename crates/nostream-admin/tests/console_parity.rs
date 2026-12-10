@@ -658,3 +658,83 @@ const assertLacks = (hay, needle) => { if (hay.includes(needle)) throw new Error
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// When `/admin/moderation/stats` replies with `aggregatesAvailable: false`, all three tables
+/// show the unmeasured notice rather than pretending zero activity (#1320).
+#[test]
+fn the_moderation_panel_renders_the_unmeasured_state() {
+    let script = r#"
+const fs = require('fs');
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase(); this.innerHTML = ''; this.textContent = ''; this.value = '';
+    this.classList = { set: new Set(), add(c){this.set.add(c)}, remove(c){this.set.delete(c)}, contains(c){return this.set.has(c)} };
+    this.listeners = {};
+  }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+}
+const bodies = {
+  topPubkeys: new El('tbody'),
+  topIps: new El('tbody'),
+  ratePubkeys: new El('tbody'),
+};
+const byId = {
+  'moderation-sync': new El('p'),
+  'moderation-error': new El('div'),
+  'moderation-success': new El('div'),
+  'moderation-top-pubkeys-body': bodies.topPubkeys,
+  'moderation-top-ips-body': bodies.topIps,
+  'moderation-rate-pubkeys-body': bodies.ratePubkeys,
+  'moderation-pubkey-blacklist': new El('pre'),
+  'moderation-pubkey-whitelist': new El('pre'),
+  'moderation-kind-blacklist': new El('pre'),
+  'moderation-kind-whitelist': new El('pre'),
+  'moderation-bypass-pubkeys': new El('pre'),
+  'moderation-bypass-ips': new El('pre'),
+};
+global.document = { getElementById: (id) => byId[id] || new El('div') };
+global.window = { __ADMIN_DASHBOARD__: { pathPrefix: '' } };
+global.CustomEvent = class { constructor(type) { this.type = type; } };
+let nextStats;
+global.fetch = async (url) => String(url).includes('/moderation/limits')
+  ? { status: 200, ok: true, json: async () => ({ limits: {} }) }
+  : { status: 200, ok: true, json: async () => nextStats };
+eval(fs.readFileSync(process.argv[1], 'utf8'));
+const assertHas = (hay, needle) => { if (!hay.includes(needle)) throw new Error(`expected ${JSON.stringify(needle)} in ${hay}`); };
+const assertLacks = (hay, needle) => { if (hay.includes(needle)) throw new Error(`did not expect ${JSON.stringify(needle)} in ${hay}`); };
+(async () => {
+  nextStats = {
+    windowHours: 168, since: 1700000000, aggregatesAvailable: false,
+    topPublishingPubkeys: [], topClientIps: [], rateLimitHits: { pubkeys: [], ips: [] },
+  };
+  await global.window.__ADMIN_MODERATION__.load();
+  for (const el of [bodies.topPubkeys, bodies.topIps, bodies.ratePubkeys]) {
+    assertHas(el.innerHTML, 'Activity aggregation is not collected by this build.');
+  }
+  assertLacks(bodies.topPubkeys.innerHTML, 'No events in window.');
+  assertLacks(bodies.topIps.innerHTML, 'No client IPs in window.');
+  assertLacks(bodies.ratePubkeys.innerHTML, 'No rate-limit hits recorded yet.');
+
+  nextStats = {
+    windowHours: 168, since: 1700000000, aggregatesAvailable: true,
+    topPublishingPubkeys: [], topClientIps: [], rateLimitHits: { pubkeys: [], ips: [] },
+  };
+  await global.window.__ADMIN_MODERATION__.load();
+  assertHas(bodies.topPubkeys.innerHTML, 'No events in window.');
+  assertHas(bodies.topIps.innerHTML, 'No client IPs in window.');
+  assertHas(bodies.ratePubkeys.innerHTML, 'No rate-limit hits recorded yet.');
+})().catch((err) => { console.error(err); process.exit(1); });
+"#;
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .arg(assets_dir().join("admin-moderation.js"))
+        .output()
+        .expect("run node moderation panel harness");
+    assert!(
+        output.status.success(),
+        "node moderation panel harness failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

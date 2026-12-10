@@ -924,7 +924,9 @@ is a defect, and §10 is the same record in table form.
         and `a` addresses as the live arm does, bounded by the request's `created_at`. A request
         over either cap is neither applied nor stored, as the relay would have refused it, and
         counts as skipped. This is a divergence from the capture's import, made so the two
-        writers agree.
+        writers agree. A skipped row alone cannot tell a refused request from a duplicate, so the
+        run also counts the refusals (`EventImportStats::refused_deletions`, #1202) and
+        `nostream import` names them on a line after the capture's totals, which stay unchanged.
       - **Postgres's arm has never been executed.** No command in this repository runs it: the
         capture has no such operation, so neither parity target can replay it, and
         `tests/address_delete.rs` is `#![cfg(feature = "lmdb")]`. What would close it: a
@@ -948,7 +950,12 @@ is a defect, and §10 is the same record in table form.
         `an_imported_deletion_reads_a_tags_by_the_live_rules`,
         `an_imported_deletion_names_each_distinct_event_id_once`,
         `an_imported_deletion_over_the_event_id_cap_is_skipped`,
-        `an_imported_deletion_over_the_address_cap_is_skipped`.
+        `an_imported_deletion_over_the_address_cap_is_skipped`,
+        `an_imported_deletion_at_the_event_id_cap_is_applied`,
+        `an_imported_deletion_at_the_address_cap_is_applied`,
+        `an_imported_deletion_over_both_caps_is_refused_once_by_the_address_cap`,
+        `a_refused_deletion_is_counted_in_the_run_summary`, and
+        `import_cli::a_refused_deletion_is_named_after_the_summary`.
 
 ## 10. Phase 2: the advertisement and the harness map
 

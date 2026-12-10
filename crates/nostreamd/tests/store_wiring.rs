@@ -399,7 +399,7 @@ fn a_rejected_document_that_selected_lmdb_refuses_before_opening_a_store() {
         .expect("the finding is reported");
     let refusal_at = logs.find(refusal).expect("the refusal follows the finding");
     let verdict = logs
-        .find("settings invalid: 1 issues")
+        .find("settings invalid: 2 issues")
         .expect("the gate's count reaches main");
     assert!(issue < refusal_at, "the finding comes first: {logs}");
     assert!(refusal_at < verdict, "the verdict comes last: {logs}");
@@ -465,19 +465,19 @@ fn a_refused_event_store_subtree_refuses_before_opening_a_store() {
             "eventStore:\n  backend: sqlite\n",
             "nostreamd: refusing to start: the rejected settings document sets \
              eventStore.backend=sqlite; the shipped defaults would serve postgres",
-            1,
+            2,
         ),
         (
             "eventStore: lmdb\n",
             "nostreamd: refusing to start: the rejected settings document sets \
              eventStore=lmdb; the shipped defaults would serve postgres",
-            1,
+            2,
         ),
         (
             "eventStore:\n  backend: [lmdb]\n",
             "nostreamd: refusing to start: the rejected settings document sets \
              eventStore.backend; the shipped defaults would serve postgres",
-            2,
+            3,
         ),
     ];
 

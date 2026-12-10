@@ -11,9 +11,10 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use nostream_core::{Event, Kind, Signature};
+use nostream_relay::strategies::delete::{DeletionRefusal, deletion_targets};
 use nostream_services::services::event_import_service::{
     EventBatchPersister, EventImportLineError, EventImportService, EventImportStats, ImportOptions,
-    LineErrorSink, RepositoryEventPersister,
+    LineErrorSink, PersistedBatch, RepositoryEventPersister,
 };
 use nostream_services::testing::{self, InMemoryEventRepository, RecordingPersister};
 use tokio::io::BufReader;
@@ -63,6 +64,7 @@ async fn jsonl_imports_in_default_sized_batches() {
             inserted: 2_500,
             skipped: 0,
             errors: 0,
+            refused_deletions: 0,
         }
     );
     let sizes: Vec<usize> = persister.batches().iter().map(std::vec::Vec::len).collect();
@@ -171,6 +173,7 @@ async fn an_event_larger_than_many_reads_imports_from_an_array() {
             inserted: 2,
             skipped: 0,
             errors: 0,
+            refused_deletions: 0,
         }
     );
     assert_eq!(persister.batches(), [vec![large, small]]);
@@ -195,6 +198,7 @@ async fn a_json_array_reports_the_same_counters_as_jsonl() {
             inserted: 2_500,
             skipped: 0,
             errors: 0,
+            refused_deletions: 0,
         }
     );
     let sizes: Vec<usize> = persister.batches().iter().map(std::vec::Vec::len).collect();
@@ -235,6 +239,10 @@ async fn an_impossible_insert_count_fails_the_import() {
 }
 
 async fn persist(persister: &RepositoryEventPersister, events: &[Event]) -> f64 {
+    persist_batch(persister, events).await.inserted
+}
+
+async fn persist_batch(persister: &RepositoryEventPersister, events: &[Event]) -> PersistedBatch {
     EventBatchPersister::persist(persister, events)
         .await
         .expect("persist")
@@ -467,7 +475,8 @@ async fn an_imported_deletion_names_each_distinct_event_id_once() {
 
 /// A request the live relay would refuse for naming more than 100 distinct event ids is not
 /// applied by the import either: nothing is deleted, the request is not stored, and it is counted
-/// as skipped rather than inserted. The rows around it still import.
+/// as skipped rather than inserted, and reported as refused (#1202). The rows around it still
+/// import.
 #[tokio::test]
 async fn an_imported_deletion_over_the_event_id_cap_is_skipped() {
     let repository = InMemoryEventRepository::new();
@@ -478,12 +487,19 @@ async fn an_imported_deletion_over_the_event_id_cap_is_skipped() {
         .collect();
     let delete = testing::signed_event(&DELETER, Kind::DELETE, tags, "");
 
-    let inserted = persist(&persister, &[regular.clone(), delete]).await;
+    let persisted = persist_batch(&persister, &[regular.clone(), delete]).await;
 
     assert!(repository.deletes().is_empty(), "nothing is deleted");
     assert!(repository.address_deletes().is_empty());
     assert!(repository.creates().is_empty(), "the request is not stored");
-    assert_eq!(inserted, 1.0, "only the regular row is written");
+    assert_eq!(
+        persisted,
+        PersistedBatch {
+            inserted: 1.0,
+            refused_deletions: 1,
+        },
+        "only the regular row is written, and the request is reported as refused"
+    );
 }
 
 /// The same for a request naming more than 100 distinct addresses: refused as a whole, so its
@@ -499,12 +515,157 @@ async fn an_imported_deletion_over_the_address_cap_is_skipped() {
     tags.push(tagged(&["e", &nth_id(1)]));
     let delete = testing::signed_event(&DELETER, Kind::DELETE, tags, "");
 
-    let inserted = persist(&persister, std::slice::from_ref(&delete)).await;
+    let persisted = persist_batch(&persister, std::slice::from_ref(&delete)).await;
 
     assert!(repository.deletes().is_empty());
     assert!(repository.address_deletes().is_empty());
     assert!(repository.creates().is_empty());
-    assert_eq!(inserted, 0.0);
+    assert_eq!(
+        persisted,
+        PersistedBatch {
+            inserted: 0.0,
+            refused_deletions: 1,
+        }
+    );
+}
+
+/// The caps are "more than 100": a request naming exactly 100 distinct event ids is applied and
+/// stored, and nothing is refused.
+#[tokio::test]
+async fn an_imported_deletion_at_the_event_id_cap_is_applied() {
+    let repository = InMemoryEventRepository::new();
+    let persister = repository_persister(&repository);
+    let tags: Vec<Vec<String>> = (0..100)
+        .map(|index| tagged(&["e", &nth_id(index)]))
+        .collect();
+    let delete = testing::signed_event(&DELETER, Kind::DELETE, tags, "");
+
+    let persisted = persist_batch(&persister, std::slice::from_ref(&delete)).await;
+
+    let deletes = repository.deletes();
+    assert_eq!(deletes.len(), 1, "one id delete for the request");
+    assert_eq!(deletes[0].0, delete.pubkey);
+    assert_eq!(deletes[0].1.len(), 100, "every id is applied");
+    assert!(repository.address_deletes().is_empty());
+    assert_eq!(repository.creates().len(), 1, "the request is stored");
+    assert_eq!(
+        persisted,
+        PersistedBatch {
+            inserted: 1.0,
+            refused_deletions: 0,
+        }
+    );
+}
+
+/// The same boundary for addresses: exactly 100 distinct addresses are applied and stored.
+#[tokio::test]
+async fn an_imported_deletion_at_the_address_cap_is_applied() {
+    let repository = InMemoryEventRepository::new();
+    let persister = repository_persister(&repository);
+    let own = deleter_pubkey();
+    let tags: Vec<Vec<String>> = (0..100)
+        .map(|index| tagged(&["a", &format!("30023:{own}:post-{index}")]))
+        .collect();
+    let delete = testing::signed_event(&DELETER, Kind::DELETE, tags, "");
+
+    let persisted = persist_batch(&persister, std::slice::from_ref(&delete)).await;
+
+    let address_deletes = repository.address_deletes();
+    assert_eq!(
+        address_deletes.len(),
+        1,
+        "one address delete for the request"
+    );
+    assert_eq!(address_deletes[0].0, delete.pubkey);
+    assert_eq!(address_deletes[0].1.len(), 100, "every address is applied");
+    assert_eq!(address_deletes[0].2, delete.created_at);
+    assert!(repository.deletes().is_empty());
+    assert_eq!(repository.creates().len(), 1, "the request is stored");
+    assert_eq!(
+        persisted,
+        PersistedBatch {
+            inserted: 1.0,
+            refused_deletions: 0,
+        }
+    );
+}
+
+/// A request over both caps is refused once, not once per cap, and by the address cap: that
+/// check runs first, so the live arm answers with the address message. Nothing else pinned the
+/// order.
+#[tokio::test]
+async fn an_imported_deletion_over_both_caps_is_refused_once_by_the_address_cap() {
+    let repository = InMemoryEventRepository::new();
+    let persister = repository_persister(&repository);
+    let own = deleter_pubkey();
+    let mut tags: Vec<Vec<String>> = (0..101)
+        .map(|index| tagged(&["a", &format!("30023:{own}:post-{index}")]))
+        .collect();
+    tags.extend((0..101).map(|index| tagged(&["e", &nth_id(index)])));
+    let delete = testing::signed_event(&DELETER, Kind::DELETE, tags, "");
+
+    assert_eq!(
+        deletion_targets(&delete),
+        Err(DeletionRefusal::TooManyAddresses),
+        "the address cap is checked before the event id cap"
+    );
+
+    let persisted = persist_batch(&persister, std::slice::from_ref(&delete)).await;
+
+    assert!(repository.deletes().is_empty());
+    assert!(repository.address_deletes().is_empty());
+    assert!(repository.creates().is_empty());
+    assert_eq!(
+        persisted,
+        PersistedBatch {
+            inserted: 0.0,
+            refused_deletions: 1,
+        }
+    );
+}
+
+/// The run's summary carries the refusals out of every batch, and each one stays a skipped row
+/// too, so processed = inserted + skipped + errors still holds.
+#[tokio::test]
+async fn a_refused_deletion_is_counted_in_the_run_summary() {
+    let repository = InMemoryEventRepository::new();
+    let service = EventImportService::new(Arc::new(repository_persister(&repository)));
+    let regular = testing::signed_event(&DELETER, Kind::TEXT_NOTE, vec![], "regular");
+    let over_cap = |content: &str| {
+        let tags: Vec<Vec<String>> = (0..101)
+            .map(|index| tagged(&["e", &nth_id(index)]))
+            .collect();
+
+        testing::signed_event(&DELETER, Kind::DELETE, tags, content)
+    };
+    let input = [
+        line(&regular),
+        line(&over_cap("first")),
+        line(&over_cap("second")),
+    ]
+    .join("\n");
+    let options = ImportOptions {
+        batch_size: 2,
+        on_line_error: None,
+        on_progress: None,
+    };
+
+    let stats = service
+        .import_jsonl(BufReader::new(input.as_bytes()), &options)
+        .await
+        .expect("a refused deletion is not an import failure");
+
+    assert_eq!(
+        stats,
+        EventImportStats {
+            processed: 3,
+            inserted: 1,
+            skipped: 2,
+            errors: 0,
+            refused_deletions: 2,
+        },
+        "one refusal in each of the two batches"
+    );
 }
 
 #[tokio::test]

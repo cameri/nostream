@@ -1,0 +1,239 @@
+# The settings-bound surface: what the document walk and the typed schema report, and the one
+# composition both doors use (ADR 0032).
+#
+# `unit-check` scans the crate's whole `src/` (`--source crates/nostream-config/src`), not just
+# `validate.rs`: the composition and its admission helper live in `load.rs`, so a layered `use`
+# added there must fail this declaration too. Every capability below is empty, and that is the
+# invariant: no file in the crate may grow a storage, egress or settings edge. The stories span
+# three callers because the surface is the rule, not one crate's module — `nostream-config`'s
+# tests pin it, and the daemon and CLI doors are stories on the same verdict.
+[surface]
+name = "settings-bound"
+crate = "nostream-config"
+module = "validate"
+symbol = "validate_document"
+
+[capabilities]
+egress = []
+db = []
+config = []
+
+[[story]]
+name = "rejects_a_zero_frame_memory_budget"
+target = "validator"
+test = "rejects_a_zero_frame_memory_budget"
+given = "a document whose network.frameMemoryBudgetBytes is 0"
+when = "the document is validated"
+then = "the frame-budget floor issue names the key and its rule"
+
+[[story]]
+name = "rejects_an_over_ceiling_frame_memory_budget"
+target = "validator"
+test = "rejects_an_over_ceiling_frame_memory_budget"
+given = "a frame-memory budget one byte over 1 099 511 627 776"
+when = "the document is validated"
+then = "the ceiling issue carries the stated value and the ceiling"
+
+[[story]]
+name = "rejects_a_zero_max_connections_per_ip"
+target = "validator"
+test = "rejects_a_zero_max_connections_per_ip"
+given = "a document whose limits.connection.maxConnectionsPerIp is 0"
+when = "the document is validated"
+then = "the per-IP cap floor issue names the key and its rule"
+
+[[story]]
+name = "rejects_an_over_ceiling_max_connections_per_ip"
+target = "validator"
+test = "rejects_an_over_ceiling_max_connections_per_ip"
+given = "a per-IP cap one socket over 131 072"
+when = "the document is validated"
+then = "the ceiling issue carries the stated value and the cap"
+
+[[story]]
+name = "accepts_both_bounds_at_their_ceilings"
+target = "validator"
+test = "accepts_both_bounds_at_their_ceilings"
+given = "both bounds exactly at their ceilings"
+when = "the document is validated"
+then = "the issue list is empty"
+
+[[story]]
+name = "the_frame_memory_budget_reports_one_issue_per_probe"
+target = "validator"
+test = "the_frame_memory_budget_reports_one_issue_per_probe"
+given = "a zero, a negative, a NaN and an over-ceiling frame-memory budget"
+when = "each document is validated"
+then = "each reports exactly one issue, never two for one value"
+
+[[story]]
+name = "the_max_connections_per_ip_reports_one_issue_per_probe"
+target = "validator"
+test = "the_max_connections_per_ip_reports_one_issue_per_probe"
+given = "a zero, a negative, a NaN and an over-ceiling per-IP cap"
+when = "each document is validated"
+then = "each reports exactly one issue, never two for one value"
+
+[[story]]
+name = "a_non_number_frame_memory_budget_is_only_a_shape_fault"
+target = "validator"
+test = "a_non_number_frame_memory_budget_is_only_a_shape_fault"
+given = "a frame-memory budget that is a string"
+when = "the document is validated"
+then = "the shape walk reports it once and the semantic rule stays silent"
+
+[[story]]
+name = "rejects_a_retention_below_one_day"
+target = "validator"
+test = "rejects_a_retention_below_one_day"
+given = "admin.notifications.deliveryLogRetentionDays set to 0"
+when = "the document is validated"
+then = "the retention floor issue names the key and its floor"
+
+[[story]]
+name = "a_typed_fault_is_reported_beside_a_walk_fault"
+target = "load"
+test = "a_typed_fault_is_reported_beside_a_walk_fault"
+given = "retention 0 together with network.maxPayloadSize -1"
+when = "the loader builds its issue list"
+then = "the retention line and the typed must-not-be-negative line both appear, in that order, with used_defaults set"
+
+[[story]]
+name = "a_shared_path_is_reported_once_by_the_walk"
+target = "load"
+test = "a_shared_path_is_reported_once_by_the_walk"
+given = "network.frameMemoryBudgetBytes -1, which both stages name at the same path"
+when = "the loader builds its issue list"
+then = "exactly one issue is reported, the walk's frame-budget line"
+
+[[story]]
+name = "a_parent_path_does_not_swallow_a_typed_child"
+target = "load"
+test = "a_parent_path_does_not_swallow_a_typed_child"
+given = "one rate-limit entry whose period is a string and whose rate is -1"
+when = "the loader builds its issue list"
+then = "three issues appear: the period line, the array-element parent line, and the typed rate line"
+
+[[story]]
+name = "a_class_level_typed_fault_is_reported_beside_a_walk_fault"
+target = "load"
+test = "a_class_level_typed_fault_is_reported_beside_a_walk_fault"
+given = "retry.maxAttempts 4294967296 together with retention 0"
+when = "the loader builds its issue list"
+then = "the retention line and the class-level $ line both appear, in that order"
+
+[[story]]
+name = "a_class_level_typed_fault_follows_a_shape_fault"
+target = "load"
+test = "a_class_level_typed_fault_follows_a_shape_fault"
+given = "network.maxPayloadSize set to a string"
+when = "the loader builds its issue list"
+then = "the shape line comes first and the class-level $ line follows it"
+
+[[story]]
+name = "a_fractional_integer_field_is_refused_by_validation_and_by_the_daemon_alike"
+target = "load"
+test = "a_fractional_integer_field_is_refused_by_validation_and_by_the_daemon_alike"
+given = "limits.event.pow.periodMs 1000.5, which the walk approves and the typed schema cannot hold"
+when = "the loader loads the document and the CLI validates it"
+then = "both report limits.event.pow.periodMs: must be a whole number"
+
+[[story]]
+name = "check_refuses_a_zero_bound"
+target = "check_flag"
+test = "check_refuses_a_zero_bound"
+given = "a document with both bounds set to zero"
+when = "nostreamd --check runs"
+then = "both bound lines print on stderr, stdout stays empty, settings invalid: 2 issues and exit 2"
+
+[[story]]
+name = "check_reports_a_ceiling_and_a_schema_fault_together"
+target = "check_flag"
+test = "check_reports_a_ceiling_and_a_schema_fault_together"
+given = "an over-ceiling frame-memory budget and an unknown rate-limiter strategy"
+when = "nostreamd --check runs"
+then = "both walk lines print on stderr in the walk's order, the class-level $ line follows them, settings invalid: 3 issues and exit 2"
+
+[[story]]
+name = "check_reports_nothing_for_the_shipped_defaults"
+target = "check_flag"
+test = "check_reports_nothing_for_the_shipped_defaults"
+given = "an existing empty config directory"
+when = "nostreamd --check runs"
+then = "stdout reads settings valid: 0 issues, stderr is empty and the exit code is 0"
+
+[[story]]
+name = "check_exits_two_on_a_value_the_typed_schema_cannot_hold"
+target = "check_flag"
+test = "check_exits_two_on_a_value_the_typed_schema_cannot_hold"
+given = "limits.event.pow.periodMs 1000.5"
+when = "nostreamd --check runs"
+then = "stderr names the field, the exit code is 2 and the two doors agree"
+
+[[story]]
+name = "check_reports_a_typed_fault_beside_a_walk_fault"
+target = "check_flag"
+test = "check_reports_a_typed_fault_beside_a_walk_fault"
+given = "retention 0 together with network.maxPayloadSize -1"
+when = "nostreamd --check runs"
+then = "both lines print on stderr, stdout stays empty, settings invalid: 2 issues and exit 2"
+
+[[story]]
+name = "check_reports_a_zero_bound_and_a_retention_fault_together"
+target = "check_flag"
+test = "check_reports_a_zero_bound_and_a_retention_fault_together"
+given = "a zero frame-memory budget and retention 0"
+when = "nostreamd --check runs"
+then = "both lines print on stderr, settings invalid: 2 issues and exit 2"
+
+[[story]]
+name = "check_reports_nothing_for_an_absent_config_dir"
+target = "check_flag"
+test = "check_reports_nothing_for_an_absent_config_dir"
+given = "a config directory that does not exist"
+when = "nostreamd --check runs"
+then = "stdout reads settings valid: 0 issues, stderr is empty and the exit code is 0"
+
+[[story]]
+name = "config_validate_refuses_a_zero_bound"
+target = "config_cli"
+test = "config_validate_refuses_a_zero_bound"
+given = "a document with both bounds set to zero"
+when = "nostream-cli config validate runs"
+then = "both bound lines print on stdout, settings invalid: 2 issues and exit 2"
+
+[[story]]
+name = "config_validate_reports_a_ceiling_and_a_schema_fault_together"
+target = "config_cli"
+test = "config_validate_reports_a_ceiling_and_a_schema_fault_together"
+given = "an over-ceiling frame-memory budget and an unknown rate-limiter strategy"
+when = "nostream-cli config validate runs"
+then = "both walk lines print on stdout in the walk's order, the class-level $ line follows them, settings invalid: 3 issues and exit 2"
+
+[[story]]
+name = "config_validate_reports_a_typed_fault_beside_a_walk_fault"
+target = "config_cli"
+test = "config_validate_reports_a_typed_fault_beside_a_walk_fault"
+given = "retention 0 together with network.maxPayloadSize -1"
+when = "nostream-cli config validate runs"
+then = "both issue lines print on stdout, settings invalid: 2 issues and exit 2"
+
+[[story]]
+name = "config_validate_reports_a_zero_bound_and_a_retention_fault_together"
+target = "config_cli"
+test = "config_validate_reports_a_zero_bound_and_a_retention_fault_together"
+given = "a zero frame-memory budget and retention 0"
+when = "nostream-cli config validate runs"
+then = "both issue lines print on stdout, settings invalid: 2 issues and exit 2"
+
+[[story]]
+name = "config_validate_refuses_a_value_the_typed_schema_cannot_hold"
+target = "config_cli"
+test = "config_validate_refuses_a_value_the_typed_schema_cannot_hold"
+given = "limits.event.pow.periodMs 1000.5"
+when = "nostream-cli config validate runs"
+then = "the typed line prints, settings invalid: 1 issues and exit 2"
+
+[proof]
+command = "cargo test --workspace --all-features"
+expect = "test result: ok."

@@ -24,13 +24,16 @@ pub const DEFAULT_BATCH_SIZE: u64 = 1_000;
 /// How many line errors the CLI prints (`MAX_ERROR_LOGS`, `src/import-events.ts:34`).
 pub const MAX_ERROR_LOGS: usize = 20;
 
-/// The counters one import reports (`EventImportStats`).
+/// The counters one import reports (`EventImportStats`), plus one the capture does not have:
+/// `refused_deletions`, the kind-5 requests refused whole for naming more than one request may
+/// (#1202). Each of those is also counted in `skipped`, so the capture's four still add up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EventImportStats {
     pub processed: u64,
     pub inserted: u64,
     pub skipped: u64,
     pub errors: u64,
+    pub refused_deletions: u64,
 }
 
 /// One rejected line (`EventImportLineError`).
@@ -80,13 +83,22 @@ impl LineErrorSink {
     }
 }
 
-/// One batch's write, returning the insert count the capture's repository reports
-/// (`Number` there, hence `f64` here: a non-integer count is a failure the service checks).
+/// What one batch's write reports.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PersistedBatch {
+    /// The insert count the capture's repository reports (`Number` there, hence `f64` here: a
+    /// non-integer count is a failure the service checks).
+    pub inserted: f64,
+    /// The deletion requests refused whole, neither applied nor stored (#1202).
+    pub refused_deletions: u64,
+}
+
+/// One batch's write.
 pub trait EventBatchPersister: Send + Sync {
     fn persist<'a>(
         &'a self,
         events: &'a [Event],
-    ) -> Pin<Box<dyn Future<Output = Result<f64, ServicesError>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<PersistedBatch, ServicesError>> + Send + 'a>>;
 }
 
 /// `EventImportService`.
@@ -223,7 +235,8 @@ impl<'a> ImportRun<'a> {
         }
 
         let current_batch_size = self.batch.len();
-        let inserted = self.persister.persist(&self.batch).await?;
+        let persisted = self.persister.persist(&self.batch).await?;
+        let inserted = persisted.inserted;
 
         if !inserted.is_finite()
             || inserted.fract() != 0.0
@@ -238,6 +251,7 @@ impl<'a> ImportRun<'a> {
         let inserted = inserted as u64;
         self.stats.inserted += inserted;
         self.stats.skipped += current_batch_size as u64 - inserted;
+        self.stats.refused_deletions += persisted.refused_deletions;
         self.batch.clear();
 
         if let Some(on_progress) = self.options.on_progress {
@@ -545,13 +559,14 @@ impl EventBatchPersister for RepositoryEventPersister {
     fn persist<'a>(
         &'a self,
         events: &'a [Event],
-    ) -> Pin<Box<dyn Future<Output = Result<f64, ServicesError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PersistedBatch, ServicesError>> + Send + 'a>> {
         Box::pin(async move {
             if events.is_empty() {
-                return Ok(0.0);
+                return Ok(PersistedBatch::default());
             }
 
             let mut inserted = 0u64;
+            let mut refused_deletions = 0u64;
             let mut regular: Vec<EventRecord> = Vec::new();
             // Several versions of one replaceable address may land in one batch; the store
             // keeps one row per conflict key, so the counters below report rows written.
@@ -571,8 +586,9 @@ impl EventBatchPersister for RepositoryEventPersister {
                     // The live arm's reading of the request (#1097): `e` ids and the author's own
                     // `a` addresses, deduplicated, and refused whole past either cap. A refused
                     // request is neither applied nor stored, as the relay would not have stored
-                    // it, so it counts as skipped.
+                    // it, so it counts as skipped, and as refused so the run can say so (#1202).
                     let Ok(DeletionTargets { ids, addresses }) = deletion_targets(event) else {
+                        refused_deletions += 1;
                         continue;
                     };
 
@@ -604,7 +620,10 @@ impl EventBatchPersister for RepositoryEventPersister {
             inserted += self.events.create_many(&regular).await?;
             inserted += self.events.upsert_many(&replaceable).await?;
 
-            Ok(inserted as f64)
+            Ok(PersistedBatch {
+                inserted: inserted as f64,
+                refused_deletions,
+            })
         })
     }
 }

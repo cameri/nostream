@@ -86,12 +86,12 @@
       .join('')
   }
 
-  const renderRateRows = (body, rows) => {
+  const renderRateRows = (body, rows, emptyLabel = 'No rate-limit hits recorded yet.') => {
     if (!body) {
       return
     }
     if (!Array.isArray(rows) || !rows.length) {
-      body.innerHTML = '<tr><td colspan="2" class="admin-muted small">No rate-limit hits recorded yet.</td></tr>'
+      body.innerHTML = `<tr><td colspan="2" class="admin-muted small">${escapeHtml(emptyLabel)}</td></tr>`
       return
     }
     body.innerHTML = rows
@@ -123,10 +123,28 @@
 
       const limitsPayload = await limitsResponse.json()
       const statsPayload = await statsResponse.json()
+      const measured = statsPayload.aggregatesAvailable !== false
+      const unmeasuredLabel = 'Activity aggregation is not collected by this build.'
       renderLimits(limitsPayload.limits)
-      renderRows(elements.topPubkeysBody, statsPayload.topPublishingPubkeys, 'pubkey', 'eventCount', 'No events in window.')
-      renderRows(elements.topIpsBody, statsPayload.topClientIps, 'ip', 'eventCount', 'No client IPs in window.')
-      renderRateRows(elements.ratePubkeysBody, statsPayload.rateLimitHits?.pubkeys)
+      renderRows(
+        elements.topPubkeysBody,
+        measured ? statsPayload.topPublishingPubkeys : [],
+        'pubkey',
+        'eventCount',
+        measured ? 'No events in window.' : unmeasuredLabel,
+      )
+      renderRows(
+        elements.topIpsBody,
+        measured ? statsPayload.topClientIps : [],
+        'ip',
+        'eventCount',
+        measured ? 'No client IPs in window.' : unmeasuredLabel,
+      )
+      renderRateRows(
+        elements.ratePubkeysBody,
+        measured ? statsPayload.rateLimitHits?.pubkeys : [],
+        measured ? 'No rate-limit hits recorded yet.' : unmeasuredLabel,
+      )
       elements.syncLine.innerHTML = `<span class="prompt-char">&gt;</span> moderation: updated ${new Date().toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')}`
     } catch (error) {
       if (error instanceof Error && error.message === 'Unauthorized') {

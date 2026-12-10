@@ -79,6 +79,7 @@ pub async fn handle(
         &json!({
             "windowHours": hours,
             "since": since,
+            "aggregatesAvailable": false,
             "topPublishingPubkeys": [],
             "topClientIps": [],
             "rateLimitHits": { "pubkeys": [], "ips": [] },

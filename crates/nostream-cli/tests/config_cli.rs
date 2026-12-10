@@ -59,8 +59,12 @@ fn config_validate_reports_issues_from_the_config_file() {
     assert_eq!(output.exit_code, 2);
     assert!(output.lines[0].starts_with("limits.rateLimiter.strategy: "));
     assert_eq!(
+        output.lines[1], "$: settings do not fit the typed schema",
+        "the unknown strategy also defeats the typed parse (ADR 0032 D37)"
+    );
+    assert_eq!(
         output.lines.last().map(String::as_str),
-        Some("settings invalid: 1 issues")
+        Some("settings invalid: 2 issues")
     );
 }
 
@@ -183,7 +187,97 @@ fn config_validate_reports_a_ceiling_and_a_schema_fault_together() {
         [
             "limits.rateLimiter.strategy: strategy must be ewma or sliding_window",
             "network.frameMemoryBudgetBytes: the file states 1099511627777; frameMemoryBudgetBytes must be at most 1099511627776",
+            "$: settings do not fit the typed schema",
+            "settings invalid: 3 issues",
+        ]
+    );
+}
+
+#[test]
+fn config_validate_reports_a_typed_fault_beside_a_walk_fault() {
+    // The CLI door shares the composition `load` uses, so the walk's line and the typed line
+    // both reach stdout and the verdict counts both (job 075, ADR 0032).
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.yaml");
+    fs::write(
+        &path,
+        "admin:\n  notifications:\n    deliveryLogRetentionDays: 0\nnetwork:\n  maxPayloadSize: -1\n",
+    )
+    .expect("write");
+
+    let output = config::validate(
+        &workspace_root(),
+        Some(directory.path()),
+        Some(&path),
+        &no_env(),
+    )
+    .expect("validate");
+    assert_eq!(output.exit_code, 2);
+    assert_eq!(
+        output.lines,
+        [
+            "admin.notifications.deliveryLogRetentionDays: deliveryLogRetentionDays must be at least 1",
+            "network.maxPayloadSize: must not be negative",
             "settings invalid: 2 issues",
+        ]
+    );
+}
+
+#[test]
+fn config_validate_reports_a_zero_bound_and_a_retention_fault_together() {
+    // The issue's original pair, on the CLI door: both bounds are walk rules, so both lines
+    // print and the verdict counts two (#994, ADR 0032).
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.yaml");
+    fs::write(
+        &path,
+        "network:\n  frameMemoryBudgetBytes: 0\nadmin:\n  notifications:\n    deliveryLogRetentionDays: 0\n",
+    )
+    .expect("write");
+
+    let output = config::validate(
+        &workspace_root(),
+        Some(directory.path()),
+        Some(&path),
+        &no_env(),
+    )
+    .expect("validate");
+    assert_eq!(output.exit_code, 2);
+    assert_eq!(
+        output.lines,
+        [
+            "network.frameMemoryBudgetBytes: frameMemoryBudgetBytes must be greater than 0",
+            "admin.notifications.deliveryLogRetentionDays: deliveryLogRetentionDays must be at least 1",
+            "settings invalid: 2 issues",
+        ]
+    );
+}
+
+#[test]
+fn config_validate_refuses_a_value_the_typed_schema_cannot_hold() {
+    // The walk-clean typed arm, on the CLI door: unchanged by the composition and pinned here
+    // so a later filter cannot drop it (ADR 0032 D36).
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.yaml");
+    fs::write(
+        &path,
+        "limits:\n  event:\n    pow:\n      periodMs: 1000.5\n",
+    )
+    .expect("write");
+
+    let output = config::validate(
+        &workspace_root(),
+        Some(directory.path()),
+        Some(&path),
+        &no_env(),
+    )
+    .expect("validate");
+    assert_eq!(output.exit_code, 2);
+    assert_eq!(
+        output.lines,
+        [
+            "limits.event.pow.periodMs: must be a whole number",
+            "settings invalid: 1 issues",
         ]
     );
 }
