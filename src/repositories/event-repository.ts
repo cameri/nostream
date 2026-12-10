@@ -24,6 +24,7 @@ import {
 import { DatabaseClient, EventId, Pubkey } from '../@types/base'
 import { DBEvent, Event } from '../@types/event'
 import {
+  BannedEvent,
   EventPurgeCounts,
   EventQueryOptions,
   EventRetentionOptions,
@@ -548,6 +549,43 @@ export class EventRepository implements IEventRepository {
       .update({
         deleted_at: this.masterDbClient.raw('now()'),
       })
+  }
+
+  public async banEvent(id: EventId, reason?: string): Promise<void> {
+    logger('banning event %s', id)
+
+    await this.masterDbClient.transaction(async (trx) => {
+      await trx('banned_events')
+        .insert({ event_id: toBuffer(id), reason: reason ?? null })
+        .onConflict('event_id')
+        .merge(['reason'])
+
+      await trx('events')
+        .where('event_id', toBuffer(id))
+        .whereNull('deleted_at')
+        .update({ deleted_at: trx.raw('now()') })
+    })
+  }
+
+  public async unbanEvent(id: EventId): Promise<boolean> {
+    const removed = await this.masterDbClient('banned_events').where('event_id', toBuffer(id)).delete()
+
+    return removed > 0
+  }
+
+  // Read from the master: an event banned a moment ago must not be accepted from a replica that has not caught up.
+  public async isEventBanned(id: EventId): Promise<boolean> {
+    const row = await this.masterDbClient('banned_events').select('event_id').where('event_id', toBuffer(id)).first()
+
+    return Boolean(row)
+  }
+
+  public async findBannedEvents(): Promise<BannedEvent[]> {
+    const rows: { event_id: Buffer; reason: string | null }[] = await this.masterDbClient('banned_events')
+      .select('event_id', 'reason')
+      .orderBy('banned_at', 'desc')
+
+    return rows.map((row) => ({ id: row.event_id.toString('hex'), reason: row.reason }))
   }
 
   // The answer becomes the user's stored vanish state, so it is never read from a replica that may lag.
