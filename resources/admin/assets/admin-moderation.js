@@ -145,7 +145,7 @@
       throw new Error(payload.error || 'Moderation action failed')
     }
     renderLimits(payload.limits)
-    showSuccess('Limits updated.')
+    showSuccess('Limits saved. Restart the relay to apply changes.')
     elements.syncLine.innerHTML = `<span class="prompt-char">&gt;</span> moderation: action ${body.action} applied`
     void load()
   }

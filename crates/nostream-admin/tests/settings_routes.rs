@@ -73,7 +73,7 @@ async fn a_workers_change_is_restart_required() {
 }
 
 #[tokio::test]
-async fn a_wot_change_is_hot_reload() {
+async fn a_wot_change_is_restart_required() {
     let server = TestServer::start().await;
     let cookie = server.login().await;
     let response = server
@@ -85,7 +85,7 @@ async fn a_wot_change_is_hot_reload() {
         )
         .await;
     assert_eq!(response.status, 200, "{}", response.text());
-    assert_eq!(response.json()["reload"], "hot-reload");
+    assert_eq!(response.json()["reload"], "restart-required");
 }
 
 #[tokio::test]
@@ -110,6 +110,7 @@ async fn a_list_patch_echoes_one_entry_per_change() {
     assert_eq!(body["ok"], true);
     let changes = body["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0]["reload"], "restart-required");
     assert_eq!(changes[1]["reload"], "restart-required");
 }
 
@@ -288,7 +289,7 @@ async fn a_save_appends_one_audit_line() {
     assert!(entry["timestamp"].is_string(), "timestamp first: {entry}");
     assert_eq!(entry["action"], "settings.updated");
     assert_eq!(entry["changes"][0]["path"], "wot.enabled");
-    assert_eq!(entry["changes"][0]["reload"], "hot-reload");
+    assert_eq!(entry["changes"][0]["reload"], "restart-required");
 }
 
 #[tokio::test]
@@ -356,4 +357,37 @@ async fn a_restore_of_a_valid_backup_rewrites_the_settings() {
 
     let settings = server.get_with("/admin/settings", &cookie).await;
     assert_ne!(settings.json()["settings"]["info"]["name"], "Changed");
+}
+
+#[tokio::test]
+async fn the_console_reports_restart_required_on_settings_writes() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+
+    let settings_write = server
+        .send_json(
+            "PATCH",
+            "/admin/settings",
+            &cookie,
+            json!({ "path": "limits.event.pubkey.blacklist", "value": ["02".repeat(32)] }),
+        )
+        .await;
+    assert_eq!(settings_write.status, 200, "{}", settings_write.text());
+    assert_eq!(settings_write.json()["reload"], "restart-required");
+
+    let dashboard_js = server.get("/admin/assets/dashboard.js").await.text();
+    assert!(
+        dashboard_js.contains("const getReloadBehavior = (_path) => 'restart required'"),
+        "dashboard.js getReloadBehavior must report restart required"
+    );
+    assert!(
+        !dashboard_js.contains("Changes will hot reload"),
+        "dashboard.js must not promise hot reload on save"
+    );
+
+    let moderation_js = server.get("/admin/assets/admin-moderation.js").await.text();
+    assert!(
+        moderation_js.contains("Restart the relay to apply changes."),
+        "admin-moderation.js must inform operator that restart is required"
+    );
 }

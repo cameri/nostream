@@ -64,7 +64,7 @@ pub async fn handle(
     let _ = state.append_settings_audit(json!({
         "timestamp": crate::state::iso8601(state.clock().now_ms()),
         "action": "settings.updated",
-        "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
+        "changes": [{ "path": "admin.notifications", "reload": "restart-required" }],
         "remoteAddress": client.address,
     }));
     crate::controllers::post_login::record_audit(
@@ -75,7 +75,7 @@ pub async fn handle(
     );
     state
         .enqueue_settings_changed(json!({
-            "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
+            "changes": [{ "path": "admin.notifications", "reload": "restart-required" }],
             "remoteAddress": client.address,
         }))
         .await;

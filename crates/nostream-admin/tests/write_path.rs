@@ -180,6 +180,14 @@ async fn a_moderation_action_enqueues_the_settings_changed_row() {
         ],
         "the message names the settings the action changed"
     );
+    assert!(
+        payload["changes"]
+            .as_array()
+            .expect("a changes list")
+            .iter()
+            .all(|change| change["reload"] == "restart-required"),
+        "moderation changes report restart-required: {payload}"
+    );
     assert_eq!(
         payload["remoteAddress"], "127.0.0.1",
         "the message carries the client's address"
@@ -211,6 +219,10 @@ async fn a_limits_patch_enqueues_the_settings_changed_row() {
     assert_eq!(
         rows[0].payload["changes"][0]["path"], "limits.event.pubkey",
         "the message names a settings path the patch changed"
+    );
+    assert_eq!(
+        rows[0].payload["changes"][0]["reload"], "restart-required",
+        "the queued change agrees with restart-required"
     );
 }
 

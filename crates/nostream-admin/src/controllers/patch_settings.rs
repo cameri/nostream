@@ -31,15 +31,10 @@ pub enum SettingsWrite {
     Refused { status: StatusCode, body: Value },
 }
 
-/// `getSettingsReloadBehavior`: `restart-required` for `workers.`, `payments` and `network.`,
-/// else `hot-reload` (Value 15 — `payments` is compared without a dot, as written).
-pub fn reload_behavior(path: &str) -> &'static str {
-    if path.starts_with("workers.") || path.starts_with("payments") || path.starts_with("network.")
-    {
-        "restart-required"
-    } else {
-        "hot-reload"
-    }
+/// `getSettingsReloadBehavior`: while no daemon subsystem re-reads settings at runtime, every
+/// write requires a relay restart (`restart-required`, ADR 0014 D8).
+pub fn reload_behavior(_path: &str) -> &'static str {
+    "restart-required"
 }
 
 fn redacted_change(change: &SettingsChange) -> Value {
@@ -231,15 +226,16 @@ mod tests {
 
     #[test]
     fn the_reload_class_is_the_capture_s() {
-        assert_eq!(reload_behavior("workers.count"), "restart-required");
-        assert_eq!(reload_behavior("payments"), "restart-required");
-        assert_eq!(reload_behavior("payments.enabled"), "restart-required");
-        assert_eq!(
-            reload_behavior("network.maxPayloadSize"),
-            "restart-required"
-        );
-        assert_eq!(reload_behavior("wot.enabled"), "hot-reload");
-        assert_eq!(reload_behavior("info.name"), "hot-reload");
+        for path in [
+            "workers.count",
+            "payments",
+            "payments.enabled",
+            "network.maxPayloadSize",
+            "wot.enabled",
+            "info.name",
+        ] {
+            assert_eq!(reload_behavior(path), "restart-required", "{path}");
+        }
     }
 
     #[test]
