@@ -422,7 +422,8 @@ pub struct DiscardedStoreSelection {
 pub struct LoadOutcome {
     /// The effective typed settings (the defaults when `used_defaults` is true).
     pub settings: Settings,
-    /// Findings from the user's document, in the validator's order. Empty on success.
+    /// Findings from the user's document: the document walk's in its capture order, then the
+    /// typed stage's finding when it is not already there. Empty on success.
     pub issues: Vec<Issue>,
     /// Whether the user's document was rejected and the defaults were substituted.
     pub used_defaults: bool,

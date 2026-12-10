@@ -1,10 +1,12 @@
 # The settings-bound surface: what the document walk and the typed schema report, and the one
 # composition both doors use (ADR 0032).
 #
-# Every capability below is empty, and that is the invariant: `validate.rs` is the walk and
-# must never grow a storage, egress or settings edge. The stories span three callers because
-# the surface is the rule, not one crate's module — `nostream-config`'s tests pin it, and the
-# daemon and CLI doors are stories on the same verdict.
+# `unit-check` scans the crate's whole `src/` (`--source crates/nostream-config/src`), not just
+# `validate.rs`: the composition and its admission helper live in `load.rs`, so a layered `use`
+# added there must fail this declaration too. Every capability below is empty, and that is the
+# invariant: no file in the crate may grow a storage, egress or settings edge. The stories span
+# three callers because the surface is the rule, not one crate's module — `nostream-config`'s
+# tests pin it, and the daemon and CLI doors are stories on the same verdict.
 [surface]
 name = "settings-bound"
 crate = "nostream-config"
