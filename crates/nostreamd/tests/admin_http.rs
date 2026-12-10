@@ -39,6 +39,21 @@ const PASSWORD_HASH: &str = "scrypt:BwcHBwcHBwcHBwcHBwcHBw==:r5daXU05UJ9EUDu45Yo
 /// Starts `nostreamd` on a port it took from an ephemeral bind and released, with `env` set on
 /// the child.
 fn start_daemon(env: &[(&str, &str)]) -> (Daemon, tempfile::TempDir) {
+    start_daemon_with_settings(
+        |port| {
+            format!(
+                "info:\n  name: Example\n  relay_url: ws://127.0.0.1:{port}\nadmin:\n  enabled: true\n  passwordHash: \"{PASSWORD_HASH}\"\neventStore:\n  backend: lmdb\n"
+            )
+        },
+        env,
+    )
+}
+
+/// Starts `nostreamd` with settings built from the chosen port.
+fn start_daemon_with_settings(
+    settings_for: impl FnOnce(u16) -> String,
+    env: &[(&str, &str)],
+) -> (Daemon, tempfile::TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
     let config_dir = temp.path().join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
@@ -48,9 +63,7 @@ fn start_daemon(env: &[(&str, &str)]) -> (Daemon, tempfile::TempDir) {
     let port = listener.local_addr().expect("addr").port();
     drop(listener);
 
-    let settings = format!(
-        "info:\n  name: Example\n  relay_url: ws://127.0.0.1:{port}\nadmin:\n  enabled: true\n  passwordHash: \"{PASSWORD_HASH}\"\neventStore:\n  backend: lmdb\n"
-    );
+    let settings = settings_for(port);
     let mut file = std::fs::File::create(config_dir.join("settings.yaml")).expect("settings");
     file.write_all(settings.as_bytes()).expect("write settings");
 
@@ -110,6 +123,33 @@ async fn request_with(port: u16, path: &str, headers: &[(&str, &str)]) -> (u16, 
         .map(|(_, body)| body.to_owned())
         .unwrap_or_default();
     (status, body)
+}
+
+/// One `GET` carrying `headers`, returning the status, the response head and the body.
+async fn request_with_head(
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    let mut head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.expect("write");
+    let mut response = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await;
+    let text = String::from_utf8_lossy(&response).into_owned();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or(("", ""));
+    (status, head.to_owned(), body.to_owned())
 }
 
 /// One `POST` with a JSON body, returning the status and the body.
@@ -220,6 +260,83 @@ async fn the_daemon_serves_the_admin_page_and_the_wire_on_one_port() {
     let (status, body) = request(port, "/healthz").await;
     assert_eq!(status, 404, "the daemon is an HTTP server with one mount");
     assert_eq!(body, "Not Found");
+}
+
+/// The NIP-11 document answers on the public listener even when the admin surface is switched
+/// off, and the non-NIP-11 root keeps its existing behaviour.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daemon_serves_nip11_with_admin_disabled() {
+    let (daemon, _temp) = start_daemon_with_settings(
+        |port| {
+            format!(
+                "info:\n  name: Example\n  relay_url: ws://127.0.0.1:{port}\nadmin:\n  enabled: false\neventStore:\n  backend: lmdb\npeering:\n  enabled: true\n  contact: mailto:ops@example.com\n  endpoint: wss://relay.example.com\n  minRequestPowDifficulty: 8\n  scopes:\n    - kinds: [1, 6]\n      windowSeconds: 3600\n  terms:\n    - amount: 1000\n      unit: msats\n      period: 2592000\n"
+            )
+        },
+        &[],
+    );
+    let port = daemon.port;
+
+    // The admin gate answers 404 with the surface off; reaching that answer means the
+    // listener is up.
+    assert_eq!(wait_for_daemon(port).await, 404);
+
+    let (status, head, body) =
+        request_with_head(port, "/", &[("Accept", "application/nostr+json")]).await;
+    assert_eq!(status, 200, "the NIP-11 document: {body}");
+    let head = head.to_ascii_lowercase();
+    assert!(
+        head.contains("content-type: application/nostr+json"),
+        "the NIP-11 content type: {head}"
+    );
+    assert!(
+        head.contains("access-control-allow-origin: *"),
+        "the capture's permissive CORS: {head}"
+    );
+    let document: Value = serde_json::from_str(&body).expect("a JSON document");
+    assert!(
+        document["self"].as_str().is_some_and(|key| key.len() == 64),
+        "self is the relay key: {document}"
+    );
+    assert!(
+        document["supported_nips"]
+            .as_array()
+            .is_some_and(|nips| !nips.is_empty()),
+        "supported_nips: {document}"
+    );
+    assert_eq!(document["peering"]["enabled"], true);
+    assert_eq!(document["peering"]["contact"], "mailto:ops@example.com");
+    assert_eq!(document["peering"]["endpoint"], "wss://relay.example.com");
+    assert_eq!(document["peering"]["min_pow_difficulty"], 8);
+    assert_eq!(
+        document["peering"]["scopes"],
+        serde_json::json!([{ "kinds": [1, 6], "window_seconds": 3600 }])
+    );
+    assert_eq!(
+        document["peering"]["terms"],
+        serde_json::json!([{ "amount": 1000, "unit": "msats", "period": 2592000 }])
+    );
+
+    // Without the explicit NIP-11 accept header, the root keeps the admin router's behaviour.
+    let (status, body) = request(port, "/").await;
+    assert_eq!(status, 404);
+    assert_eq!(body, "Not Found");
+
+    // A zero-quality token is not an explicit accept.
+    let (status, _) = request_with(port, "/", &[("Accept", "application/nostr+json;q=0")]).await;
+    assert_eq!(status, 404);
+
+    // The WebSocket upgrade on the same listener is unaffected.
+    let (mut client, _response) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/"))
+            .await
+            .expect("the WebSocket handshake");
+    use futures_util::StreamExt;
+    let message = tokio::time::timeout(Duration::from_secs(2), client.next())
+        .await
+        .expect("a frame within two seconds")
+        .expect("a frame")
+        .expect("a text frame");
+    assert!(message.to_string().starts_with("[\"AUTH\",\""));
 }
 
 /// D15 — scrypt runs on the blocking pool. With **one** runtime worker (`WORKER_COUNT=1`, the

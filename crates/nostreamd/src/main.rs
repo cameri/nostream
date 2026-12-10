@@ -348,7 +348,11 @@ async fn serve(
     // the accept task.
     let status_connections = Arc::clone(relay.connection_cap());
     let connection_shutdown = shutdown.clone();
-    let http_fallback = nostreamd::admin_http::AdminHttp::new(admin_router);
+    let http_fallback = nostreamd::admin_http::AdminHttp::new(
+        admin_router,
+        Arc::clone(&admin_state),
+        relay_public_key,
+    );
     let accept_task =
         tokio::spawn(acceptor.run_with_http(relay, http_fallback, connection_shutdown));
 

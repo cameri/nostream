@@ -17,12 +17,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use nostream_admin::{AdminState, GrafanaSettings, PrometheusMetrics};
+use nostream_core::Pubkey;
 use nostream_core::lifecycle::ShutdownState;
 use nostream_relay::connection_cap::ConnectionCap;
 use nostream_relay::metrics::RelayMetrics;
+use nostream_relay::nip11;
 
 use crate::DaemonError;
 
@@ -33,10 +39,135 @@ pub struct AdminHttp {
 }
 
 impl AdminHttp {
-    /// Wraps a built router.
-    pub fn new(router: Router) -> Arc<Self> {
+    /// Wraps a built router and puts the NIP-11 document in front of it.
+    ///
+    /// The document answers on the public root before the admin gate runs, so it is reachable
+    /// with `admin.enabled: false`. Every other request continues to the admin router.
+    pub fn new(router: Router, state: Arc<AdminState>, relay_pubkey: Option<Pubkey>) -> Arc<Self> {
+        let router = router.layer(middleware::from_fn_with_state(
+            Nip11State {
+                state,
+                relay_pubkey,
+            },
+            nip11_middleware,
+        ));
         Arc::new(Self { router })
     }
+}
+
+/// The state the NIP-11 middleware reads: the admin state (settings, paths, clock) and the
+/// daemon's own signing key, resolved where the environment was read.
+#[derive(Clone)]
+struct Nip11State {
+    state: Arc<AdminState>,
+    relay_pubkey: Option<Pubkey>,
+}
+
+/// Serves the NIP-11 document at the public root before the admin surface runs.
+///
+/// The document is rebuilt per request: `peering`, `fees` and `self` follow the current
+/// settings/status, and `limitation` follows the same settings the handlers enforce, so the
+/// advertised bounds cannot drift from the enforced ones.
+async fn nip11_middleware(
+    State(nip11): State<Nip11State>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !is_nip11_request(&request, &nip11.state) {
+        return next.run(request).await;
+    }
+
+    if request.method() == Method::OPTIONS {
+        return with_cors(StatusCode::NO_CONTENT.into_response());
+    }
+
+    let settings = match nip11.state.settings() {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!(error = %error, "the NIP-11 document could not read the settings");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+
+    // The status document's key is authoritative while it is fresh; otherwise the daemon's
+    // own signing key is. `resolve_self` keeps a parsable `info.self`/`info.pubkey` as the
+    // last resort, matching the capture.
+    let status_pubkey =
+        nostream_admin::utils::status::read(nip11.state.paths(), nip11.state.clock().now_ms())
+            .ok()
+            .and_then(|published| published.document.relay_pubkey);
+    let self_pubkey = nip11::resolve_self(&settings, status_pubkey.or(nip11.relay_pubkey));
+    let document = nip11::document(&settings, env!("CARGO_PKG_VERSION"), self_pubkey);
+
+    let mut response = axum::Json(document).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/nostr+json"),
+    );
+    with_cors(response)
+}
+
+/// Whether the request is the NIP-11 probe: the public root, a GET/OPTIONS, and an explicit
+/// `application/nostr+json` accept token with a positive quality.
+fn is_nip11_request(request: &Request, state: &AdminState) -> bool {
+    if request.method() != Method::GET && request.method() != Method::OPTIONS {
+        return false;
+    }
+    if !has_nostr_json_accept(request.headers()) {
+        return false;
+    }
+
+    let path = request.uri().path();
+    if path == "/" {
+        return true;
+    }
+
+    let prefix = state.path_prefix();
+    !prefix.is_empty() && (path == prefix || path == format!("{prefix}/"))
+}
+
+/// `hasExplicitNostrJsonAcceptHeader`: any `application/nostr+json` token with `q > 0`
+/// (or no `q`) in the `Accept` header.
+fn has_nostr_json_accept(headers: &HeaderMap) -> bool {
+    let Some(value) = headers.get(header::ACCEPT) else {
+        return false;
+    };
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+
+    value.split(',').any(|token| {
+        let mut parts = token.split(';');
+        let media = parts.next().unwrap_or_default().trim();
+        if !media.eq_ignore_ascii_case("application/nostr+json") {
+            return false;
+        }
+        parts.all(|parameter| {
+            let parameter = parameter.trim().to_ascii_lowercase();
+            let Some(raw) = parameter.strip_prefix("q=") else {
+                return true;
+            };
+            raw.parse::<f32>().is_ok_and(|quality| quality > 0.0)
+        })
+    })
+}
+
+/// The CORS set the capture sends with the document and the preflight.
+fn with_cors(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, OPTIONS"),
+    );
+    response
 }
 
 impl nostream_relay::dispatch::HttpFallback for AdminHttp {
@@ -298,5 +429,31 @@ mod tests {
                 "{value:?} must not enable the endpoint"
             );
         }
+    }
+
+    /// `hasExplicitNostrJsonAcceptHeader`: an explicit media type with a positive quality.
+    #[test]
+    fn the_nip11_accept_probe_matches_the_capture() {
+        let accept = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT, HeaderValue::from_static(value));
+            headers
+        };
+
+        assert!(has_nostr_json_accept(&accept("application/nostr+json")));
+        assert!(has_nostr_json_accept(&accept(
+            "text/html, application/nostr+json;q=0.8"
+        )));
+        assert!(has_nostr_json_accept(&accept(
+            "application/nostr+json; q=1"
+        )));
+        assert!(!has_nostr_json_accept(&accept(
+            "application/nostr+json;q=0"
+        )));
+        assert!(!has_nostr_json_accept(&accept("text/html")));
+        assert!(!has_nostr_json_accept(&accept(
+            "application/nostr+json;q=nope"
+        )));
+        assert!(!has_nostr_json_accept(&HeaderMap::new()));
     }
 }
