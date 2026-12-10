@@ -1,6 +1,11 @@
 import { ICacheAdapter } from '../@types/adapters'
 import { Event } from '../@types/event'
-import { INip05VerificationRepository, IUserRepository, IUserSubscriptionRepository } from '../@types/repositories'
+import {
+  IEventRepository,
+  INip05VerificationRepository,
+  IUserRepository,
+  IUserSubscriptionRepository,
+} from '../@types/repositories'
 import { IWotGraphService } from '../@types/services'
 import { FeeSchedule, Settings } from '../@types/settings'
 import { UserSubscription } from '../@types/user-subscription'
@@ -57,6 +62,7 @@ export interface EventAdmissionContext {
   cache?: ICacheAdapter
   wotGraphService?: Pick<IWotGraphService, 'getDistance'>
   userSubscriptionRepository?: Pick<IUserSubscriptionRepository, 'findByPubkey'>
+  eventRepository?: Pick<IEventRepository, 'isEventBanned'>
   /** Lets a caller memoize the subscription read it also needs for rate limits. */
   readSubscription?: (event: Event) => Promise<UserSubscription | undefined>
 }
@@ -69,6 +75,7 @@ export const admitEvent = async (event: Event, context: EventAdmissionContext): 
   }
 
   return (
+    (await getBannedEventError(event, context)) ??
     (await getEventLimitError(event, context)) ??
     (await getRequestToVanishError(event, context)) ??
     (await getUserAdmissionError(event, context)) ??
@@ -228,6 +235,15 @@ export const getEventLimitError = async (
     limits.kind.blacklist.some(isEventKindOrRangeMatch(event))
   ) {
     return `blocked: event kind ${event.kind} not allowed`
+  }
+}
+
+export const getBannedEventError = async (
+  event: Event,
+  context: EventAdmissionContext,
+): Promise<string | undefined> => {
+  if (await context.eventRepository?.isEventBanned(event.id)) {
+    return 'blocked: this event has been banned by the relay'
   }
 }
 

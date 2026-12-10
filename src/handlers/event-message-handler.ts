@@ -42,6 +42,7 @@ import {
   getEventLimitError,
   getEventValidationError,
   getNip05VerificationError,
+  getBannedEventError,
   getRequestToVanishError,
   getUserAdmissionError,
 } from '../utils/event-admission'
@@ -160,7 +161,17 @@ export class EventMessageHandler implements IMessageHandler {
       return
     }
 
-    reason = await this.isBannedEvent(event)
+    try {
+      reason = await this.isBannedEvent(event)
+    } catch (error) {
+      // Not let through: an event that cannot be checked is not stored.
+      logger.error('unable to check whether event %s is banned', event.id, error)
+      this.webSocket.emit(
+        WebSocketAdapterEvent.Message,
+        createEventCommandResult(event.id, false, 'error: unable to process event'),
+      )
+      return
+    }
     if (reason) {
       logger('event %s rejected: %s', event.id, reason)
       this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, false, reason))
@@ -283,9 +294,7 @@ export class EventMessageHandler implements IMessageHandler {
   }
 
   protected async isBannedEvent(event: Event): Promise<string | undefined> {
-    if (await this.eventRepository.isEventBanned(event.id)) {
-      return 'blocked: this event has been banned by the relay'
-    }
+    return getBannedEventError(event, this.admissionContext())
   }
 
   protected async isBlockedByRequestToVanish(event: Event): Promise<string | undefined> {
@@ -468,6 +477,7 @@ export class EventMessageHandler implements IMessageHandler {
       wotGraphService: this.wotGraphService,
       userSubscriptionRepository: this.userSubscriptionRepository,
       readSubscription: (event) => this.readSubscription(event),
+      eventRepository: this.eventRepository,
     }
   }
 

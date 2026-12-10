@@ -253,6 +253,11 @@ export const createEventBatchPersister =
 
     for (const event of events) {
       if (options.userRepository && isRequestToVanishEvent(event, options.relayUrl)) {
+        // The insert trigger would refuse the banned request itself, but only after it had deleted the author's events.
+        if (await eventRepository.isEventBanned(event.id)) {
+          continue
+        }
+
         // Flush pending writes before deleting, so the vanish applies after
         // everything accepted ahead of it in this batch.
         await flush()
