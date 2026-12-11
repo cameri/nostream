@@ -12,6 +12,7 @@ use nostream_core::Pubkey;
 use nostream_core::clock::Clock;
 use nostream_core::crypto::sign_event;
 use nostream_core::event::{Event, EventId, Signature};
+use nostream_relay::PublishedEvent;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_storage::repositories::{
     EventRecord, FieldUpdate, Invoice, InvoiceStatus, InvoiceUnit, UserPatch,
@@ -37,7 +38,7 @@ pub struct PaymentsService {
     clock: Arc<dyn Clock>,
     keys: Arc<RelayKeySource>,
     stores: Arc<ServiceStores>,
-    hub: broadcast::Sender<Arc<Event>>,
+    hub: broadcast::Sender<Arc<PublishedEvent>>,
     processor: Arc<dyn PaymentProcessor>,
 }
 
@@ -48,7 +49,7 @@ impl PaymentsService {
         clock: Arc<dyn Clock>,
         keys: Arc<RelayKeySource>,
         stores: Arc<ServiceStores>,
-        hub: broadcast::Sender<Arc<Event>>,
+        hub: broadcast::Sender<Arc<PublishedEvent>>,
         processor: Arc<dyn PaymentProcessor>,
     ) -> Self {
         Self {
@@ -299,7 +300,9 @@ impl PaymentsService {
                 .events
                 .create(&EventRecord::from_event(&event))
                 .await?;
-            let _ = self.hub.send(Arc::new(event));
+            let _ = self
+                .hub
+                .send(Arc::new(PublishedEvent::new(Arc::new(event))));
 
             Ok::<(), ServicesError>(())
         }

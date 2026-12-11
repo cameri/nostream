@@ -2,9 +2,11 @@
 //! `src/utils/messages.ts` and `src/schemas/message-schema.ts`.
 //!
 //! The wire form is a positional JSON array whose first element is the verb. [`decode`]
-//! parses the five client kinds and reports the schema's message when a frame is malformed;
-//! [`RelayMessage::to_text`] is the single encoder every server→client frame goes through,
-//! and its bytes are the capture's `JSON.stringify` output.
+//! parses the five client kinds and reports the schema's message when a frame is malformed.
+//! [`RelayMessage::to_text`] encodes every server→client frame except a live `EVENT`
+//! fan-out, whose body is encoded once per publish by [`EncodedEventBody`] and copied into
+//! each subscription's frame (ADR 0034); the bytes either writer produces are the capture's
+//! `JSON.stringify` output.
 //!
 //! The positional decoder replaces the capture's `attemptValidation(messageSchema)` call
 //! (`src/adapters/web-socket-adapter.ts:199`). The zod messages it reports are reproduced
@@ -32,6 +34,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
+
+#[cfg(any(test, feature = "testing"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::event::{Event, EventId, Pubkey};
 use crate::filter::{Filter, KIND_DOES_NOT_FIT, SubscriptionId, U64_RANGE_END, validate_filter};
@@ -309,6 +314,65 @@ fn event_frame(message: &OutgoingEventMessage) -> String {
         Ok(()) => String::from_utf8(buffer)
             .unwrap_or_else(|_| frame("EVENT", &[&quote(&message.subscription_id), "null"])),
         Err(_) => frame("EVENT", &[&quote(&message.subscription_id), "null"]),
+    }
+}
+
+/// How many event bodies this process has encoded, for the live fan-out's test (ADR 0034,
+/// D50). It exists only with the `testing` seam on, so a shipped build pays neither the
+/// counter nor the increment, and `EncodedEventBody::encode` is the one place it moves.
+#[cfg(any(test, feature = "testing"))]
+static ENCODED_EVENT_BODIES: AtomicU64 = AtomicU64::new(0);
+
+/// How many event bodies this process has encoded since it started.
+#[cfg(any(test, feature = "testing"))]
+pub fn encoded_event_bodies() -> u64 {
+    ENCODED_EVENT_BODIES.load(Ordering::Relaxed)
+}
+
+/// An event serialized once, so a live fan-out pays one encode per publish rather than one
+/// per matching subscription (ADR 0034, D49–D50).
+///
+/// The body is the event's own JSON, exactly what [`event_frame`]'s tuple writes as its third
+/// element; [`EncodedEventBody::frame`] copies it into the `["EVENT",<id>,<body>]` frame
+/// because [`RelayMessage`]'s text is one contiguous buffer. What the body shares is the
+/// encode, not the buffer. Stored reads never build one: they keep `to_text` and
+/// `event_frame`'s single pass (ADR 0008).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedEventBody {
+    body: std::sync::Arc<str>,
+}
+
+impl EncodedEventBody {
+    /// Serializes `event` into one shared string, the only `serde_json` pass the body costs.
+    pub fn encode(event: &Event) -> Self {
+        #[cfg(any(test, feature = "testing"))]
+        ENCODED_EVENT_BODIES.fetch_add(1, Ordering::Relaxed);
+
+        Self {
+            body: serde_json::to_string(event)
+                .map(std::sync::Arc::from)
+                .unwrap_or_else(|_| std::sync::Arc::from("null")),
+        }
+    }
+
+    /// The event's JSON, as [`event_frame`] would write it.
+    pub fn as_str(&self) -> &str {
+        &self.body
+    }
+
+    /// `["EVENT", <quoted subscription id>, <body>]`: the frame's one buffer, presized from
+    /// the body, with the body copied in rather than serialized again.
+    pub fn frame(&self, subscription_id: &str) -> String {
+        // `["EVENT",` (9) + a quoted id (its bytes plus two) + `,` + the body + `]`.
+        let mut text = String::with_capacity(13 + subscription_id.len() + self.body.len());
+
+        text.push_str(r#"["EVENT","#);
+        text.push_str(&quote(subscription_id));
+        text.push(',');
+        text.push_str(&self.body);
+        text.push(']');
+
+        text
     }
 }
 
@@ -742,4 +806,42 @@ fn strip_invalid_event(message: &str) -> String {
 
 fn invalid(message: &str) -> WireError {
     WireError::Validation(message.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::event::Signature;
+
+    /// An event whose content needs escaping and whose tags are non-empty, so a body that
+    /// dropped either would not match the tuple's bytes.
+    fn outgoing() -> OutgoingEventMessage {
+        OutgoingEventMessage {
+            subscription_id: "notes".to_owned(),
+            event: std::sync::Arc::new(Event {
+                id: "aa".repeat(32).parse().expect("a 64-hex id"),
+                pubkey: "bb".repeat(32).parse().expect("a 64-hex pubkey"),
+                created_at: 1_700_000_000,
+                kind: crate::event::Kind(1),
+                tags: vec![vec!["p".to_owned(), "cc".repeat(32)]],
+                content: "line\n\"quoted\" \\ tab\t".to_owned(),
+                sig: Signature::from_byte_array([0; 64]),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_pre_encoded_body_frames_the_same_bytes_as_event_frame() {
+        let message = outgoing();
+        let body = EncodedEventBody::encode(&message.event);
+
+        assert_eq!(event_frame(&message), body.frame(&message.subscription_id));
+        assert!(
+            body.as_str().contains(r#"line\n\"quoted\" \\ tab\t"#),
+            "the body is the event's JSON: {}",
+            body.as_str()
+        );
+    }
 }

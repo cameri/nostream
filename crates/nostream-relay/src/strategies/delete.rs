@@ -25,7 +25,7 @@ use nostream_core::{Event, EventId, Kind, Pubkey};
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::strategies::{EventStrategy, event_record};
+use crate::strategies::{EventStrategy, broadcast_event, event_record};
 
 /// The most distinct `(kind, d)` addresses one deletion request may name.
 ///
@@ -139,7 +139,7 @@ pub struct DeleteStrategy;
 impl EventStrategy for DeleteStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {
@@ -179,7 +179,7 @@ impl EventStrategy for DeleteStrategy {
             );
 
             if count > 0 {
-                let _ = context.broadcast.send(Arc::new(event.clone()));
+                broadcast_event(event, context);
             }
 
             Ok(())

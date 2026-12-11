@@ -5,12 +5,13 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use nostream_core::Event;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::strategies::EventStrategy;
+use crate::strategies::{EventStrategy, broadcast_event, event_record};
 
 /// The default arm: kinds with no dedicated strategy.
 #[derive(Debug, Clone, Copy, Default)]
@@ -19,19 +20,11 @@ pub struct DefaultStrategy;
 impl EventStrategy for DefaultStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {
-            let record = nostream_storage::repositories::EventRecord {
-                row_id: None,
-                event: event.clone(),
-                first_seen: None,
-                deleted_at: None,
-                expires_at: nostream_core::expiration::get_event_expiration(event).map(i64::from),
-                event_deduplication: None,
-                remote_address: context.connection.remote_address.parse().ok(),
-            };
+            let record = event_record(event, context);
 
             let count = context.stores.events.create(&record).await?;
 
@@ -40,10 +33,7 @@ impl EventStrategy for DefaultStrategy {
             context.send_ok(event.id, true, message, None);
 
             if count > 0 {
-                // A closed hub means no connection is listening; the event is still stored.
-                // The hub carries a shared event, so every connection's fan-out is one
-                // reference count rather than a copy of the payload.
-                let _ = context.broadcast.send(std::sync::Arc::new(event.clone()));
+                broadcast_event(event, context);
             }
 
             Ok(())

@@ -177,7 +177,19 @@ loop, before pulling or encoding the next record
 event, and no `EOSE`, which would be a frame this client is not reading. That leaves the frame that
 was refused as the only one encoded and thrown away per read — one, not one per event — and a socket
 the queue bound has already latched does not even pay that, because `send` returns before `to_text()`
-(`crates/nostream-relay/src/sink.rs:307-316`).
+(`crates/nostream-relay/src/sink.rs:307-318`). The live fan-out is the one path this economy does not
+cover: it encodes one body per publish before any sink admission (ADR 0034, D49). It does not build
+frames for a closed or queue-full socket — `send_event` reads the socket and the queue latch before
+framing — so a latched socket's share of a live publish is one refused check per subscription,
+never a frame and never a second encode. A budget refusal is decided inside `send_frame`, after
+that subscription's frame has been built, so a budget-exhausted socket pays one built frame per
+matching subscription until the connection task closes it.
+
+**The ring retains one encoded body per buffered publish.** The hub's `Arc<PublishedEvent>` keeps
+its body in a `OnceLock` once a receiver has encoded it, so every publish still in the ring holds
+its event JSON as well as its event — measured at +1 430 B per buffered publish, bounded by the
+1 024-slot ring (≤1.5 MB). That figure is outside this ADR's frame budget and is named rather than
+added to it (ADR 0034, D49).
 
 The read does not finish there: it waits on the read's cancellation watch and then calls `end_read`.
 **On the refusal path that wait is never resolved.** Every exit of the connection loop is a `break`,

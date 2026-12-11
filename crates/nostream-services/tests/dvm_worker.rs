@@ -10,6 +10,7 @@ use std::time::Duration;
 use nostream_config::settings::{Dvm, DvmWorker};
 use nostream_core::Kind;
 use nostream_core::lifecycle::ShutdownState;
+use nostream_relay::PublishedEvent;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::testing;
 use nostream_services::unavailable::ServiceStores;
@@ -52,7 +53,7 @@ fn worker(args: Vec<&str>, timeout_ms: u64) -> DvmWorkerConfig {
 
 struct Fixture {
     orchestrator: Arc<DvmOrchestrator>,
-    hub: broadcast::Sender<Arc<nostream_core::Event>>,
+    hub: broadcast::Sender<Arc<PublishedEvent>>,
     events: Arc<testing::InMemoryEventRepository>,
     jobs: Arc<testing::InMemoryDvmJobRepository>,
     settings: Arc<nostream_config::Settings>,
@@ -141,12 +142,12 @@ fn build_all(
 }
 
 async fn await_result(
-    receiver: &mut broadcast::Receiver<Arc<nostream_core::Event>>,
+    receiver: &mut broadcast::Receiver<Arc<PublishedEvent>>,
     kind: Kind,
-) -> Arc<nostream_core::Event> {
+) -> nostream_core::Event {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let event = receiver.recv().await.expect("a live hub");
+            let event = receiver.recv().await.expect("a live hub").event().clone();
             if event.kind == kind {
                 return event;
             }

@@ -5,9 +5,11 @@
 //! handlers call — insert-returning-a-row-count, stream-by-filter, count, actionable targets,
 //! admission, NIP-05, invite codes — with the semantics the capture's Postgres path has.
 //!
-//! This module is compiled into the library (not `#[cfg(test)]`) because the integration
-//! tests and `nostreamd`'s wire test link the crate as a dependency and cannot see a
-//! test-only module.
+//! This module is compiled under `#[cfg(any(test, feature = "testing"))]`: with `cfg(test)`
+//! for this crate's own unit tests, and with the `testing` feature for the integration tests
+//! and `nostreamd`'s tests, which link the crate as a dependency and enable the feature from
+//! their `[dev-dependencies]` (ADR 0034, D45). A default-feature build carries neither the
+//! module nor its code.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -40,8 +42,17 @@ use crate::handlers::{HandlerContext, Stores};
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
 use crate::metrics::RelayMetrics;
+use crate::relay::PublishedEvent;
 use crate::relay_key::RelayKeySource;
 use crate::wot::{WotFuture, WotGraph};
+
+/// How many event bodies this process has encoded; the live fan-out's oracle (ADR 0034, D50).
+///
+/// The counter itself lives in `nostream-core` and is compiled there only with the `testing`
+/// seam, which this crate's `testing` feature forwards; the re-export is gated on the same
+/// feature for that reason.
+#[cfg(feature = "testing")]
+pub use nostream_core::messages::encoded_event_bodies;
 
 /// A settings document with the fields the relay reads, and nothing else.
 ///
@@ -1899,7 +1910,7 @@ pub struct Fixture {
     pub dvm: Arc<InMemoryDvmJobRepository>,
     pub wot: Arc<RecordingWotGraph>,
     pub hidden: Arc<HiddenContentCache>,
-    pub hub: tokio::sync::broadcast::Sender<std::sync::Arc<Event>>,
+    pub hub: tokio::sync::broadcast::Sender<std::sync::Arc<PublishedEvent>>,
     /// The counters this fixture's contexts move, for a unit test to read back.
     pub metrics: Arc<RelayMetrics>,
 }
@@ -2047,8 +2058,8 @@ impl Fixture {
 
 /// A broadcast receiver over the fixture's hub.
 pub fn hub_receiver(
-    hub: &tokio::sync::broadcast::Sender<std::sync::Arc<Event>>,
-) -> tokio::sync::broadcast::Receiver<std::sync::Arc<Event>> {
+    hub: &tokio::sync::broadcast::Sender<std::sync::Arc<PublishedEvent>>,
+) -> tokio::sync::broadcast::Receiver<std::sync::Arc<PublishedEvent>> {
     hub.subscribe()
 }
 

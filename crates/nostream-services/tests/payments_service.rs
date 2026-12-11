@@ -11,6 +11,7 @@ use chrono::{DateTime, Datelike, Local, TimeZone};
 use nostream_config::settings::{FeeSchedule, FeeScheduleWhitelists, FeeSchedules, Payments};
 use nostream_core::clock::{Clock, TestClock};
 use nostream_core::{Kind, SettingsPubkey};
+use nostream_relay::PublishedEvent;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::invoice::{
     DEFAULT_INVOICE_EXPIRY_SECONDS, MAX_INVOICE_EXPIRY_SECONDS, is_expired_invoice,
@@ -33,7 +34,7 @@ struct Fixture {
     events: Arc<testing::InMemoryEventRepository>,
     trace: testing::Trace,
     processor: Arc<testing::RecordingProcessor>,
-    hub: broadcast::Sender<Arc<nostream_core::Event>>,
+    hub: broadcast::Sender<Arc<PublishedEvent>>,
     clock: Arc<TestClock>,
 }
 
@@ -415,7 +416,9 @@ async fn the_update_notifications_carry_the_capture_content_and_expiration() {
     let broadcast = tokio::time::timeout(std::time::Duration::from_millis(100), receiver.recv())
         .await
         .expect("the event is broadcast")
-        .expect("a receiver");
+        .expect("a receiver")
+        .event()
+        .clone();
     assert_eq!(broadcast.id, event.id);
 
     let missing_amount = fixture

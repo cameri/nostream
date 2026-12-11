@@ -25,12 +25,14 @@ pub mod vanish;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use nostream_core::{Event, Kind, expiration};
 use nostream_storage::repositories::EventRecord;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
+use crate::relay::PublishedEvent;
 use crate::strategies::default::DefaultStrategy;
 
 /// One strategy's outcome (`IEventStrategy.execute`).
@@ -42,7 +44,7 @@ pub trait EventStrategy: Send + Sync {
     /// Runs the strategy for `event`.
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>>;
 }
@@ -113,7 +115,7 @@ pub struct Strategy;
 impl EventStrategy for Strategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         let selection = select(event);
@@ -169,12 +171,22 @@ impl EventStrategy for Strategy {
 }
 
 /// The row an arm writes: the event, its NIP-40 expiration and the socket's address.
-fn event_record(event: &Event, context: &HandlerContext) -> EventRecord {
+fn event_record(event: &Arc<Event>, context: &HandlerContext) -> EventRecord {
     let mut record = EventRecord::from_event(event);
     record.expires_at = expiration::get_event_expiration(event).map(i64::from);
     record.remote_address = context.connection.remote_address.parse().ok();
 
     record
+}
+
+/// Hands the handler's shared event to the live fan-out — the one place an arm sends on the
+/// hub. The hub carries [`PublishedEvent`], so a publish costs one reference count, not a
+/// clone of the event, and the body is encoded once per publish by the receiver (ADR 0034).
+///
+/// A closed hub means no connection is listening; the event is still stored.
+pub(crate) fn broadcast_event(event: &Arc<Event>, context: &HandlerContext) {
+    let published = Arc::new(PublishedEvent::new(Arc::clone(event)));
+    let _ = context.broadcast.send(published);
 }
 
 /// Whether a tag value is exactly 32 bytes of lowercase hex — the `group` arm's rule for its
@@ -191,6 +203,7 @@ fn is_lowercase_hex64(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
     use nostream_core::event::{EventId, Pubkey, Signature};
@@ -205,6 +218,62 @@ mod tests {
             content: String::new(),
             sig: Signature::from_byte_array([0; 64]),
         }
+    }
+
+    /// The per-arm guard (ADR 0034, D50): an arm that clones its event, sends on the hub
+    /// directly, or encodes or frames its own `EVENT` fails here rather than in a review.
+    ///
+    /// The scan reads the directory, so a new arm file is covered the day it is added: every
+    /// `.rs` file directly under `src/strategies/` is an arm but `mod.rs`, which excludes
+    /// itself by name because it is where [`broadcast_event`] and the hub's one send live —
+    /// so `mod.rs`'s own literals, including the needles below, are never scanned.
+    ///
+    /// shortcut: the needles are literal substrings, so a chain rustfmt wraps across lines
+    /// (`context` / `.broadcast` / `.send`) is not seen; upgrade when an arm's hub send wraps,
+    /// by scanning joined tokens instead.
+    #[test]
+    fn no_arm_encodes_its_own_frame() {
+        let needles = [
+            concat!("broadcast", ".send"),
+            concat!("event", ".clone()"),
+            concat!("RelayMessage", "::Event"),
+            "EncodedEventBody",
+            "send_frame",
+            "to_text",
+        ];
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/strategies");
+        let mut arms = 0;
+
+        for entry in std::fs::read_dir(&directory).expect("the strategies directory") {
+            let path = entry.expect("a directory entry").path();
+
+            if path.extension().and_then(|extension| extension.to_str()) != Some("rs")
+                || path.file_name().and_then(|name| name.to_str()) == Some("mod.rs")
+            {
+                continue;
+            }
+
+            let source = std::fs::read_to_string(&path).expect("a readable arm file");
+            let name = path
+                .file_name()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned();
+
+            for needle in needles {
+                assert!(
+                    !source.contains(needle),
+                    "{name} contains `{needle}`; an arm writes its row and calls broadcast_event"
+                );
+            }
+
+            arms += 1;
+        }
+
+        assert!(
+            arms >= 15,
+            "the scan found {arms} arm files, not the fifteen implemented arms"
+        );
     }
 
     #[test]

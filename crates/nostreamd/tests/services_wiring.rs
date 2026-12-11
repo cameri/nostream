@@ -105,7 +105,7 @@ async fn a_wot_report_lookup_answers_like_the_unavailable_graph_and_logs_one_reb
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let settings = Arc::new(settings_with_the_graph_enabled());
-    let event = report_event();
+    let event = Arc::new(report_event());
 
     // The daemon's wiring: the real service over the unavailable backend.
     let fixture = Fixture::new((*settings).clone());

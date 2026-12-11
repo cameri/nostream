@@ -17,6 +17,7 @@ use nostream_core::nip43::{
 use nostream_storage::repositories::EventRecord;
 
 use crate::handlers::HandlerContext;
+use crate::strategies::broadcast_event;
 use tracing::{info, warn};
 
 /// The kind of the membership list (`NIP43_MEMBERSHIP_LIST`, `src/constants/base.ts:64`).
@@ -153,7 +154,7 @@ pub async fn publish_membership_list(context: &HandlerContext) {
             info!("published a membership list with {} members", members.len());
 
             if count > 0 {
-                let _ = context.broadcast.send(Arc::new(event));
+                broadcast_event(&Arc::new(event), context);
             }
         }
         Err(error) => warn!("unable to publish the membership list: {error}"),

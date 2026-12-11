@@ -21,6 +21,7 @@ use nostream_core::messages::{CommandResult, RelayMessage};
 use nostream_core::nip19;
 use nostream_core::nip42::Nip42Session;
 use nostream_core::{Event, Filter, Kind, Pubkey};
+use nostream_relay::PublishedEvent;
 use nostream_relay::connection::Connection;
 use nostream_relay::handlers::{HandlerContext, Stores};
 use nostream_relay::nip43_membership::publish_membership_list;
@@ -34,7 +35,7 @@ use nostream_storage::repositories::{
 };
 use nostream_storage::{LmdbBackend, Repositories};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use common::{
     CLIENT_SECRET, NOW_MS, NOW_SECS, RELAY_SECRET, Server, fast_config, relay_keys, signed_event,
@@ -173,6 +174,13 @@ fn frames(receiver: &mut mpsc::UnboundedReceiver<String>) -> Vec<String> {
     queued
 }
 
+/// The event a hub send queued, if any: the hub carries the shared publish, not a bare event.
+fn next_event(
+    hub: &mut broadcast::Receiver<Arc<PublishedEvent>>,
+) -> Result<Event, broadcast::error::TryRecvError> {
+    hub.try_recv().map(|published| published.event().clone())
+}
+
 fn ok_frame(event: &Event, accepted: bool, message: &str) -> String {
     RelayMessage::Ok(CommandResult {
         event_id: event.id,
@@ -214,7 +222,7 @@ async fn two_changes_in_one_second_leave_one_row_and_two_frames() {
 
     let mut hub = hub_receiver(&fixture.hub);
     publish_membership_list(&context).await;
-    let first_frame = hub.try_recv().expect("the first frame");
+    let first_frame = next_event(&mut hub).expect("the first frame");
 
     let third = counter_member(0x44);
     repositories
@@ -267,7 +275,7 @@ async fn two_changes_in_one_second_leave_one_row_and_two_frames() {
     assert_eq!(stored.event.created_at, NOW_SECS + 1);
     assert_eq!(stored.event.tags, expected);
 
-    let second_frame = hub.try_recv().expect("the second frame");
+    let second_frame = next_event(&mut hub).expect("the second frame");
     assert_eq!(first_frame.created_at, NOW_SECS);
     assert_eq!(second_frame.created_at, NOW_SECS + 1);
     assert_ne!(first_frame.id, second_frame.id);
@@ -299,7 +307,7 @@ async fn two_changes_in_one_second_leave_one_row_and_two_frames() {
             .expect("the count"),
         1
     );
-    assert!(hub.try_recv().is_err(), "exactly two frames");
+    assert!(next_event(&mut hub).is_err(), "exactly two frames");
 }
 
 #[tokio::test]
@@ -333,7 +341,7 @@ async fn an_unchanged_admitted_set_publishes_nothing() {
 
     let mut hub = hub_receiver(&fixture.hub);
     publish_membership_list(&context).await;
-    let first_frame = hub.try_recv().expect("the first frame");
+    let first_frame = next_event(&mut hub).expect("the first frame");
 
     let slot = repositories
         .events
@@ -387,7 +395,7 @@ async fn an_unchanged_admitted_set_publishes_nothing() {
         vec![protected_tag(), member_tag(&first), member_tag(&second)]
     );
 
-    assert!(hub.try_recv().is_err(), "exactly one frame");
+    assert!(next_event(&mut hub).is_err(), "exactly one frame");
 }
 
 #[tokio::test]
@@ -398,7 +406,7 @@ async fn an_unchanged_publish_scans_once() {
     let mut hub = hub_receiver(&fixture.hub);
 
     publish_membership_list(&context).await;
-    hub.try_recv().expect("the first frame");
+    next_event(&mut hub).expect("the first frame");
 
     publish_membership_list(&context).await;
 
@@ -414,7 +422,7 @@ async fn an_unchanged_publish_scans_once() {
         "one scan per publish, never two"
     );
     assert_eq!(membership_event(&fixture).created_at, NOW_SECS);
-    assert!(hub.try_recv().is_err(), "exactly one frame");
+    assert!(next_event(&mut hub).is_err(), "exactly one frame");
 }
 
 #[tokio::test]
@@ -428,7 +436,7 @@ async fn a_vanished_member_leaves_the_republished_list() {
     let mut hub = hub_receiver(&fixture.hub);
 
     publish_membership_list(&context).await;
-    let first_frame = hub.try_recv().expect("the first frame");
+    let first_frame = next_event(&mut hub).expect("the first frame");
     assert_eq!(
         first_frame.tags,
         vec![protected_tag(), member_tag(&first), member_tag(&second)]
@@ -441,7 +449,7 @@ async fn a_vanished_member_leaves_the_republished_list() {
         .expect("the vanish write");
     publish_membership_list(&context).await;
 
-    let second_frame = hub.try_recv().expect("the second frame");
+    let second_frame = next_event(&mut hub).expect("the second frame");
     assert_eq!(second_frame.tags, vec![protected_tag(), member_tag(&first)]);
     assert_eq!(membership_event(&fixture).created_at, NOW_SECS + 1);
     assert_eq!(fixture.events.upserts().len(), 2);
@@ -457,7 +465,7 @@ async fn a_deleted_stored_list_is_republished() {
     let relay_pubkey = public_key(&RELAY_SECRET).expect("the relay pubkey");
 
     publish_membership_list(&context).await;
-    let first = hub.try_recv().expect("the first frame");
+    let first = next_event(&mut hub).expect("the first frame");
 
     assert_eq!(
         fixture
@@ -471,7 +479,7 @@ async fn a_deleted_stored_list_is_republished() {
 
     publish_membership_list(&context).await;
 
-    let second = hub.try_recv().expect("the republished frame");
+    let second = next_event(&mut hub).expect("the republished frame");
     assert_eq!(second.created_at, NOW_SECS + 1);
     assert_eq!(fixture.events.live_events().len(), 1);
     assert_ne!(second.id, first.id);
@@ -485,15 +493,13 @@ async fn a_failed_stored_list_read_still_publishes() {
     let mut hub = hub_receiver(&fixture.hub);
 
     publish_membership_list(&context).await;
-    let first = hub.try_recv().expect("the first frame");
+    let first = next_event(&mut hub).expect("the first frame");
     assert_eq!(first.created_at, NOW_SECS);
 
     fixture.events.fail_find_stored();
     publish_membership_list(&context).await;
 
-    let second = hub
-        .try_recv()
-        .expect("the read failure must not suppress the publish");
+    let second = next_event(&mut hub).expect("the read failure must not suppress the publish");
     assert_eq!(second.created_at, NOW_SECS + 1);
     assert_eq!(fixture.events.upserts().len(), 2);
     assert_eq!(membership_event(&fixture).created_at, NOW_SECS + 1);
@@ -508,12 +514,12 @@ async fn the_created_at_is_the_later_of_the_clock_and_the_stored_second() {
     let mut hub = hub_receiver(&fixture.hub);
 
     publish_membership_list(&context).await;
-    let first = hub.try_recv().expect("the first frame");
+    let first = next_event(&mut hub).expect("the first frame");
     assert_eq!(first.created_at, NOW_SECS);
 
     fixture.users.insert(user(counter_member(0x12)));
     publish_membership_list(&context).await;
-    let second = hub.try_recv().expect("the second frame");
+    let second = next_event(&mut hub).expect("the second frame");
     assert_eq!(second.created_at, NOW_SECS + 1, "the stored + 1 branch");
     assert_eq!(second.tags.len(), first.tags.len() + 1);
     assert_eq!(
@@ -525,7 +531,7 @@ async fn the_created_at_is_the_later_of_the_clock_and_the_stored_second() {
     clock.advance(500_000);
     fixture.users.insert(user(counter_member(0x13)));
     publish_membership_list(&context).await;
-    let third = hub.try_recv().expect("the third frame");
+    let third = next_event(&mut hub).expect("the third frame");
     assert_eq!(third.created_at, NOW_SECS + 500, "the clock branch");
     assert_eq!(third.tags.len(), second.tags.len() + 1);
     assert_eq!(membership_event(&fixture).created_at, NOW_SECS + 500);
@@ -548,7 +554,7 @@ async fn the_gate_setting_off_publishes_nothing() {
                 .expect("the count"),
             0
         );
-        assert!(hub.try_recv().is_err());
+        assert!(next_event(&mut hub).is_err());
         assert!(fixture.users.admitted_queries().is_empty());
     }
 }
@@ -569,7 +575,7 @@ async fn the_gate_nip43_disabled_publishes_nothing() {
             .expect("the count"),
         0
     );
-    assert!(hub.try_recv().is_err());
+    assert!(next_event(&mut hub).is_err());
     assert!(fixture.users.admitted_queries().is_empty());
 }
 
@@ -588,7 +594,7 @@ async fn publish_with_self(value: Option<&str>) -> (Fixture, u64, bool) {
         .count_by_filters(&[membership_filter()])
         .await
         .expect("the count");
-    let broadcast = hub.try_recv().is_ok();
+    let broadcast = next_event(&mut hub).is_ok();
 
     (fixture, rows, broadcast)
 }
@@ -841,9 +847,9 @@ async fn concurrent_publishes_are_serialised() {
         NOW_SECS + 1,
         "the later publish writes the stored second plus one"
     );
-    assert!(hub.try_recv().is_ok(), "the first frame");
-    assert!(hub.try_recv().is_ok(), "the second frame");
-    assert!(hub.try_recv().is_err(), "exactly two frames");
+    assert!(next_event(&mut hub).is_ok(), "the first frame");
+    assert!(next_event(&mut hub).is_ok(), "the second frame");
+    assert!(next_event(&mut hub).is_err(), "exactly two frames");
 }
 
 #[tokio::test]
@@ -981,7 +987,7 @@ async fn an_unwritable_store_does_not_fail_the_membership_change() {
     let event = join_event();
 
     JoinRequestStrategy
-        .execute(&event, &context)
+        .execute(&Arc::new(event.clone()), &context)
         .await
         .expect("the join answers");
 
@@ -1000,7 +1006,7 @@ async fn an_unwritable_store_does_not_fail_the_membership_change() {
             .iter()
             .all(|event| event.kind != Kind(13_534))
     );
-    assert!(hub.try_recv().is_err());
+    assert!(next_event(&mut hub).is_err());
 }
 
 #[tokio::test]
@@ -1019,5 +1025,5 @@ async fn a_store_that_did_not_write_is_not_broadcast() {
         1,
         "one upsert was attempted"
     );
-    assert!(hub.try_recv().is_err());
+    assert!(next_event(&mut hub).is_err());
 }

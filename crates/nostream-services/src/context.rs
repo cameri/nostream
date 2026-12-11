@@ -6,10 +6,10 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 
 use nostream_config::Settings;
-use nostream_core::Event;
 use nostream_core::clock::Clock;
 use nostream_core::nip05::Nip05Fetch;
 use nostream_core::random::RandomSource;
+use nostream_relay::PublishedEvent;
 use nostream_relay::relay_key::RelayKeySource;
 
 use crate::http::HttpClient;
@@ -25,7 +25,7 @@ pub struct ServiceContext {
     pub stores: Arc<ServiceStores>,
     /// The relay's process-wide event fan-out; a service-published event reaches live
     /// subscriptions exactly as a handler's own broadcast does.
-    pub hub: broadcast::Sender<Arc<Event>>,
+    pub hub: broadcast::Sender<Arc<PublishedEvent>>,
     pub http: Arc<dyn HttpClient>,
     /// The same transport as `http`, narrowed to the NIP-05 fetch seam core owns.
     pub fetch: Arc<dyn Nip05Fetch>,
