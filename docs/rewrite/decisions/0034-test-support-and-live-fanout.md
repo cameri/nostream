@@ -97,7 +97,7 @@ agrees:
 | `create` duplicate id | returns 0, does not write (`:470-475`) | always writes, returns 1 (`:487-500`) |
 | `create` recording | not recorded | every record pushed to `creates` (`:489-493`) |
 | `upsert` | replaceable semantics: dedup key, `supersedes`, 0 when stored wins (`:490-549`) | calls `create` (`:517-519`) |
-| `upsert_many` | writes, records nothing (`:551-555`) | writes, records the call (`:521-535`) |
+| `upsert_many` | writes nothing, records nothing (`:551-555`) | writes, records the call (`:521-535`) |
 | `page_bound` / `search_rule` / `empty_tag_rule` | overrides, via the `declare_*` methods (`:559-582`) | trait defaults |
 | `find_by_filters` matcher | `Filter::matches` — prefix, since/until, tags, search | local `matches_filter`: exact ids, kinds, authors only (`:462-484`) |
 | `find_by_filters` order | insertion order, per-filter limit budget, dedupe | newest-first sort (`:572`), one global `max(limit)` truncation (`:574-576`) |
