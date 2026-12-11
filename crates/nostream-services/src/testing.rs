@@ -1,9 +1,12 @@
 //! Test support: in-memory repository doubles, a recording HTTP client and the seams a
 //! service's tests drive.
 //!
-//! Compiled into the library (not `#[cfg(test)]`) because the integration tests and
-//! `nostreamd`'s wiring test link the crate as a dependency and cannot see a test-only
-//! module — the same reason `nostream_relay::testing` exists. No database, no network and
+//! Compiled under `#[cfg(any(test, feature = "testing"))]`, not into the shipped library:
+//! `cfg(test)` covers this crate's own unit tests, and the `testing` feature covers the
+//! integration tests and `nostreamd`'s wiring test, which link the crate as a dependency and
+//! enable the feature from their `[dev-dependencies]`. The feature forwards
+//! `nostream-relay/testing`, which is where the doubles this module reuses live — the same
+//! reason `nostream_relay::testing` exists (ADR 0034, D45). No database, no network and
 //! no Tor daemon is needed by anything here.
 
 use std::collections::{HashMap, HashSet, VecDeque};

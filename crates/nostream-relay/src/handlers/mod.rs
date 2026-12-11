@@ -52,6 +52,7 @@ use crate::connection::Connection;
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
 use crate::metrics::RelayMetrics;
+use crate::relay::PublishedEvent;
 use crate::relay_key::RelayKeySource;
 use crate::sink::FrameSink;
 use crate::wot::WotGraph;
@@ -101,7 +102,7 @@ pub struct HandlerContext {
     pub limits: Arc<RateLimits>,
     pub hidden: Arc<HiddenContentCache>,
     pub keys: Arc<RelayKeySource>,
-    pub broadcast: broadcast::Sender<std::sync::Arc<Event>>,
+    pub broadcast: broadcast::Sender<std::sync::Arc<PublishedEvent>>,
     pub pow: Arc<Mutex<AdaptivePowState>>,
     /// The process-wide counters this socket's handlers move.
     pub metrics: Arc<RelayMetrics>,

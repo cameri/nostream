@@ -15,7 +15,7 @@ use nostream_core::Event;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::strategies::{EventStrategy, event_record};
+use crate::strategies::{EventStrategy, broadcast_event, event_record};
 
 /// The `parameterized_replaceable` arm.
 #[derive(Debug, Clone, Copy, Default)]
@@ -24,7 +24,7 @@ pub struct ParameterizedReplaceableStrategy;
 impl EventStrategy for ParameterizedReplaceableStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {
@@ -42,7 +42,7 @@ impl EventStrategy for ParameterizedReplaceableStrategy {
             );
 
             if count > 0 {
-                let _ = context.broadcast.send(Arc::new(event.clone()));
+                broadcast_event(event, context);
             }
 
             Ok(())

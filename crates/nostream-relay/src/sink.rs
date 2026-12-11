@@ -3,8 +3,11 @@
 //!
 //! Every JSON frame the relay sends — handler replies, subscription reads, live dispatch, the
 //! NIP-42 challenge — goes through [`FrameSink`]. Handlers and strategies hold a sink and
-//! never touch the transport; the connection task is the only writer, and it encodes through
-//! [`RelayMessage::to_text`], so frame encoding happens in one place.
+//! never touch the transport; the connection task is the only writer. A stored read encodes
+//! through [`RelayMessage::to_text`]; a live publish is encoded once as an
+//! `EncodedEventBody` and each matching subscription's frame copies that body
+//! ([`FrameSink::send_frame`]), so a fan-out costs one encode per publish, not one per
+//! subscription (ADR 0034).
 //!
 //! Two writes deliberately skip the queue, and both are in the connection task that drains
 //! it: the drain's `CLOSED` frames go straight to the socket because the loop that would
@@ -306,6 +309,24 @@ impl FrameSink {
     /// connection task closes the socket at its next iteration whatever the sender does — so
     /// the accounting stays exact and a frame that fits later is admitted.
     pub fn send(&self, message: &RelayMessage) -> bool {
+        if self.sender.is_none() {
+            return false;
+        }
+
+        if self.account.refusal() == Refusal::QueueFull {
+            return false;
+        }
+
+        self.send_frame(message.to_text())
+    }
+
+    /// Admits an already-encoded frame, with the same accounting as [`FrameSink::send`].
+    ///
+    /// The live fan-out encodes one body per publish and builds one frame per matching
+    /// subscription (ADR 0034, D49); this is where those frames enter the queue. The latch
+    /// check that makes a refused frame cheap is [`FrameSink::send`]'s own, before it
+    /// encodes — stored reads keep paying nothing for a frame a closed socket refuses.
+    pub(crate) fn send_frame(&self, text: String) -> bool {
         let Some(sender) = &self.sender else {
             return false;
         };
@@ -314,7 +335,6 @@ impl FrameSink {
             return false;
         }
 
-        let text = message.to_text();
         let length = text.len();
         let mut queued = self.account.queued_bytes.load(Ordering::SeqCst);
 

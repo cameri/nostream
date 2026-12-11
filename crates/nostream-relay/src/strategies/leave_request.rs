@@ -12,6 +12,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use nostream_core::Event;
 use nostream_core::nip43::is_request_timestamp_valid;
@@ -27,7 +28,7 @@ pub struct LeaveRequestStrategy;
 impl EventStrategy for LeaveRequestStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {

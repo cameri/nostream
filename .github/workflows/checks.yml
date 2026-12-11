@@ -341,6 +341,27 @@ jobs:
         run: cargo test --locked -p nostream-storage --all-features --example bench
       - name: Storage builds without the Postgres driver
         run: cargo check --locked -p nostream-storage --no-default-features --all-targets
+      # A `--all-features` build would compile the `testing` doubles, so the shipping property
+      # has to be asserted on a default-feature release build: the two rlibs carry no fake
+      # symbol, and the daemon's normal and build edges enable no `testing` feature — the edge
+      # set below excludes dev edges, which is the only place the feature is legitimately on
+      # (ADR 0034, D47).
+      - name: Release build carries no test doubles
+        run: |
+          set -eu
+          cargo build --locked --release -p nostream-relay -p nostream-services
+          for rlib in libnostream_relay.rlib libnostream_services.rlib; do
+            count=$(nm -C "target/release/$rlib" | grep -c InMemoryEventRepository || true)
+            if [ "$count" -ne 0 ]; then
+              echo "$rlib carries $count InMemoryEventRepository symbols" >&2
+              exit 1
+            fi
+          done
+          edges=$(cargo tree -p nostreamd -e normal,build,features | grep -c 'feature "testing"' || true)
+          if [ "$edges" -ne 0 ]; then
+            echo "the release dependency tree enables a testing feature ($edges edges)" >&2
+            exit 1
+          fi
       - name: Release build
         run: cargo build --locked --workspace --all-features --release
       # The fuzz crate is its own workspace, so none of the checks above see it — the job's own

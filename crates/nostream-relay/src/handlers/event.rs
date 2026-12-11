@@ -5,6 +5,8 @@
 //! validity → expiry → event rate limit → acceptance gate → authentication → protected
 //! events → request-to-vanish → admission → NIP-05 → adaptive-PoW sample → strategy dispatch.
 
+use std::sync::Arc;
+
 use nostream_config::settings::{ContentLimits, ContentLimitsOrVec, EventLimits, Settings};
 use nostream_core::adaptive_pow::{self, AdaptivePowConfig, WotPowThreshold};
 use nostream_core::constants::ALL_RELAYS;
@@ -150,7 +152,11 @@ pub async fn handle(event: Event, context: &HandlerContext) {
     }
 
     // The capture's `error: event not supported` branch is the factory returning nothing;
-    // the registry always selects an arm, so it has no occurrence here.
+    // the registry always selects an arm, so it has no occurrence here. The event is wrapped
+    // once, after every gate has passed: the record clones it once and the live fan-out
+    // shares this `Arc` rather than copying the payload (ADR 0034, D48).
+    let event = Arc::new(event);
+
     if let Err(error) = Strategy.execute(&event, context).await {
         match &error {
             RelayError::NotImplemented { module } => {

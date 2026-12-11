@@ -177,7 +177,9 @@ loop, before pulling or encoding the next record
 event, and no `EOSE`, which would be a frame this client is not reading. That leaves the frame that
 was refused as the only one encoded and thrown away per read — one, not one per event — and a socket
 the queue bound has already latched does not even pay that, because `send` returns before `to_text()`
-(`crates/nostream-relay/src/sink.rs:307-316`).
+(`crates/nostream-relay/src/sink.rs:307-318`). The live fan-out is the one path this economy does not
+cover: it encodes one body per publish before any sink admission (ADR 0034, D49), so a latched
+socket's share of a live publish is one frame copied into a refused admission, never a second encode.
 
 The read does not finish there: it waits on the read's cancellation watch and then calls `end_read`.
 **On the refusal path that wait is never resolved.** Every exit of the connection loop is a `break`,

@@ -43,6 +43,7 @@ pub mod payments;
 pub mod process;
 pub mod scheduler;
 pub mod services;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tor;
 pub mod unavailable;

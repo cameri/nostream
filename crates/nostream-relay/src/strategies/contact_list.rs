@@ -18,7 +18,7 @@ use nostream_storage::StorageError;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::strategies::{EventStrategy, event_record};
+use crate::strategies::{EventStrategy, broadcast_event, event_record};
 
 /// The `contact_list` arm.
 #[derive(Debug, Clone, Copy, Default)]
@@ -27,7 +27,7 @@ pub struct ContactListStrategy;
 impl EventStrategy for ContactListStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {
@@ -54,7 +54,7 @@ impl EventStrategy for ContactListStrategy {
                 return Ok(());
             }
 
-            let _ = context.broadcast.send(Arc::new(event.clone()));
+            broadcast_event(event, context);
 
             // A `p` tag with no value names no follow; the capture forwards `undefined` and
             // leaves it to the graph service to reject, and this skips it instead.

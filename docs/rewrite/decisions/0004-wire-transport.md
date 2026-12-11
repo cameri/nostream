@@ -252,10 +252,13 @@ included — cannot inherit the operator's deadline by accident.
 ## A strategy is a type, and its signature is `(event, context)`
 
 The capture's `IEventStrategy.execute(event, sink)` becomes
-`EventStrategy::execute(&self, event: &Event, context: &HandlerContext)`: a strategy
+`EventStrategy::execute(&self, event: &Arc<Event>, context: &HandlerContext)`: a strategy
 writes through the context's sink and needs the context's stores, settings and clock
 (the default arm calls `EventRepository::create` and the broadcast hub, neither of which a
-bare sink carries). Every arm — the filled `DefaultStrategy` and the fourteen stubs — is a
+bare sink carries). The event is the handler's one shared `Arc` — built once, after the
+gates, before the strategy runs — so an arm hands it to the live fan-out without cloning
+the payload (ADR 0034, D48; job 078 changed the parameter from `&Event`). Every arm — the
+filled `DefaultStrategy` and the fourteen stubs — is a
 zero-sized type implementing the trait, so job 009 changes a body rather than choosing
 between two shapes.
 

@@ -11,7 +11,7 @@ use nostream_core::Event;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::strategies::EventStrategy;
+use crate::strategies::{EventStrategy, broadcast_event};
 
 /// The `ephemeral` arm: kinds 20000..=29999 that no other arm claims.
 #[derive(Debug, Clone, Copy, Default)]
@@ -20,14 +20,13 @@ pub struct EphemeralStrategy;
 impl EventStrategy for EphemeralStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {
             context.send_ok(event.id, true, "", None);
 
-            // A closed hub means no connection is listening; the event was still relayed.
-            let _ = context.broadcast.send(Arc::new(event.clone()));
+            broadcast_event(event, context);
 
             Ok(())
         })
