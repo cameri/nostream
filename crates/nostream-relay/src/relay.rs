@@ -764,7 +764,7 @@ impl Relay {
         let body = published.body();
 
         for subscription_id in subscription_ids {
-            context.sink.send_frame(body.frame(&subscription_id));
+            context.sink.send_event(body, &subscription_id);
         }
     }
 

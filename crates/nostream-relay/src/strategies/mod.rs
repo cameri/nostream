@@ -203,6 +203,7 @@ fn is_lowercase_hex64(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
     use nostream_core::event::{EventId, Pubkey, Signature};
@@ -219,53 +220,60 @@ mod tests {
         }
     }
 
-    /// The eleven arms that build a record and broadcast. `mod.rs` is not among them: it is
-    /// where [`broadcast_event`] and the hub's one send live.
-    const ARMS: [(&str, &str); 11] = [
-        ("contact_list.rs", include_str!("contact_list.rs")),
-        ("default.rs", include_str!("default.rs")),
-        ("delete.rs", include_str!("delete.rs")),
-        ("dvm_job_request.rs", include_str!("dvm_job_request.rs")),
-        ("ephemeral.rs", include_str!("ephemeral.rs")),
-        ("gift_wrap.rs", include_str!("gift_wrap.rs")),
-        ("group.rs", include_str!("group.rs")),
-        (
-            "parameterized_replaceable.rs",
-            include_str!("parameterized_replaceable.rs"),
-        ),
-        ("replaceable.rs", include_str!("replaceable.rs")),
-        ("report.rs", include_str!("report.rs")),
-        ("timestamp.rs", include_str!("timestamp.rs")),
-    ];
-
     /// The per-arm guard (ADR 0034, D50): an arm that clones its event, sends on the hub
-    /// directly or builds its own `EVENT` frame fails here rather than in a review. The
-    /// needles are built from parts so this file does not itself contain the text it
-    /// forbids, which is also what a `grep` over `strategies/` looks for.
+    /// directly, or encodes or frames its own `EVENT` fails here rather than in a review.
+    ///
+    /// The scan reads the directory, so a new arm file is covered the day it is added: every
+    /// `.rs` file under `src/strategies/` is an arm but `mod.rs`, which is where
+    /// [`broadcast_event`] and the hub's one send live and is excluded by name. The needles
+    /// are built from parts so this file does not itself contain the text it forbids.
     ///
     /// shortcut: the needles are literal substrings, so a chain rustfmt wraps across lines
     /// (`context` / `.broadcast` / `.send`) is not seen; upgrade when an arm's hub send wraps,
     /// by scanning joined tokens instead.
     #[test]
     fn no_arm_encodes_its_own_frame() {
-        let sends_on_the_hub = concat!("broadcast", ".send");
-        let clones_the_event = concat!("event", ".clone()");
-        let builds_a_frame = concat!("RelayMessage", "::Event");
+        let needles = [
+            concat!("broadcast", ".send"),
+            concat!("event", ".clone()"),
+            concat!("RelayMessage", "::Event"),
+            "EncodedEventBody",
+            "send_frame",
+            "to_text",
+        ];
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/strategies");
+        let mut arms = 0;
 
-        for (name, source) in ARMS {
-            assert!(
-                !source.contains(sends_on_the_hub),
-                "{name} sends on the hub directly; call broadcast_event"
-            );
-            assert!(
-                !source.contains(clones_the_event),
-                "{name} clones its event; the handler's one Arc is shared"
-            );
-            assert!(
-                !source.contains(builds_a_frame),
-                "{name} builds its own EVENT frame; live dispatch encodes one body per publish"
-            );
+        for entry in std::fs::read_dir(&directory).expect("the strategies directory") {
+            let path = entry.expect("a directory entry").path();
+
+            if path.extension().and_then(|extension| extension.to_str()) != Some("rs")
+                || path.file_name().and_then(|name| name.to_str()) == Some("mod.rs")
+            {
+                continue;
+            }
+
+            let source = std::fs::read_to_string(&path).expect("a readable arm file");
+            let name = path
+                .file_name()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned();
+
+            for needle in needles {
+                assert!(
+                    !source.contains(needle),
+                    "{name} contains `{needle}`; an arm writes its row and calls broadcast_event"
+                );
+            }
+
+            arms += 1;
         }
+
+        assert!(
+            arms >= 15,
+            "the scan found {arms} arm files, not the fifteen implemented arms"
+        );
     }
 
     #[test]

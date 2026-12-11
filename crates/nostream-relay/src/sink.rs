@@ -6,8 +6,8 @@
 //! never touch the transport; the connection task is the only writer. A stored read encodes
 //! through [`RelayMessage::to_text`]; a live publish is encoded once as an
 //! `EncodedEventBody` and each matching subscription's frame copies that body
-//! ([`FrameSink::send_frame`]), so a fan-out costs one encode per publish, not one per
-//! subscription (ADR 0034).
+//! ([`FrameSink::send_event`]), so a fan-out costs one encode per publish, not one per
+//! subscription (ADR 0034). A closed or latched sink is read before either encode.
 //!
 //! Two writes deliberately skip the queue, and both are in the connection task that drains
 //! it: the drain's `CLOSED` frames go straight to the socket because the loop that would
@@ -50,7 +50,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use tokio::sync::{Notify, mpsc};
 
-use nostream_core::messages::RelayMessage;
+use nostream_core::messages::{EncodedEventBody, RelayMessage};
 
 /// Why a frame was refused: the bound that could not hold it, or [`Refusal::None`] when no
 /// sender has been refused.
@@ -309,23 +309,39 @@ impl FrameSink {
     /// connection task closes the socket at its next iteration whatever the sender does — so
     /// the accounting stays exact and a frame that fits later is admitted.
     pub fn send(&self, message: &RelayMessage) -> bool {
-        if self.sender.is_none() {
-            return false;
-        }
-
-        if self.account.refusal() == Refusal::QueueFull {
+        if !self.admits() {
             return false;
         }
 
         self.send_frame(message.to_text())
     }
 
+    /// Admits one live `EVENT` frame for `subscription_id`, building the frame only after the
+    /// socket is known to take it (ADR 0008's amendment, ADR 0034, D49).
+    ///
+    /// The frame's bytes are `body`'s copied behind a quoted subscription id, so building one
+    /// for a closed or latched socket is work the base's `send` never did: the latch is read
+    /// first, and a latched sink stops the fan-out without a frame per subscription.
+    pub(crate) fn send_event(&self, body: &EncodedEventBody, subscription_id: &str) -> bool {
+        if !self.admits() {
+            return false;
+        }
+
+        self.send_frame(body.frame(subscription_id))
+    }
+
+    /// Whether a frame has anywhere to go: the socket is open and the queue latch is clear.
+    fn admits(&self) -> bool {
+        self.sender.is_some() && self.account.refusal() != Refusal::QueueFull
+    }
+
     /// Admits an already-encoded frame, with the same accounting as [`FrameSink::send`].
     ///
     /// The live fan-out encodes one body per publish and builds one frame per matching
-    /// subscription (ADR 0034, D49); this is where those frames enter the queue. The latch
-    /// check that makes a refused frame cheap is [`FrameSink::send`]'s own, before it
-    /// encodes — stored reads keep paying nothing for a frame a closed socket refuses.
+    /// subscription (ADR 0034, D49); this is where those frames enter the queue, and
+    /// [`FrameSink::send_event`] is the caller that reads the latch before building one. A
+    /// direct caller keeps the same guarantee [`FrameSink::send`] gives: a latched sink
+    /// returns before anything is encoded for it.
     pub(crate) fn send_frame(&self, text: String) -> bool {
         let Some(sender) = &self.sender else {
             return false;

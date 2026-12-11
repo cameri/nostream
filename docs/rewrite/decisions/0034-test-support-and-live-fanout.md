@@ -178,8 +178,9 @@ encode would charge every one of them a serialization the relay does not pay tod
 regression the request did not ask for. `dispatch_live` therefore resolves the matching
 subscription ids first, returns before touching the body when there are none, calls `body()`
 once, and builds one `["EVENT",<id>,<body>]` frame per subscription in id order through
-`FrameSink::send_frame`. Encodings per publish are 0 with no match and 1 with any number of
-matching subscriptions on any number of connections.
+`FrameSink::send_event`, which reads the socket and the queue latch before framing — so a latched
+socket pays one refused check per subscription and no frame. Encodings per publish are 0 with no
+match and 1 with any number of matching subscriptions on any number of connections.
 
 Every hub producer constructs one `PublishedEvent`: the strategies' one helper
 `broadcast_event`, `nip43_membership`, and the two services producers
@@ -217,10 +218,11 @@ Two tests hold it:
   It asserts the deltas: 0 with no matching subscription (and no `EVENT` frame), 1 with 2
   frames on one socket holding two overlapping subscriptions, 1 with one frame on each of two
   sockets. A per-subscription or per-connection encode makes the second or third delta 2;
-- a `#[cfg(test)]` test in `strategies/mod.rs` that `include_str!`s the eleven arm files
-  (`mod.rs` excluded — it holds the helper and its one `context.broadcast.send`) and fails if
-  any contains `broadcast.send`, `event.clone()` or `RelayMessage::Event`. It is the per-arm
-  half of the request's "a test that fails if a strategy serializes its own frame".
+- a `#[cfg(test)]` test in `strategies/mod.rs` that scans every `.rs` file under
+  `src/strategies/` — `mod.rs` excluded by name, because it holds the helper and its one hub send,
+  so a new arm file is covered the day it is added — and fails if any contains `broadcast.send`,
+  `event.clone()`, `RelayMessage::Event`, `EncodedEventBody`, `send_frame` or `to_text`. It is the
+  per-arm half of the request's "a test that fails if a strategy serializes its own frame".
 
 **Allocation count is replaced, not dropped silently.** The request asks for it; the workspace
 denies `unsafe_code` with exactly one audited carve-out

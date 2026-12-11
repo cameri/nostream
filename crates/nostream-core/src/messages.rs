@@ -2,9 +2,11 @@
 //! `src/utils/messages.ts` and `src/schemas/message-schema.ts`.
 //!
 //! The wire form is a positional JSON array whose first element is the verb. [`decode`]
-//! parses the five client kinds and reports the schema's message when a frame is malformed;
-//! [`RelayMessage::to_text`] is the single encoder every server→client frame goes through,
-//! and its bytes are the capture's `JSON.stringify` output.
+//! parses the five client kinds and reports the schema's message when a frame is malformed.
+//! [`RelayMessage::to_text`] encodes every server→client frame except a live `EVENT`
+//! fan-out, whose body is encoded once per publish by [`EncodedEventBody`] and copied into
+//! each subscription's frame (ADR 0034); the bytes either writer produces are the capture's
+//! `JSON.stringify` output.
 //!
 //! The positional decoder replaces the capture's `attemptValidation(messageSchema)` call
 //! (`src/adapters/web-socket-adapter.ts:199`). The zod messages it reports are reproduced
@@ -358,10 +360,19 @@ impl EncodedEventBody {
         &self.body
     }
 
-    /// `["EVENT", <quoted subscription id>, <body>]`: the frame's one buffer, with the body
-    /// copied in rather than serialized again.
+    /// `["EVENT", <quoted subscription id>, <body>]`: the frame's one buffer, presized from
+    /// the body, with the body copied in rather than serialized again.
     pub fn frame(&self, subscription_id: &str) -> String {
-        frame("EVENT", &[&quote(subscription_id), self.as_str()])
+        // `["EVENT",` (9) + a quoted id (its bytes plus two) + `,` + the body + `]`.
+        let mut text = String::with_capacity(13 + subscription_id.len() + self.body.len());
+
+        text.push_str(r#"["EVENT","#);
+        text.push_str(&quote(subscription_id));
+        text.push(',');
+        text.push_str(&self.body);
+        text.push(']');
+
+        text
     }
 }
 
