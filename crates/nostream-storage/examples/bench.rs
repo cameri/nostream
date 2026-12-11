@@ -1,8 +1,8 @@
 //! The benchmark rig: one deterministic workload, measured through `Arc<dyn EventRepository>`
 //! against the LMDB store or a scratch Postgres database.
 //!
-//! `docs/rewrite/benchmarks.md` cites the artifact this writes and nothing else, so the workload
-//! lives here as named constants rather than in a file that could drift away from the harness:
+//! `docs/rewrite/benchmarks.md` reads the artifact this writes, whose `workload` object echoes
+//! these constants, so the workload lives here and cannot drift away from the harness:
 //!
 //! ```text
 //! cargo run --release -p nostream-storage --example bench -- \
