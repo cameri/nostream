@@ -34,6 +34,13 @@ struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
 
+    /// The directory the admin console is served from: it holds `admin/dashboard.html` and the
+    /// console's files in `admin/assets/`. Defaults to `<cwd>/resources`, beside the shipped
+    /// defaults. With `admin.enabled: true` the daemon refuses to start when either is missing
+    /// there, naming the missing path.
+    #[arg(long, value_name = "DIR")]
+    console_root: Option<PathBuf>,
+
     /// Validate the effective settings and exit.
     #[arg(long)]
     check: bool,
@@ -228,7 +235,17 @@ fn run(cli: Cli) -> Result<ExitCode, DaemonError> {
         return Err(DaemonError::MissingSecret);
     }
 
-    runtime.block_on(async move { serve(listen, settings, config_dir, cli.data_dir, port).await })
+    // #1330: the console is checked before the listener binds, so a misplaced console refuses
+    // the start, naming the file, instead of answering 500 for the page once a browser asks.
+    let console_root = cli.console_root.unwrap_or_else(|| cwd.join("resources"));
+    if admin_enabled(&settings) {
+        nostreamd::admin_http::check_console_root(&console_root)?;
+    }
+
+    let data_dir = cli.data_dir;
+    runtime.block_on(async move {
+        serve(listen, settings, config_dir, data_dir, port, console_root).await
+    })
 }
 
 fn payments_enabled(settings: &nostream_config::Settings) -> bool {
@@ -236,6 +253,10 @@ fn payments_enabled(settings: &nostream_config::Settings) -> bool {
         .payments
         .as_ref()
         .is_some_and(|payments| payments.enabled)
+}
+
+fn admin_enabled(settings: &nostream_config::Settings) -> bool {
+    settings.admin.as_ref().is_some_and(|admin| admin.enabled)
 }
 
 fn secret_missing() -> bool {
@@ -251,6 +272,7 @@ async fn serve(
     config_dir: PathBuf,
     data_dir: Option<PathBuf>,
     port: u16,
+    console_root: PathBuf,
 ) -> Result<ExitCode, DaemonError> {
     let acceptor = nostreamd::Acceptor::bind(listen).await?;
     let shutdown = ShutdownState::new();
@@ -353,7 +375,7 @@ async fn serve(
     );
     let (admin_state, admin_router) = nostreamd::admin_http::compose(
         admin_paths,
-        cwd.join("resources"),
+        console_root,
         Arc::clone(&service_stores),
         Arc::clone(&http),
         Arc::clone(&fetch),

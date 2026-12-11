@@ -6,11 +6,13 @@
 //! | `the_daemon_serves_the_admin_page_and_the_wire_on_one_port` | `GET /admin/` is HTML, `GET /admin/session` without a cookie is 401, and a WebSocket client's first frame is the NIP-42 challenge |
 //! | `the_daemon_publishes_its_status_document` | `<config>/relay-status.json` appears, is rewritten, and carries a fresh `maintenance` row |
 //! | `the_daemon_serves_the_metrics_endpoint_from_the_environment` | `METRICS_ENABLED=true` with `METRICS_TOKEN` serves `GET /metrics`, no bearer is 401, and an empty switch is 404 |
+//! | `a_missing_console_directory_refuses_to_start` | with `admin.enabled`, a working directory whose `resources/` has no `admin/` exits 1 before serving, and stderr names `dashboard.html` and `--console-root` (#1330) |
+//! | `a_relocated_console_root_serves_the_page_and_assets` | `--console-root` serves `GET /admin/` and every asset with 200 from a directory that is not `<cwd>/resources` (#1330) |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeSet;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -36,16 +38,57 @@ impl Drop for Daemon {
 /// The fixture password hash `hashAdminPassword` writes for `hunter2` (salt `0x07`).
 const PASSWORD_HASH: &str = "scrypt:BwcHBwcHBwcHBwcHBwcHBw==:r5daXU05UJ9EUDu45YoHMWUoQCmkVbwINYNntY1/dwrJPOt3fTi/1IWw1wp9+YXRj1Vm6IpFi+gSU0JdqZvWIw==";
 
+impl Daemon {
+    /// Waits up to `limit` for the child to exit, returning its status and everything it wrote
+    /// to stderr. Panics if it is still running.
+    fn exit_within(&mut self, limit: Duration) -> (std::process::ExitStatus, String) {
+        let deadline = Instant::now() + limit;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("the child's status") {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the daemon was still running after {limit:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut stderr = String::new();
+        let mut pipe = self.child.stderr.take().expect("stderr is piped");
+        pipe.read_to_string(&mut stderr).expect("stderr is readable");
+        (status, stderr)
+    }
+}
+
+/// The workspace root: the directory whose `resources/` holds the shipped defaults and console.
+fn workspace() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A working directory whose `resources/` holds the shipped defaults and nothing else — no
+/// `admin/` — which is what a daemon needs to load its settings.
+fn defaults_only_cwd() -> tempfile::TempDir {
+    let cwd = tempfile::tempdir().expect("a working directory");
+    let resources = cwd.path().join("resources");
+    std::fs::create_dir_all(&resources).expect("resources/");
+    std::fs::copy(
+        workspace().join("resources").join("default-settings.yaml"),
+        resources.join("default-settings.yaml"),
+    )
+    .expect("the shipped defaults");
+    cwd
+}
+
 /// Starts `nostreamd` on a port it took from an ephemeral bind and released, with `env` set on
 /// the child.
 fn start_daemon(env: &[(&str, &str)]) -> (Daemon, tempfile::TempDir) {
-    start_daemon_with_settings(
-        |port| {
-            format!(
-                "info:\n  name: Example\n  relay_url: ws://127.0.0.1:{port}\nadmin:\n  enabled: true\n  passwordHash: \"{PASSWORD_HASH}\"\neventStore:\n  backend: lmdb\n"
-            )
-        },
-        env,
+    start_daemon_with_settings(admin_settings, env)
+}
+
+/// Settings with the admin surface on and the test password, for a daemon on `port`.
+fn admin_settings(port: u16) -> String {
+    format!(
+        "info:\n  name: Example\n  relay_url: ws://127.0.0.1:{port}\nadmin:\n  enabled: true\n  passwordHash: \"{PASSWORD_HASH}\"\neventStore:\n  backend: lmdb\n"
     )
 }
 
@@ -53,6 +96,26 @@ fn start_daemon(env: &[(&str, &str)]) -> (Daemon, tempfile::TempDir) {
 fn start_daemon_with_settings(
     settings_for: impl FnOnce(u16) -> String,
     env: &[(&str, &str)],
+) -> (Daemon, tempfile::TempDir) {
+    launch(settings_for, env, &workspace(), &[])
+}
+
+/// [`start_daemon`] from the working directory `cwd`, with `args` after the usual flags.
+fn spawn_daemon(
+    env: &[(&str, &str)],
+    cwd: &std::path::Path,
+    args: &[&str],
+) -> (Daemon, tempfile::TempDir) {
+    launch(admin_settings, env, cwd, args)
+}
+
+/// Starts `nostreamd` from `cwd` with settings built from the chosen port, `args` after the
+/// usual flags, and `env` set on the child.
+fn launch(
+    settings_for: impl FnOnce(u16) -> String,
+    env: &[(&str, &str)],
+    cwd: &std::path::Path,
+    args: &[&str],
 ) -> (Daemon, tempfile::TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
     let config_dir = temp.path().join("config");
@@ -67,7 +130,6 @@ fn start_daemon_with_settings(
     let mut file = std::fs::File::create(config_dir.join("settings.yaml")).expect("settings");
     file.write_all(settings.as_bytes()).expect("write settings");
 
-    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = Command::new(env!("CARGO_BIN_EXE_nostreamd"));
     command
         .arg("--config-dir")
@@ -79,7 +141,8 @@ fn start_daemon_with_settings(
         // The daemon opens a real store (#1206): a scratch LMDB root beside the settings.
         .arg("--data-dir")
         .arg(temp.path().join("data"))
-        .current_dir(&workspace)
+        .args(args)
+        .current_dir(cwd)
         .env("SECRET", "a-test-secret")
         // One runtime worker, so a verification that ran on the runtime would stall the
         // listener: `main.rs` builds the runtime with `.worker_threads(WORKER_COUNT)`.
@@ -545,4 +608,75 @@ async fn the_daemon_serves_the_metrics_endpoint_from_the_environment() {
     let (status, body) = request(port, "/metrics").await;
     assert_eq!(status, 404, "an empty METRICS_ENABLED leaves the path off");
     assert_eq!(body, "Not Found");
+}
+
+/// #1330 — with `admin.enabled: true`, a working directory whose `resources/` has no `admin/`
+/// refuses the start before the daemon serves, and stderr names the missing console file.
+#[test]
+fn a_missing_console_directory_refuses_to_start() {
+    let cwd = defaults_only_cwd();
+    let (mut daemon, _temp) = spawn_daemon(&[], cwd.path(), &[]);
+
+    let (status, stderr) = daemon.exit_within(Duration::from_secs(30));
+
+    assert_eq!(status.code(), Some(1), "the start is refused: {stderr}");
+    assert!(
+        stderr.contains("dashboard.html") && stderr.contains("is missing"),
+        "stderr names the missing console file: {stderr}"
+    );
+    assert!(
+        stderr.contains("--console-root"),
+        "stderr names the flag: {stderr}"
+    );
+}
+
+/// #1330 — `--console-root` serves the page and every asset from a directory that is not
+/// `<cwd>/resources`; the working directory here has no console at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relocated_console_root_serves_the_page_and_assets() {
+    let cwd = defaults_only_cwd();
+    let console_root = tempfile::tempdir().expect("a console root");
+    let shipped = workspace().join("resources").join("admin");
+    let relocated = console_root.path().join("admin");
+    std::fs::create_dir_all(relocated.join("assets")).expect("the assets directory");
+    std::fs::copy(
+        shipped.join("dashboard.html"),
+        relocated.join("dashboard.html"),
+    )
+    .expect("the page");
+    let mut assets = Vec::new();
+    for entry in std::fs::read_dir(shipped.join("assets")).expect("the shipped assets") {
+        let name = entry.expect("an asset").file_name();
+        let name = name.into_string().expect("a UTF-8 asset name");
+        std::fs::copy(
+            shipped.join("assets").join(&name),
+            relocated.join("assets").join(&name),
+        )
+        .expect("an asset");
+        assets.push(name);
+    }
+    assert!(
+        assets.iter().any(|name| name == "dashboard.js"),
+        "the shipped assets: {assets:?}"
+    );
+
+    let root = console_root.path().to_str().expect("a UTF-8 path");
+    let (daemon, _temp) = spawn_daemon(&[], cwd.path(), &["--console-root", root]);
+    let port = daemon.port;
+    assert_eq!(wait_for_daemon(port).await, 401, "the daemon answers");
+
+    let (status, body) = request(port, "/admin/").await;
+    assert_eq!(status, 200, "GET /admin/ from the relocated root");
+    assert!(
+        body.starts_with("<!DOCTYPE html>"),
+        "the page is HTML: {}",
+        &body[..body.len().min(80)]
+    );
+    for name in &assets {
+        let (status, _body) = request(port, &format!("/admin/assets/{name}")).await;
+        assert_eq!(
+            status, 200,
+            "GET /admin/assets/{name} from the relocated root"
+        );
+    }
 }
