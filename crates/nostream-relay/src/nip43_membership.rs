@@ -16,12 +16,12 @@ use tokio::sync::broadcast;
 
 use nostream_config::Settings;
 use nostream_core::Kind;
+use nostream_core::Pubkey;
 use nostream_core::clock::Clock;
 use nostream_core::nip19;
 use nostream_core::nip43::{
     MAX_MEMBERSHIP_LIST_ENTRIES, build_membership_list_event, membership_list_tags_match,
 };
-use nostream_core::{Event, Pubkey};
 use nostream_storage::repositories::{EventRecord, EventRepository, UserRepository};
 
 use crate::handlers::HandlerContext;

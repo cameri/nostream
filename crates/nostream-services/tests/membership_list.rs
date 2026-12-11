@@ -16,7 +16,8 @@ use nostream_config::Settings;
 use nostream_core::clock::TestClock;
 use nostream_core::lifecycle::ShutdownState;
 use nostream_core::nip43::build_membership_list_event;
-use nostream_core::{Event, Kind, Pubkey};
+use nostream_core::{Kind, Pubkey};
+use nostream_relay::PublishedEvent;
 use nostream_relay::nip43_membership::MembershipListPublisher;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::testing;
@@ -37,8 +38,8 @@ struct Fixture {
     events: Arc<testing::InMemoryEventRepository>,
     users: Arc<testing::InMemoryUserRepository>,
     keys: Arc<RelayKeySource>,
-    hub: broadcast::Sender<Arc<Event>>,
-    receiver: broadcast::Receiver<Arc<Event>>,
+    hub: broadcast::Sender<Arc<PublishedEvent>>,
+    receiver: broadcast::Receiver<Arc<PublishedEvent>>,
     relay_pubkey: Pubkey,
     secret_key: [u8; 32],
 }
@@ -170,8 +171,8 @@ async fn a_tick_republishes_a_list_that_names_a_revoked_key() {
         .await
         .expect("a frame within the bounded wait")
         .expect("the frame");
-    assert_eq!(frame.id, republished.event_id);
-    assert_eq!(frame.tags, stored.event.tags);
+    assert_eq!(frame.event().id, republished.event_id);
+    assert_eq!(frame.event().tags, stored.event.tags);
 
     shutdown.begin_draining();
     let _ = tokio::time::timeout(Duration::from_secs(2), task)

@@ -9,8 +9,8 @@
 
 The relay-signed kind-13534 membership list is published by `publish_membership_list`
 (`crates/nostream-relay/src/nip43_membership.rs`) from three relay strategies: a kind-28934 join
-(`crates/nostream-relay/src/strategies/join_request.rs:118-121`), a leave
-(`leave_request.rs:91-93`) and a kind-62 vanish (`vanish.rs:42-45`). Every other membership
+(`crates/nostream-relay/src/strategies/join_request.rs:122`), a leave
+(`leave_request.rs:94`) and a kind-62 vanish (`vanish.rs:46`). Every other membership
 write leaves the stored list naming a pubkey the write removed, and a client reading the list
 over an ordinary REQ sees that key as a member.
 
@@ -24,9 +24,9 @@ Two writers never published it:
   (`crates/nostream-storage/src/lmdb/mod.rs:334-336`). It is documented with a token file and no
   relay key (`deploying.md:376-420`).
 - `PaymentsService::confirm_invoice`
-  (`crates/nostream-services/src/services/payments_service.rs:179`) has no publisher call. The
+  (`crates/nostream-services/src/services/payments_service.rs:180`) has no publisher call. The
   issue says it revokes; **the code admits** —
-  `crates/nostream-services/src/services/payments_service.rs:207-211` is
+  `crates/nostream-services/src/services/payments_service.rs:208-212` is
   `if admission_fee > 0 && amount_paid_msats >= admission_fee { users.admit_user(…) }`, and
   `revoke_admission` is called nowhere in `crates/nostream-services` outside the doubles. v3
   does the same: `src/services/payments-service.ts:225,231` calls `admitUser` on both the plan
@@ -74,7 +74,7 @@ and hub the service already holds, and calls it immediately after `admit_user` s
 the outbox enqueue. A confirm that does not admit — the fee is zero, the payer is whitelisted
 out of every schedule, or the paid amount is below the sum — publishes nothing, because the
 call sits inside the same predicate that gates the admission. The call is fire-and-forget, as
-`join_request.rs:121` treats it: the publisher never fails and the confirm still returns `Ok`.
+`join_request.rs:122` treats it: the publisher never fails and the confirm still returns `Ok`.
 
 ### D42 — One interval-first reconcile worker, and the sidecar does not sign
 

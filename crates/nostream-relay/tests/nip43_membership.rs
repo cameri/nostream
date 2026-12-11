@@ -1043,7 +1043,7 @@ async fn a_failed_publish_is_repaired_by_the_next_membership_change() {
     publish_membership_list(&context).await;
     let published = hub.try_recv().expect("the first frame");
     assert_eq!(
-        published.tags,
+        published.event().tags,
         vec![protected_tag(), member_tag(&first), member_tag(&second)]
     );
     let slot = fixture
@@ -1091,7 +1091,7 @@ async fn a_failed_publish_is_repaired_by_the_next_membership_change() {
 
     let repaired = hub.try_recv().expect("the repaired frame");
     assert_eq!(
-        repaired.tags,
+        repaired.event().tags,
         vec![protected_tag(), member_tag(&first), member_tag(&third)]
     );
     let repaired_slot = fixture
@@ -1100,12 +1100,12 @@ async fn a_failed_publish_is_repaired_by_the_next_membership_change() {
         .await
         .expect("the slot")
         .expect("a stored list");
-    assert_eq!(repaired_slot.event_id, repaired.id);
+    assert_eq!(repaired_slot.event_id, repaired.event().id);
     assert_eq!(
         repaired_slot.created_at,
         NOW_SECS + 1,
         "the repaired slot moves forward"
     );
-    assert_eq!(membership_event(&fixture).tags, repaired.tags);
+    assert_eq!(membership_event(&fixture).tags, repaired.event().tags);
     assert!(hub.try_recv().is_err(), "exactly one repaired frame");
 }

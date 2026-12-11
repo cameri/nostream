@@ -443,8 +443,8 @@ async fn confirm_invoice_publishes_the_list_when_it_admits() {
     );
 
     let frame = hub.try_recv().expect("the frame");
-    assert_eq!(frame.id, stored.id);
-    assert_eq!(frame.tags, stored.tags);
+    assert_eq!(frame.event().id, stored.id);
+    assert_eq!(frame.event().tags, stored.tags);
     assert!(matches!(
         hub.try_recv(),
         Err(broadcast::error::TryRecvError::Empty)
