@@ -1027,3 +1027,85 @@ async fn a_store_that_did_not_write_is_not_broadcast() {
     );
     assert!(next_event(&mut hub).is_err());
 }
+
+#[tokio::test]
+async fn a_failed_publish_is_repaired_by_the_next_membership_change() {
+    let fixture = Fixture::new(publish_settings(Some(true), true));
+    let first = counter_member(0x11);
+    let second = counter_member(0x22);
+    let third = counter_member(0x33);
+    fixture.users.insert(user(first));
+    fixture.users.insert(user(second));
+    let context = publishing_context(&fixture);
+    let relay_pubkey = public_key(&RELAY_SECRET).expect("the relay pubkey");
+    let mut hub = hub_receiver(&fixture.hub);
+
+    publish_membership_list(&context).await;
+    let published = hub.try_recv().expect("the first frame");
+    assert_eq!(
+        published.event().tags,
+        vec![protected_tag(), member_tag(&first), member_tag(&second)]
+    );
+    let slot = fixture
+        .events
+        .find_stored_replaceable(&relay_pubkey, Kind(13_534))
+        .await
+        .expect("the slot")
+        .expect("a stored list");
+
+    fixture
+        .users
+        .revoke_admission(&second)
+        .await
+        .expect("the revoke");
+
+    // The revoke's own publish fails: the store answers 0 and writes nothing.
+    fixture.events.upsert_answers_zero(true);
+    publish_membership_list(&context).await;
+
+    let stale = fixture
+        .events
+        .find_stored_replaceable(&relay_pubkey, Kind(13_534))
+        .await
+        .expect("the slot")
+        .expect("a stored list");
+    assert_eq!(
+        stale.event_id, slot.event_id,
+        "the failed publish leaves the row unmoved"
+    );
+    assert_eq!(stale.created_at, slot.created_at);
+    assert_eq!(
+        membership_event(&fixture).tags,
+        vec![protected_tag(), member_tag(&first), member_tag(&second)],
+        "the failed publish leaves the revoked key named"
+    );
+    assert!(
+        hub.try_recv().is_err(),
+        "a failed publish broadcasts nothing"
+    );
+
+    // The failure clears and the next membership change republishes the canonical list.
+    fixture.events.upsert_answers_zero(false);
+    fixture.users.insert(user(third));
+    publish_membership_list(&context).await;
+
+    let repaired = hub.try_recv().expect("the repaired frame");
+    assert_eq!(
+        repaired.event().tags,
+        vec![protected_tag(), member_tag(&first), member_tag(&third)]
+    );
+    let repaired_slot = fixture
+        .events
+        .find_stored_replaceable(&relay_pubkey, Kind(13_534))
+        .await
+        .expect("the slot")
+        .expect("a stored list");
+    assert_eq!(repaired_slot.event_id, repaired.event().id);
+    assert_eq!(
+        repaired_slot.created_at,
+        NOW_SECS + 1,
+        "the repaired slot moves forward"
+    );
+    assert_eq!(membership_event(&fixture).tags, repaired.event().tags);
+    assert!(hub.try_recv().is_err(), "exactly one repaired frame");
+}

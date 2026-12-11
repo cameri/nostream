@@ -23,6 +23,7 @@
 //! | `reports_list_is_the_actionable_queue_newest_first` | the queue is `find_actionable`: newest first, and a report an operator allowed is not in it |
 //! | `reports_list_refuses_a_page_outside_the_bound` | the queue shares the one page bound |
 //! | `user_get_never_calls_the_balance_read` | a users store that refuses `get_balance_by_pubkey` still answers the absent pubkey: the payload's one read is the row |
+//! | `a_sidecar_revoke_is_republished_by_the_relay_reconcile` | the door writes the revoke row and no list; the daemon's reconcile loop over the same LMDB store signs the canonical list |
 //!
 //! The store is the harness's LMDB backend, seeded the way the storage tests seed it: the
 //! repository traits' own writes, so a case reads back through `find_by_pubkey` rather than
@@ -32,18 +33,28 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use common::{Fixture, Grant, TestMcp, event, id_of, payload, text};
-use nostream_core::{EventId, Filter, Pubkey};
+use nostream_core::lifecycle::ShutdownState;
+use nostream_core::nip43::build_membership_list_event;
+use nostream_core::{EventId, Filter, Kind, Pubkey};
 use nostream_mcp::{
     FORBIDDEN, MAX_ROWS_PER_SKIP, TOOL_INVOICES_GET, TOOL_INVOICES_LIST, TOOL_REPORTS_LIST,
     TOOL_USER_ADMIN, TOOL_USER_GET, audit_action,
 };
+use nostream_relay::nip43_membership::MembershipListPublisher;
+use nostream_relay::relay_key::RelayKeySource;
+use nostream_services::workers::membership_list::MembershipListWorker;
 use nostream_storage::repositories::{
-    EventRepository, FieldUpdate, Invoice, InvoiceRepository, InvoiceStatus, InvoiceUnit,
-    NewReport, Report, ReportRepository, ReportType, User, UserPatch, UserRepository,
+    EventRecord, EventRepository, FieldUpdate, Invoice, InvoiceRepository, InvoiceStatus,
+    InvoiceUnit, NewReport, ReconciliationItem, Report, ReportRepository, ReportType, User,
+    UserPatch, UserRepository,
 };
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
 /// The published keyspace's `"ab".repeat(32)`, as a pubkey.
 fn key() -> Pubkey {
@@ -977,5 +988,126 @@ async fn user_get_never_calls_the_balance_read() {
         payload(&result),
         json!({ "user": null, "balance": 0 }),
         "the row is absent and the balance is the row's own field, so no second read answers it"
+    );
+}
+
+/// The kind-13534 slot the replaceable index names for `pubkey`.
+async fn slot(fixture: &TestMcp, pubkey: &Pubkey) -> Option<ReconciliationItem> {
+    EventRepository::find_stored_replaceable(&*fixture.backend, pubkey, Kind(13_534))
+        .await
+        .expect("the slot")
+}
+
+/// A revoke through the keyless door leaves the store row written and the list stale; the
+/// daemon's reconcile loop over the same LMDB store writes the canonical list.
+#[tokio::test]
+async fn a_sidecar_revoke_is_republished_by_the_relay_reconcile() {
+    let fixture = TestMcp::start_with(Fixture::default().with(
+        "nip43",
+        json!({ "enabled": true, "publishMembershipList": true }),
+    ))
+    .await;
+    let client = fixture.client().await;
+
+    let a = Pubkey::from_byte_array([0x44; 32]);
+    let b = Pubkey::from_byte_array([0x55; 32]);
+    let keys = Arc::new(RelayKeySource::from_values(Some("01".repeat(32)), None));
+    let relay = keys.resolve("wss://relay.example").expect("the relay key");
+
+    // The door holds no key, so a list naming both members is seeded the way the relay would
+    // have written it, and both rows are admitted through the store's own write.
+    let seeded = build_membership_list_event(&relay.secret_key, &[a, b], 1_700_000_000)
+        .expect("the seeded list");
+    EventRepository::upsert(&*fixture.backend, &EventRecord::from_event(&seeded))
+        .await
+        .expect("the seeded row");
+    seed_user(&fixture, &a).await;
+    seed_user(&fixture, &b).await;
+
+    let before = slot(&fixture, &relay.public_key)
+        .await
+        .expect("the seed writes the slot");
+    assert_eq!(before.event_id, seeded.id);
+
+    let revoked = client
+        .call(
+            TOOL_USER_ADMIN,
+            json!({ "pubkey": b.to_string(), "action": "revoke" }),
+        )
+        .await;
+    assert_eq!(revoked.is_error, Some(false), "{}", text(&revoked));
+    let answer = payload(&revoked);
+    assert_eq!(answer["user"]["is_admitted"], false, "{answer}");
+
+    // The base behaviour the issue describes: the row write lands and the list does not move.
+    let stale = slot(&fixture, &relay.public_key).await.expect("the slot");
+    assert_eq!(stale.event_id, before.event_id, "the door writes no list");
+    let stored = EventRepository::find_stored(&*fixture.backend, &stale.event_id)
+        .await
+        .expect("the row")
+        .expect("a row");
+    assert_eq!(
+        stored.event.tags,
+        vec![
+            vec!["-".to_owned()],
+            vec!["member".to_owned(), a.to_string()],
+            vec!["member".to_owned(), b.to_string()],
+        ],
+        "the revoked key is still named"
+    );
+
+    let settings = Arc::new(fixture.state.settings().expect("the fixture settings load"));
+    let (hub, _receiver) = broadcast::channel(4);
+    let publisher = MembershipListPublisher::new(
+        settings,
+        fixture.clock.clone(),
+        Arc::clone(&fixture.state.stores().events),
+        Arc::clone(&fixture.state.stores().users),
+        Arc::clone(&keys),
+        hub,
+    );
+    let worker = Arc::new(MembershipListWorker::new(
+        publisher,
+        Duration::from_millis(10),
+    ));
+    let shutdown = ShutdownState::new();
+    let task = tokio::spawn(Arc::clone(&worker).run(shutdown.clone()));
+
+    let moved = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if slot(&fixture, &relay.public_key)
+                .await
+                .is_some_and(|item| item.event_id != before.event_id)
+            {
+                return;
+            }
+
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    shutdown.begin_draining();
+    let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+    assert!(
+        moved.is_ok(),
+        "the reconcile republishes within the bounded wait"
+    );
+
+    let republished = slot(&fixture, &relay.public_key)
+        .await
+        .expect("the republished slot");
+    assert_ne!(republished.event_id, before.event_id);
+    assert_eq!(republished.created_at, 1_700_000_001);
+    let stored = EventRepository::find_stored(&*fixture.backend, &republished.event_id)
+        .await
+        .expect("the row")
+        .expect("a row");
+    assert_eq!(
+        stored.event.tags,
+        vec![
+            vec!["-".to_owned()],
+            vec!["member".to_owned(), a.to_string()],
+        ]
     );
 }

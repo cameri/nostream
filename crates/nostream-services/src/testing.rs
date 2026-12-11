@@ -984,9 +984,24 @@ impl UserRepository for InMemoryUserRepository {
         Box::pin(async { Ok(None) })
     }
 
-    /// This double answers no users, like its other reads.
-    fn find_admitted_pubkeys<'a>(&'a self, _limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
-        Box::pin(async { Ok(Vec::new()) })
+    /// Answers the `admit_user` calls it recorded: the de-duplicated pubkeys in ascending byte
+    /// order, at most `limit` — the store's contract (`repositories.rs:876-880`).
+    fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        Box::pin(async move {
+            let mut pubkeys: Vec<Pubkey> = self
+                .admitted
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .map(|(pubkey, _)| *pubkey)
+                .collect();
+
+            pubkeys.sort();
+            pubkeys.dedup();
+            pubkeys.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+
+            Ok(pubkeys)
+        })
     }
 
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
