@@ -1,13 +1,13 @@
 # Benchmarks: the LMDB store on the rig's workload
 
-The numbers in this document come from one command on one host, and from the artifact that
-command wrote, committed beside this document:
-
-`docs/rewrite/benchmarks/lmdb-50k-seed7.json`
-
-Nothing else is cited. The rig is `crates/nostream-storage/examples/bench.rs`: one workload,
-held as named constants in that file and echoed into the artifact's `workload` object, run
-through `Arc<dyn EventRepository>` so the same call sites measure either backend.
+The numbers in the three measurement tables — the two LMDB number tables and the store table —
+come from one command on one host and from the artifact it wrote,
+`docs/rewrite/benchmarks/lmdb-50k-seed7.json`, committed beside this document. The run table's
+`Date` and `Command` rows record the invocation and its free-disk row is a `df -h /` reading;
+the #868 corpora and projections (D5), #864's target (D8) and ADR 0003's job-007 figures (the
+closing section) are named where they are used and none is this run's output. The rig is
+`crates/nostream-storage/examples/bench.rs`: one workload, held as named constants there and
+echoed into the artifact's `workload` object, run through `Arc<dyn EventRepository>`.
 
 Two columns are deliberately absent, and the sections below say why: the Rust/Postgres column,
 which needs a database this host does not have, and the TypeScript/Postgres column, which is
@@ -340,22 +340,22 @@ in the tables above, and a result from a changed workload is not comparable with
 Not measured, and why:
 
 - **Replaceable kinds and `upsert`.** Kinds 0, 3, 41, 10000–19999 and 30000–39999 reach `upsert`
-  (`crates/nostream-storage/src/repositories.rs:494`) — the parameterized replaceable range
-  through `crates/nostream-relay/src/strategies/parameterized_replaceable.rs:35`, reached from
-  `strategies/mod.rs:102-103` — because the relay replaces the current version of such an event
-  rather than appending another. Ephemeral kinds 20000–29999 are never stored at all
-  (`crates/nostream-core/src/event.rs:247-250`) and reach no repository call — except 28934, 28935
-  and 28936, which the invites and users arms claim before the ephemeral arm is reached
-  (`strategies/mod.rs:90-96`), and which the rig does not exercise: 28934 spends an invite and
-  admits the user (`join_request.rs:100`, `:118`), 28936 revokes the admission
-  (`leave_request.rs:91`), and a client-published 28935 is refused without touching a store
-  (`invite_request.rs:33-38`). The rig times the default arm's append, and the arms that re-enter
-  `create` — delete, gift wrap, DVM job request, group, report, timestamp and vanish, beside the
-  default arm itself (`strategies/default.rs:36`, `delete.rs:105`, `gift_wrap.rs:38`,
-  `dvm_job_request.rs:30`, `group.rs:37`, `report.rs:35`, `timestamp.rs:40`, `vanish.rs:37`) — are
-  the same call with a different row, so a corpus using them measures what the `create` shape
-  measures. Only the replaceable families need `upsert`, which the rig does not call; adding one
-  would change what a corpus row means, not just add a shape.
+  (`crates/nostream-storage/src/repositories.rs:564`) — the parameterized replaceable range via
+  `parameterized_replaceable.rs:35`, reached from `strategies/mod.rs:102-103` — because the relay
+  replaces the current version of such an event rather than appending another. Ephemeral kinds
+  20000–29999 are not stored as events (`crates/nostream-core/src/event.rs:247-250`); 28934 and
+  28936 are claimed before the ephemeral arm (`strategies/mod.rs:90-95`) and do store work: 28934 at
+  `join_request.rs:84`, `join_request.rs:100` and `join_request.rs:118`; 28936 at `leave_request.rs:83`
+  and `leave_request.rs:91`. 28935 is claimed there too and refused without touching a store
+  (`invite_request.rs:35-40`). The rig times the append alone (`bench.rs:1046`) and does not call
+  an arm: delete calls `delete_by_pubkey_and_ids` (`delete.rs:159`) and `delete_by_addresses`
+  (`delete.rs:167`) before its append (`delete.rs:172`); vanish calls `delete_by_pubkey_except_kinds`
+  (`vanish.rs:33`), appends (`vanish.rs:37`) and `set_vanished` (`vanish.rs:42`); a DVM job request
+  appends (`dvm_job_request.rs:30`) then writes `dvm_jobs` (`dvm_job_request.rs:45-49`); a report
+  appends (`report.rs:35`) then `reports.create_many` (`report.rs:108`). These four do store work the
+  rig does not call; default, gift wrap, group and timestamp (`default.rs:36`, `gift_wrap.rs:38`,
+  `group.rs:37`, `timestamp.rs:40`) do none, and only the replaceable families need `upsert`, which
+  the rig does not call; adding one would change what a corpus row means, not just add a shape.
 - **Retention and purge.** `delete_expired_and_retained` and the reconciliation scans are separate
   calls over the same tables, and a corpus written in one sweep measures none of them.
 - **NIP-50 `search`.** It is on the base — `Filter.search` is
@@ -399,7 +399,7 @@ would parse.
 ## Context from job 007, not this rig's numbers
 
 ADR 0003 records the Postgres figures one review session measured
-(`docs/rewrite/decisions/0003-storage-seam-and-postgres.md:219-233`): `count_by_filters` 267.6 ms,
+(`docs/rewrite/decisions/0003-storage-seam-and-postgres.md:238-246`): `count_by_filters` 267.6 ms,
 a multi-value `#p` `EXISTS` 44.9 ms, and `claim_batch` 12.2 ms. They are context from job 007's
 review and the provenance it names; they are not this rig's output, they were not re-measured
 for this document, and no table above cites them.
