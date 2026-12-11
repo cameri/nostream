@@ -30,6 +30,7 @@ on:
       - 'crates/nostream-relay/src/nip43_membership.rs'
       - 'crates/nostream-relay/tests/nip43_membership.rs'
       - 'crates/nostream-services/src/workers/membership_list.rs'
+      - 'crates/nostream-services/src/services/payments_service.rs'
       - 'crates/nostream-services/tests/membership_list.rs'
       - 'crates/nostream-services/tests/payments_service.rs'
       - 'crates/nostream-mcp/tests/store_families.rs'

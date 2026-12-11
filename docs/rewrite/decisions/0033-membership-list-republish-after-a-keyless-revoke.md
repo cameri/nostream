@@ -88,9 +88,10 @@ select! { shutdown.wait_for_drain() => Ok(()), tick => publish().await }
 The first tick is one interval after start, so a restart publishes nothing by itself, and a tick
 awaits its publish, so ticks cannot overlap. It is registered beside the maintenance pass in
 `crates/nostreamd/src/workers.rs`, with
-`MEMBERSHIP_LIST_RECONCILE_INTERVAL_MS = 60_000` — the same figure as the maintenance interval,
-so the extra load is one `find_admitted_pubkeys` scan and at most one point read per minute, and
-a tick with the gate off is two settings reads and no scan.
+`MEMBERSHIP_LIST_RECONCILE_INTERVAL_MS = 60_000` — the same figure as the maintenance interval.
+An unchanged tick costs one `find_admitted_pubkeys` scan and at most one point read; a tick whose
+derived set differs also builds, signs and upserts a row and broadcasts it, which is the publish
+the change exists for; a tick with the gate off is two settings reads and no scan.
 
 This is why the sidecar needs no publisher: the door writes the store, and the daemon — the one
 process that holds the relay key and the hub — reads that same store and signs. The reconcile
