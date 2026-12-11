@@ -55,7 +55,8 @@ impl Daemon {
         };
         let mut stderr = String::new();
         let mut pipe = self.child.stderr.take().expect("stderr is piped");
-        pipe.read_to_string(&mut stderr).expect("stderr is readable");
+        pipe.read_to_string(&mut stderr)
+            .expect("stderr is readable");
         (status, stderr)
     }
 }
