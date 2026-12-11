@@ -756,7 +756,8 @@ impl Relay {
         let subscription_ids = context.connection.matching_subscription_ids(event);
 
         // A publish nobody matches costs no encode: the body is built only once at least one
-        // subscription will receive a frame.
+        // subscription matches; whether a frame then reaches the queue is the admission's
+        // decision (ADR 0008).
         if subscription_ids.is_empty() {
             return;
         }

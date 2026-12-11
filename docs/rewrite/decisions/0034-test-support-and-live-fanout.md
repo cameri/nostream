@@ -13,7 +13,7 @@ libraries, and the live fan-out pays one serialization per subscription.
 
 **Test support compiled into two libraries.** `crates/nostream-relay/src/testing.rs` (2 297
 lines) and `crates/nostream-services/src/testing.rs` (2 000 lines) were unconditional
-`pub mod` (`crates/nostream-relay/src/lib.rs:63`, `crates/nostream-services/src/lib.rs:46`),
+`pub mod` (`crates/nostream-relay/src/lib.rs:64`, `crates/nostream-services/src/lib.rs:47`),
 and each header explained why: the integration tests and `nostreamd`'s tests link the crate as
 a dependency, and a `#[cfg(test)]` module is invisible to a dependency. A `--release
 --all-features` build of `nostream-relay` therefore carried **117** demangled
@@ -56,7 +56,7 @@ connections cost C.
 `testing = ["nostream-core/testing"]`; `nostream-services` declares
 `testing = ["nostream-relay/testing"]`. The forwarding is mandatory and not stylistic:
 `nostream-services`' testing module is non-`#[cfg(test)]` code that calls two
-`nostream_relay::testing` items (`crates/nostream-services/src/testing.rs:41`, `:1966`), so a
+`nostream_relay::testing` items (`crates/nostream-services/src/testing.rs:44`, `:1969`), so a
 gate on relay's module without the forwarding leaves services uncompilable under its own
 feature. Relay forwards to core because D50's counter lives there.
 
@@ -80,41 +80,41 @@ No crate gains a dependency it did not already have, no `[[test]] required-featu
 used, and `Cargo.lock` gains only the two self-edges.
 
 `pub mod unavailable` stays ungated in both crates, and `ServiceStores` keeps its re-export
-(`crates/nostream-services/src/lib.rs:55`): it is production API and `nostream-mcp`'s tests use
+(`crates/nostream-services/src/lib.rs:56`): it is production API and `nostream-mcp`'s tests use
 it without a feature.
 
 ### D46 — The doubles are not merged, and this is a partial fix of #1210
 
 #1210 asks for "one in-memory implementation". This change does not meet that, and says so in
 the issue: the two `InMemoryEventRepository` types
-(`crates/nostream-relay/src/testing.rs:156,445` and
-`crates/nostream-services/src/testing.rs:324,483`) are two *different* doubles, not two
+(`crates/nostream-relay/src/testing.rs:167,456` and
+`crates/nostream-services/src/testing.rs:327,486`) are two *different* doubles, not two
 revisions of one. 15 of the 16 measured behaviours differ; `events()` is the one row that
 agrees:
 
 | behaviour | relay fake | services fake |
 |---|---|---|
-| `create` duplicate id | returns 0, does not write (`:459-464`) | always writes, returns 1 (`:485-497`) |
-| `create` recording | not recorded | every record pushed to `creates` (`:486-490`) |
-| `upsert` | replaceable semantics: dedup key, `supersedes`, 0 when stored wins (`:479-541`) | calls `create` (`:534-536`) |
-| `upsert_many` | writes, records nothing (`:543-546`) | writes, records the call (`:538-548`) |
-| `page_bound` / `search_rule` / `empty_tag_rule` | overrides, via the `declare_*` methods (`:548-572`) | trait defaults |
-| `find_by_filters` matcher | `Filter::matches` — prefix, since/until, tags, search | local `matches_filter`: exact ids, kinds, authors only (`:459-481`) |
-| `find_by_filters` order | insertion order, per-filter limit budget, dedupe | newest-first sort (`:569`), one global `max(limit)` truncation (`:571-573`) |
+| `create` duplicate id | returns 0, does not write (`:470-475`) | always writes, returns 1 (`:487-500`) |
+| `create` recording | not recorded | every record pushed to `creates` (`:489-493`) |
+| `upsert` | replaceable semantics: dedup key, `supersedes`, 0 when stored wins (`:490-549`) | calls `create` (`:517-519`) |
+| `upsert_many` | writes, records nothing (`:551-555`) | writes, records the call (`:521-535`) |
+| `page_bound` / `search_rule` / `empty_tag_rule` | overrides, via the `declare_*` methods (`:559-582`) | trait defaults |
+| `find_by_filters` matcher | `Filter::matches` — prefix, since/until, tags, search | local `matches_filter`: exact ids, kinds, authors only (`:462-484`) |
+| `find_by_filters` order | insertion order, per-filter limit budget, dedupe | newest-first sort (`:572`), one global `max(limit)` truncation (`:574-576`) |
 | `find_by_filters` extras | `unmatched` injection, `Vanished` markers, `fail_reads`, per-item gate | none; a read counter and an owned-permit gate |
-| `count_by_filters` | real count, `fail_queries` | always `Ok(0)` (`:587-589`) |
+| `count_by_filters` | real count, `fail_queries` | always `Ok(0)` (`:590-592`) |
 | `find_stored` | `fail_find_stored` flag | plain lookup |
-| `delete_by_pubkey_and_ids` | soft-deletes, skips kind 62, counts | records, returns `ids.len()`, deletes nothing (`:641-654`) |
+| `delete_by_pubkey_and_ids` | soft-deletes, skips kind 62, counts | records, returns `ids.len()`, deletes nothing (`:644-657`) |
 | `delete_by_addresses` | soft-deletes by `(kind,d)` and `not_after` | records only |
 | `delete_by_pubkey_except_kinds` | soft-deletes and records | returns 0 |
 | `delete_expired_and_retained` | `EventPurgeCounts::default()` | records `purge_calls`, answers a configured value |
-| `events()` | insertion order (`:316`) | insertion order (`:360`) — **the one row that agrees** |
+| `events()` | insertion order (`:327`) | insertion order (`:363`) — **the one row that agrees** |
 | extras | `live_events()`, `upserts`/`deletes`/`address_deletes`/`delete_except_kinds_calls` | `creates`, `create_many_calls`, `upsert_many_calls`, `reads`, `purge_calls`, `purge_answer` |
 
 The same split exists for `InMemoryUserRepository`
-(`crates/nostream-relay/src/testing.rs:975` vs `crates/nostream-services/src/testing.rs:942`),
-`InMemoryDvmJobRepository` (`:1497` vs `:1321`) and
-`InMemoryNip05Repository` (`:1187` vs `:1494`); all four pairs are untouched by this change.
+(`crates/nostream-relay/src/testing.rs:986` vs `crates/nostream-services/src/testing.rs:945`),
+`InMemoryDvmJobRepository` (`:1508` vs `:1324`) and
+`InMemoryNip05Repository` (`:1198` vs `:1497`); all four pairs are untouched by this change.
 In the table above, a relay-column line number is in `crates/nostream-relay/src/testing.rs`
 and a services-column one in `crates/nostream-services/src/testing.rs`.
 

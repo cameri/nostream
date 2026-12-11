@@ -179,9 +179,11 @@ was refused as the only one encoded and thrown away per read — one, not one pe
 the queue bound has already latched does not even pay that, because `send` returns before `to_text()`
 (`crates/nostream-relay/src/sink.rs:307-318`). The live fan-out is the one path this economy does not
 cover: it encodes one body per publish before any sink admission (ADR 0034, D49). It does not build
-frames it cannot use — `send_event` reads the socket and the latch before framing — so a latched
-socket's share of a live publish is one refused check per subscription, never a frame and never a
-second encode.
+frames for a closed or queue-full socket — `send_event` reads the socket and the queue latch before
+framing — so a latched socket's share of a live publish is one refused check per subscription,
+never a frame and never a second encode. A budget refusal is decided inside `send_frame`, after
+that subscription's frame has been built, so a budget-exhausted socket pays one built frame per
+matching subscription until the connection task closes it.
 
 **The ring retains one encoded body per buffered publish.** The hub's `Arc<PublishedEvent>` keeps
 its body in a `OnceLock` once a receiver has encoded it, so every publish still in the ring holds
