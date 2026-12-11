@@ -19,13 +19,14 @@ Two writers never published it:
 - `AdminMcp::administer` (`crates/nostream-mcp/src/server.rs:951-969`) applies one of four store
   writes — `admit_user`, `revoke_admission`, `set_vanished(true)`, `set_vanished(false)` — and
   reads the row back. `AdminState` holds the stores and a clock but no `RelayKeySource` and no
-  `broadcast::Sender` (`crates/nostream-admin/src/state.rs:189-229`), and the `--mcp-stdio`
+  `broadcast::Sender` (`crates/nostream-admin/src/state.rs:285-304`), and the `--mcp-stdio`
   sidecar is a process of its own that shares only the LMDB store
   (`crates/nostream-storage/src/lmdb/mod.rs:334-336`). It is documented with a token file and no
   relay key (`deploying.md:376-420`).
 - `PaymentsService::confirm_invoice`
-  (`crates/nostream-services/src/services/payments_service.rs:165`) has no publisher call. The
-  issue says it revokes; **the code admits** — `:193-198` is
+  (`crates/nostream-services/src/services/payments_service.rs:179`) has no publisher call. The
+  issue says it revokes; **the code admits** —
+  `crates/nostream-services/src/services/payments_service.rs:207-211` is
   `if admission_fee > 0 && amount_paid_msats >= admission_fee { users.admit_user(…) }`, and
   `revoke_admission` is called nowhere in `crates/nostream-services` outside the doubles. v3
   does the same: `src/services/payments-service.ts:225,231` calls `admitUser` on both the plan

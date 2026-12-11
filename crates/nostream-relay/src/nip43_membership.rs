@@ -1,4 +1,4 @@
-//! The relay-signed kind-13534 membership list (`src/utils/nip43-membership.ts`).
+//! The relay-signed kind-13534 membership list (`14b7c200:src/utils/nip43-membership.ts`).
 //!
 //! One replaceable event lists every admitted, not-vanished member and is signed with the
 //! relay's own key. A successful join, leave or vanish publishes it after the membership write
@@ -29,13 +29,13 @@ use crate::relay::PublishedEvent;
 use crate::relay_key::RelayKeySource;
 use tracing::{info, warn};
 
-/// The kind of the membership list (`NIP43_MEMBERSHIP_LIST`, `src/constants/base.ts:64`).
+/// The kind of the membership list (`NIP43_MEMBERSHIP_LIST`, `src/constants/base.ts:61`).
 const MEMBERSHIP_LIST_KIND: Kind = Kind(13_534);
 
 /// How many rows one publish asks for: the cap plus one, so a truncated list is detectable.
 const QUERY_LIMIT: u64 = MAX_MEMBERSHIP_LIST_ENTRIES as u64 + 1;
 
-/// v3's module-level promise queue (`src/utils/nip43-membership.ts:46-49`) as a mutex: one
+/// v3's module-level promise queue (`14b7c200:src/utils/nip43-membership.ts:46-49`) as a mutex: one
 /// publish's read-modify-write at a time, so two cannot both read the same stored `created_at`.
 static PUBLISH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
