@@ -208,6 +208,18 @@ describe('cli integration (spawn)', function () {
     expect(result.stderr).to.include('Usage: nostream invite create')
   })
 
+  it('ignores a leading -- forwarded by pnpm run cli -- <command>', async () => {
+    const help = await runPnpmCli(['--', '--help'])
+
+    expect(help.code).to.equal(0)
+    expect(help.stdout).to.include('start [...args]')
+
+    const unknown = await runCli(['--', 'nope'])
+
+    expect(unknown.code).to.equal(2)
+    expect(unknown.stderr + unknown.stdout).to.include('Unknown command: nope')
+  })
+
   it('returns usage exit code for unknown command', async () => {
     const result = await runCli(['nope'])
 
