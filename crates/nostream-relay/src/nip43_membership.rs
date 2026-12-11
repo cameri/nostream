@@ -3,21 +3,30 @@
 //! One replaceable event lists every admitted, not-vanished member and is signed with the
 //! relay's own key. A successful join, leave or vanish publishes it after the membership write
 //! and before that request's `OK`, so a refresh never fails the request. A publish whose derived
-//! member list equals the stored list's writes and broadcasts nothing. There is no timer and
-//! no boot publish: v3 has neither, and the stored event is served by an ordinary REQ until the
-//! next membership change replaces it.
+//! member list equals the stored list's writes and broadcasts nothing. The stored event is
+//! served by an ordinary REQ until the next publish replaces it.
+//!
+//! A revoke written by a process that holds no key — the `--mcp-stdio` sidecar — cannot publish
+//! it, so the daemon also reconciles the list once per interval
+//! (`crates/nostream-services/src/workers/membership_list.rs`); the worker is the only timer.
 
 use std::sync::Arc;
 
+use tokio::sync::broadcast;
+
+use nostream_config::Settings;
 use nostream_core::Kind;
+use nostream_core::clock::Clock;
 use nostream_core::nip19;
 use nostream_core::nip43::{
     MAX_MEMBERSHIP_LIST_ENTRIES, build_membership_list_event, membership_list_tags_match,
 };
-use nostream_storage::repositories::EventRecord;
+use nostream_core::{Event, Pubkey};
+use nostream_storage::repositories::{EventRecord, EventRepository, UserRepository};
 
 use crate::handlers::HandlerContext;
-use crate::strategies::broadcast_event;
+use crate::relay::PublishedEvent;
+use crate::relay_key::RelayKeySource;
 use tracing::{info, warn};
 
 /// The kind of the membership list (`NIP43_MEMBERSHIP_LIST`, `src/constants/base.ts:64`).
@@ -42,128 +51,173 @@ enum RelaySelf {
     Unparsable(String),
 }
 
-/// Publishes the membership list when the settings ask for it, and does nothing otherwise.
-pub async fn publish_membership_list(context: &HandlerContext) {
-    let Some(nip43) = context.settings.nip43.as_ref() else {
-        return;
-    };
+/// The publisher as a value, so a process that holds no [`HandlerContext`] — the payments
+/// service, the daemon's reconcile worker — can carry it. It holds the same six collaborators
+/// the context supplies and applies the same rules.
+pub struct MembershipListPublisher {
+    settings: Arc<Settings>,
+    clock: Arc<dyn Clock>,
+    events: Arc<dyn EventRepository>,
+    users: Arc<dyn UserRepository>,
+    keys: Arc<RelayKeySource>,
+    broadcast: broadcast::Sender<Arc<PublishedEvent>>,
+}
 
-    if !nip43.enabled || nip43.publish_membership_list != Some(true) {
-        return;
-    }
-
-    let keys = match context.keys.resolve(context.relay_url()) {
-        Ok(keys) => keys,
-        Err(error) => {
-            warn!("unable to derive the relay signing pubkey: {error}");
-
-            return;
-        }
-    };
-
-    match relay_self(context.settings.info.self_.as_deref(), &keys.public_key) {
-        RelaySelf::Unset | RelaySelf::Matches => {}
-        RelaySelf::Differs => {
-            warn!(
-                "info.self does not match the relay signing pubkey, not publishing the membership list"
-            );
-
-            return;
-        }
-        RelaySelf::Unparsable(error) => {
-            warn!("info.self is not a valid pubkey, not publishing the membership list: {error}");
-
-            return;
+impl MembershipListPublisher {
+    /// Builds a publisher over its six collaborators.
+    pub fn new(
+        settings: Arc<Settings>,
+        clock: Arc<dyn Clock>,
+        events: Arc<dyn EventRepository>,
+        users: Arc<dyn UserRepository>,
+        keys: Arc<RelayKeySource>,
+        broadcast: broadcast::Sender<Arc<PublishedEvent>>,
+    ) -> Self {
+        Self {
+            settings,
+            clock,
+            events,
+            users,
+            keys,
+            broadcast,
         }
     }
 
-    // Acquired after the gate so a disabled publish never waits, and held across the whole
-    // read-modify-write so the later of two publishes sees the earlier one's row.
-    let _guard = PUBLISH_LOCK.lock().await;
+    /// Publishes the membership list when the settings ask for it, and does nothing otherwise.
+    pub async fn publish(&self) {
+        let Some(nip43) = self.settings.nip43.as_ref() else {
+            return;
+        };
 
-    let members = match context
-        .stores
-        .users
-        .find_admitted_pubkeys(QUERY_LIMIT)
-        .await
-    {
-        Ok(members) => members,
-        Err(error) => {
-            warn!("unable to publish the membership list: {error}");
-
+        if !nip43.enabled || nip43.publish_membership_list != Some(true) {
             return;
         }
-    };
 
-    let members = if members.len() > MAX_MEMBERSHIP_LIST_ENTRIES {
-        warn!("more than 10000 members, the membership list is cut to the first ones");
+        let keys = match self.keys.resolve(&self.settings.info.relay_url) {
+            Ok(keys) => keys,
+            Err(error) => {
+                warn!("unable to derive the relay signing pubkey: {error}");
 
-        &members[..MAX_MEMBERSHIP_LIST_ENTRIES]
-    } else {
-        &members[..]
-    };
-
-    let stored = match context
-        .stores
-        .events
-        .find_stored_replaceable(&keys.public_key, MEMBERSHIP_LIST_KIND)
-        .await
-    {
-        Ok(stored) => stored,
-        Err(error) => {
-            warn!("unable to publish the membership list: {error}");
-
-            return;
-        }
-    };
-
-    // A publish whose derived list is the stored list's writes and broadcasts nothing. The
-    // comparison reads the slot's row because the slot carries no tags, and every state the
-    // guard cannot prove equal — an absent slot, a missing or soft-deleted row, a read error —
-    // falls through to publish: a read that only decides whether to skip must never become a
-    // new reason for a membership change not to land.
-    if let Some(item) = stored.as_ref() {
-        match context.stores.events.find_stored(&item.event_id).await {
-            Ok(Some(record))
-                if record.deleted_at.is_none()
-                    && membership_list_tags_match(&record.event.tags, members) =>
-            {
                 return;
             }
-            Ok(_) => {}
+        };
+
+        match relay_self(self.settings.info.self_.as_deref(), &keys.public_key) {
+            RelaySelf::Unset | RelaySelf::Matches => {}
+            RelaySelf::Differs => {
+                warn!(
+                    "info.self does not match the relay signing pubkey, not publishing the membership list"
+                );
+
+                return;
+            }
+            RelaySelf::Unparsable(error) => {
+                warn!(
+                    "info.self is not a valid pubkey, not publishing the membership list: {error}"
+                );
+
+                return;
+            }
+        }
+
+        // Acquired after the gate so a disabled publish never waits, and held across the whole
+        // read-modify-write so the later of two publishes sees the earlier one's row.
+        let _guard = PUBLISH_LOCK.lock().await;
+
+        let members = match self.users.find_admitted_pubkeys(QUERY_LIMIT).await {
+            Ok(members) => members,
+            Err(error) => {
+                warn!("unable to publish the membership list: {error}");
+
+                return;
+            }
+        };
+
+        let members = if members.len() > MAX_MEMBERSHIP_LIST_ENTRIES {
+            warn!("more than 10000 members, the membership list is cut to the first ones");
+
+            &members[..MAX_MEMBERSHIP_LIST_ENTRIES]
+        } else {
+            &members[..]
+        };
+
+        let stored = match self
+            .events
+            .find_stored_replaceable(&keys.public_key, MEMBERSHIP_LIST_KIND)
+            .await
+        {
+            Ok(stored) => stored,
+            Err(error) => {
+                warn!("unable to publish the membership list: {error}");
+
+                return;
+            }
+        };
+
+        // A publish whose derived list is the stored list's writes and broadcasts nothing. The
+        // comparison reads the slot's row because the slot carries no tags, and every state the
+        // guard cannot prove equal — an absent slot, a missing or soft-deleted row, a read error
+        // — falls through to publish: a read that only decides whether to skip must never become
+        // a new reason for a membership change not to land.
+        if let Some(item) = stored.as_ref() {
+            match self.events.find_stored(&item.event_id).await {
+                Ok(Some(record))
+                    if record.deleted_at.is_none()
+                        && membership_list_tags_match(&record.event.tags, members) =>
+                {
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => warn!("unable to publish the membership list: {error}"),
+            }
+        }
+
+        let now = self.clock.now_secs();
+        let created_at = stored.map_or(now, |item| now.max(item.created_at.saturating_add(1)));
+
+        let event = match build_membership_list_event(&keys.secret_key, members, created_at) {
+            Ok(event) => event,
+            Err(error) => {
+                warn!("unable to publish the membership list: {error}");
+
+                return;
+            }
+        };
+
+        let record = EventRecord::from_event(&event);
+
+        match self.events.upsert(&record).await {
+            Ok(count) => {
+                info!("published a membership list with {} members", members.len());
+
+                if count > 0 {
+                    let _ = self
+                        .broadcast
+                        .send(Arc::new(PublishedEvent::new(Arc::new(event))));
+                }
+            }
             Err(error) => warn!("unable to publish the membership list: {error}"),
         }
     }
+}
 
-    let now = context.now_secs();
-    let created_at = stored.map_or(now, |item| now.max(item.created_at.saturating_add(1)));
-
-    let event = match build_membership_list_event(&keys.secret_key, members, created_at) {
-        Ok(event) => event,
-        Err(error) => {
-            warn!("unable to publish the membership list: {error}");
-
-            return;
-        }
-    };
-
-    let record = EventRecord::from_event(&event);
-
-    match context.stores.events.upsert(&record).await {
-        Ok(count) => {
-            info!("published a membership list with {} members", members.len());
-
-            if count > 0 {
-                broadcast_event(&Arc::new(event), context);
-            }
-        }
-        Err(error) => warn!("unable to publish the membership list: {error}"),
-    }
+/// Publishes the membership list when the settings ask for it, and does nothing otherwise.
+pub async fn publish_membership_list(context: &HandlerContext) {
+    MembershipListPublisher::new(
+        Arc::clone(&context.settings),
+        Arc::clone(&context.clock),
+        Arc::clone(&context.stores.events),
+        Arc::clone(&context.stores.users),
+        Arc::clone(&context.keys),
+        context.broadcast.clone(),
+    )
+    .publish()
+    .await;
 }
 
 /// v3's `info.self` rule: a 64-hex value compares case-insensitively, an `npub1…` value is
 /// decoded (a failure is [`RelaySelf::Unparsable`]), and any other string is treated as unset.
-fn relay_self(configured: Option<&str>, derived: &nostream_core::Pubkey) -> RelaySelf {
+fn relay_self(configured: Option<&str>, derived: &Pubkey) -> RelaySelf {
     let Some(configured) = configured.filter(|value| !value.is_empty()) else {
         return RelaySelf::Unset;
     };
