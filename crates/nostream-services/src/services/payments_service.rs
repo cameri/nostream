@@ -13,6 +13,7 @@ use nostream_core::clock::Clock;
 use nostream_core::crypto::sign_event;
 use nostream_core::event::{Event, EventId, Signature};
 use nostream_relay::PublishedEvent;
+use nostream_relay::nip43_membership::MembershipListPublisher;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_storage::repositories::{
     EventRecord, FieldUpdate, Invoice, InvoiceStatus, InvoiceUnit, UserPatch,
@@ -40,6 +41,9 @@ pub struct PaymentsService {
     stores: Arc<ServiceStores>,
     hub: broadcast::Sender<Arc<PublishedEvent>>,
     processor: Arc<dyn PaymentProcessor>,
+    /// Publishes the membership list after the admission this service performs; the same rules
+    /// the relay's strategies inherit, over the same relay key and channel.
+    membership_list: MembershipListPublisher,
 }
 
 impl PaymentsService {
@@ -52,6 +56,15 @@ impl PaymentsService {
         hub: broadcast::Sender<Arc<PublishedEvent>>,
         processor: Arc<dyn PaymentProcessor>,
     ) -> Self {
+        let membership_list = MembershipListPublisher::new(
+            Arc::clone(&settings),
+            Arc::clone(&clock),
+            Arc::clone(&stores.events),
+            Arc::clone(&stores.users),
+            Arc::clone(&keys),
+            hub.clone(),
+        );
+
         Self {
             settings,
             clock,
@@ -59,6 +72,7 @@ impl PaymentsService {
             stores,
             hub,
             processor,
+            membership_list,
         }
     }
 
@@ -196,6 +210,10 @@ impl PaymentsService {
                 .users
                 .admit_user(&invoice.pubkey, self.now())
                 .await?;
+
+            // The admission this confirm performed changes the member set, so the list is
+            // republished after it — fire-and-forget, as the strategies treat their call.
+            self.membership_list.publish().await;
         }
 
         self.stores

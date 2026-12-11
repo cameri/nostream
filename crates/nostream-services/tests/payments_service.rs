@@ -380,6 +380,130 @@ fn fixture_with_only_whitelisted(payer: &nostream_core::Pubkey) -> Fixture {
     )
 }
 
+/// Payments on, NIP-43 on, and the membership-list publish gate on.
+fn publishing_settings(fees: Vec<FeeSchedule>) -> nostream_config::Settings {
+    let mut settings = payments_settings(fees);
+    let mut nip43 = nostream_relay::testing::nip43_settings();
+    nip43.publish_membership_list = Some(true);
+    settings.nip43 = Some(nip43);
+
+    settings
+}
+
+/// The relay key `build` hands the service with `with_key` set.
+fn relay_pubkey() -> nostream_core::Pubkey {
+    RelayKeySource::from_values(Some("01".repeat(32)), None)
+        .resolve("wss://relay.example.com")
+        .expect("the relay key")
+        .public_key
+}
+
+/// The stored kind-13534 lists, in insertion order.
+fn membership_rows(fixture: &Fixture) -> Vec<nostream_core::Event> {
+    fixture
+        .events
+        .events()
+        .into_iter()
+        .filter(|event| event.kind == Kind(13_534))
+        .collect()
+}
+
+#[tokio::test]
+async fn confirm_invoice_publishes_the_list_when_it_admits() {
+    let fixture = build(
+        publishing_settings(vec![fee(1_000, true, Vec::new())]),
+        true,
+    );
+    let payer = testing::pubkey(1);
+    let mut hub = fixture.hub.subscribe();
+
+    fixture
+        .service
+        .confirm_invoice(&invoice(InvoiceUnit::Sats, Some(2)))
+        .await
+        .expect("confirmed");
+
+    assert_eq!(fixture.users.admitted().len(), 1, "the admission happened");
+    let rows = membership_rows(&fixture);
+    assert_eq!(rows.len(), 1, "exactly one stored list");
+    let stored = &rows[0];
+    assert_eq!(stored.pubkey, relay_pubkey());
+    assert_eq!(
+        stored.tags,
+        vec![
+            vec!["-".to_owned()],
+            vec!["member".to_owned(), payer.to_string()]
+        ],
+        "the list names the payer and nothing else — not the empty list"
+    );
+    assert_eq!(
+        stored.created_at,
+        fixture.clock.now_secs(),
+        "an absent slot publishes at the clock reading"
+    );
+
+    let frame = hub.try_recv().expect("the frame");
+    assert_eq!(frame.id, stored.id);
+    assert_eq!(frame.tags, stored.tags);
+    assert!(matches!(
+        hub.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn a_confirm_below_the_admission_fee_publishes_nothing() {
+    let below = build(
+        publishing_settings(vec![fee(10_000, true, Vec::new())]),
+        true,
+    );
+    let mut hub = below.hub.subscribe();
+
+    below
+        .service
+        .confirm_invoice(&invoice(InvoiceUnit::Sats, Some(2)))
+        .await
+        .expect("confirmed");
+
+    assert!(
+        below.users.admitted().is_empty(),
+        "no admission below the fee"
+    );
+    assert!(membership_rows(&below).is_empty(), "nothing was published");
+    assert!(matches!(
+        hub.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+
+    // The only fee whitelists the payer, so the owed sum is zero and the confirm admits nobody.
+    let payer = testing::pubkey(1);
+    let whitelisted = build(
+        publishing_settings(vec![fee(
+            9_000,
+            true,
+            vec![SettingsPubkey(payer.to_string())],
+        )]),
+        true,
+    );
+    let mut hub = whitelisted.hub.subscribe();
+
+    whitelisted
+        .service
+        .confirm_invoice(&invoice(InvoiceUnit::Sats, Some(2)))
+        .await
+        .expect("confirmed");
+
+    assert!(
+        whitelisted.users.admitted().is_empty(),
+        "a whitelisted payer owes nothing"
+    );
+    assert!(membership_rows(&whitelisted).is_empty());
+    assert!(matches!(
+        hub.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+}
+
 #[tokio::test]
 async fn the_update_notifications_carry_the_capture_content_and_expiration() {
     let fixture = build(payments_settings(Vec::new()), true);
