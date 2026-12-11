@@ -23,6 +23,16 @@ on:
       - 'crates/nostream-config/tests/load.rs'
       - 'crates/nostreamd/tests/check_flag.rs'
       - 'crates/nostream-cli/tests/config_cli.rs'
+      # The membership-list surface: the publisher, the reconcile worker and the four
+      # targets their stories span.
+      - 'crates/nostream-relay/spec/nip43-membership.unit.toml'
+      - 'crates/nostream-relay/spec/nip43-membership.preview.yml'
+      - 'crates/nostream-relay/src/nip43_membership.rs'
+      - 'crates/nostream-relay/tests/nip43_membership.rs'
+      - 'crates/nostream-services/src/workers/membership_list.rs'
+      - 'crates/nostream-services/tests/membership_list.rs'
+      - 'crates/nostream-services/tests/payments_service.rs'
+      - 'crates/nostream-mcp/tests/store_families.rs'
       - '.github/workflows/unit-check.yml'
 
 jobs:
@@ -70,6 +80,26 @@ jobs:
           | grep -E '^(config_validate_refuses_a_zero_bound|config_validate_reports_a_ceiling_and_a_schema_fault_together|config_validate_reports_a_typed_fault_beside_a_walk_fault|config_validate_reports_a_zero_bound_and_a_retention_fault_together|config_validate_refuses_a_value_the_typed_schema_cannot_hold): test$'
           > "$RUNNER_TEMP/settings-bound-config_cli.txt"
 
+      # The membership-list stories span four targets. The relay and reconcile targets are
+      # whole lists; the two others are grepped down to the claimed names, as settings-bound is.
+      - name: List the membership-list relay tests
+        run: cargo test -p nostream-relay --test nip43_membership -- --list > "$RUNNER_TEMP/membership-list-relay.txt"
+
+      - name: List the membership-list reconcile tests
+        run: cargo test -p nostream-services --test membership_list -- --list > "$RUNNER_TEMP/membership-list-reconcile.txt"
+
+      - name: List the membership-list payments tests
+        run: >-
+          cargo test -p nostream-services --test payments_service -- --list
+          | grep -E '^(confirm_invoice_publishes_the_list_when_it_admits|a_confirm_below_the_admission_fee_publishes_nothing): test$'
+          > "$RUNNER_TEMP/membership-list-payments.txt"
+
+      - name: List the membership-list sidecar test
+        run: >-
+          cargo test -p nostream-mcp --test store_families -- --list
+          | grep -E '^(a_sidecar_revoke_is_republished_by_the_relay_reconcile): test$'
+          > "$RUNNER_TEMP/membership-list-sidecar.txt"
+
       - name: Check the NIP-05 decision unit
         run: >-
           cargo run -p nostream-unit -- check crates/nostream-core/spec/nip05.unit.toml
@@ -93,3 +123,13 @@ jobs:
           --test-list config_cli="$RUNNER_TEMP/settings-bound-config_cli.txt"
           --source crates/nostream-config/src
           --preview crates/nostream-config/spec/settings-bound-report.preview.yml
+
+      - name: Check the membership-list unit
+        run: >-
+          cargo run -p nostream-unit -- check crates/nostream-relay/spec/nip43-membership.unit.toml
+          --test-list nip43_membership="$RUNNER_TEMP/membership-list-relay.txt"
+          --test-list membership_list="$RUNNER_TEMP/membership-list-reconcile.txt"
+          --test-list payments_service="$RUNNER_TEMP/membership-list-payments.txt"
+          --test-list store_families="$RUNNER_TEMP/membership-list-sidecar.txt"
+          --source crates/nostream-relay/src/nip43_membership.rs
+          --preview crates/nostream-relay/spec/nip43-membership.preview.yml
