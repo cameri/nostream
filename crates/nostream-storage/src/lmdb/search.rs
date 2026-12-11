@@ -16,6 +16,7 @@
 //! guard, and the per-store lock that serialises two opens' rebuilds. ADR 0011 keeps the store
 //! these live in.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Bound;
@@ -112,42 +113,109 @@ fn posting_id(key: &[u8]) -> Result<EventId, StorageError> {
     encoding::event_id_from(id)
 }
 
+/// Calls `visit(position, token)` for each lowercase alphanumeric token in `text`, in order.
+///
+/// One statement of the token rule shared by [`terms`] and [`SearchQuery::verdict`], so the
+/// index and the body predicate cannot disagree on a token.
+///
+/// The ASCII fast path scans `&[u8]` directly and reuses `token_buf` without allocating per
+/// token; tokens exceeding `max_token_bytes` still advance `position` (so proximity ranks stay
+/// identical) without copying or matching. Non-ASCII inputs lowercase into the reusable
+/// `lower_buf` so multi-character mappings like `İ` (`\u{130}` → `i` + combining dot) keep the
+/// exact split behaviour.
+fn for_each_token(
+    text: &str,
+    token_buf: &mut String,
+    lower_buf: &mut String,
+    max_token_bytes: Option<usize>,
+    mut visit: impl FnMut(usize, &str),
+) {
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        let mut position = 0usize;
+        let mut start = None;
+        for (index, byte) in bytes.iter().enumerate() {
+            if byte.is_ascii_alphanumeric() {
+                if start.is_none() {
+                    start = Some(index);
+                }
+            } else if let Some(begin) = start.take() {
+                let slice = &text[begin..index];
+                if max_token_bytes.is_none_or(|cap| slice.len() <= cap) {
+                    token_buf.clear();
+                    token_buf.push_str(slice);
+                    token_buf.make_ascii_lowercase();
+                    visit(position, token_buf.as_str());
+                }
+                position += 1;
+            }
+        }
+        if let Some(begin) = start {
+            let slice = &text[begin..];
+            if max_token_bytes.is_none_or(|cap| slice.len() <= cap) {
+                token_buf.clear();
+                token_buf.push_str(slice);
+                token_buf.make_ascii_lowercase();
+                visit(position, token_buf.as_str());
+            }
+        }
+        return;
+    }
+
+    lower_buf.clear();
+    lower_buf.reserve(text.len());
+    if text.contains('Σ') {
+        // Greek capital sigma has context-sensitive final-sigma mapping (`Σ` → `ς` vs `σ`) in
+        // `str::to_lowercase`; preserve whole-text casing semantics when present.
+        lower_buf.push_str(&text.to_lowercase());
+    } else {
+        for character in text.chars() {
+            lower_buf.extend(character.to_lowercase());
+        }
+    }
+
+    let mut position = 0usize;
+    let mut start = None;
+    for (offset, character) in lower_buf.char_indices() {
+        if character.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(offset);
+            }
+        } else if let Some(begin) = start.take() {
+            let slice = &lower_buf[begin..offset];
+            if max_token_bytes.is_none_or(|cap| slice.len() <= cap) {
+                visit(position, slice);
+            }
+            position += 1;
+        }
+    }
+    if let Some(begin) = start {
+        let slice = &lower_buf[begin..];
+        if max_token_bytes.is_none_or(|cap| slice.len() <= cap) {
+            visit(position, slice);
+        }
+    }
+}
+
 /// The tokens one text is searched by: the text lowercased by Unicode case mapping, then split
 /// into maximal runs of [`char::is_alphanumeric`] characters, duplicates dropped.
 ///
 /// One statement of the rule, called by the write path that indexes a body and the read path
 /// that asks whether a row carries a query's terms, so the index cannot disagree with the
 /// predicate about a token. There is no stemming and no stop list, which is `simple`.
-pub(crate) fn terms(text: &str) -> Vec<String> {
+pub fn terms(text: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut terms = Vec::new();
-    for token in tokens(text) {
-        if seen.insert(token.clone()) {
-            terms.push(token);
+    let mut token_buf = String::new();
+    let mut lower_buf = String::new();
+    for_each_token(text, &mut token_buf, &mut lower_buf, None, |_, token| {
+        if !seen.contains(token) {
+            let owned = token.to_owned();
+            seen.insert(owned.clone());
+            terms.push(owned);
         }
-    }
+    });
     terms
-}
-
-/// The maximal alphanumeric runs of `text`'s lowercase, in the order they occur.
-///
-/// The lowercase comes first, by Unicode case mapping, because a mapping can turn one character
-/// into several: `İ` lowers to `i` and a combining dot, which is not alphanumeric, so `İx` is two
-/// tokens here and one if the runs were taken from the original text.
-fn tokens(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut run = String::new();
-    for character in text.to_lowercase().chars() {
-        if character.is_alphanumeric() {
-            run.push(character);
-        } else if !run.is_empty() {
-            tokens.push(std::mem::take(&mut run));
-        }
-    }
-    if !run.is_empty() {
-        tokens.push(run);
-    }
-    tokens
 }
 
 /// The terms a filter's search resolves to, or why it cannot be answered.
@@ -180,50 +248,110 @@ pub(crate) fn query_terms(
     Ok(Some(terms(&query)))
 }
 
-/// The rank a body earns for a query's terms, or `None` when the body lacks one of them.
-///
-/// The rank is the smallest window of consecutive tokens that contains every distinct term, so
-/// two adjacent terms rank 2 however far apart their characters are, and a term repeated in the
-/// body does not shorten a window the others stretch. Tokens are compared whole: the index may
-/// have proposed the row on a shared 64-byte prefix, and only the full tokens decide.
-pub(crate) fn verdict(content: &str, terms: &[String]) -> Option<u32> {
-    if terms.is_empty() {
-        return None;
-    }
-    let wanted: HashMap<&str, usize> = terms
-        .iter()
-        .enumerate()
-        .map(|(index, term)| (term.as_str(), index))
-        .collect();
-    let mut hits: Vec<(usize, usize)> = Vec::new();
-    for (position, token) in tokens(content).into_iter().enumerate() {
-        if let Some(index) = wanted.get(token.as_str()) {
-            hits.push((position, *index));
+/// A prepared NIP-50 query whose term lookup map and scratch buffers live once per query so
+/// candidate rows do not rebuild the map or allocate per body token.
+pub struct SearchQuery {
+    terms: Vec<String>,
+    wanted: HashMap<String, usize>,
+    max_term_bytes: usize,
+    scratch: RefCell<SearchScratch>,
+}
+
+struct SearchScratch {
+    hits: Vec<(usize, usize)>,
+    counts: Vec<usize>,
+    token_buf: String,
+    lower_buf: String,
+}
+
+impl SearchQuery {
+    /// Builds the term lookup map and pre-sizes the per-query scratch buffers once.
+    pub fn new(terms: Vec<String>) -> Self {
+        let max_term_bytes = terms.iter().map(String::len).max().unwrap_or(0);
+        let term_count = terms.len();
+        let wanted = terms
+            .iter()
+            .enumerate()
+            .map(|(index, term)| (term.clone(), index))
+            .collect();
+        let scratch = SearchScratch {
+            hits: Vec::with_capacity(term_count.max(16)),
+            counts: vec![0usize; term_count],
+            token_buf: String::with_capacity(max_term_bytes),
+            lower_buf: String::new(),
+        };
+        Self {
+            terms,
+            wanted,
+            max_term_bytes,
+            scratch: RefCell::new(scratch),
         }
     }
 
-    let mut counts = vec![0usize; terms.len()];
-    let mut covered = 0;
-    let mut left = 0;
-    let mut best: Option<usize> = None;
-    for right in 0..hits.len() {
-        let (position, term) = hits[right];
-        counts[term] += 1;
-        if counts[term] == 1 {
-            covered += 1;
-        }
-        while covered == terms.len() {
-            let (first, first_term) = hits[left];
-            let span = position - first + 1;
-            best = Some(best.map_or(span, |kept: usize| kept.min(span)));
-            counts[first_term] -= 1;
-            if counts[first_term] == 0 {
-                covered -= 1;
-            }
-            left += 1;
-        }
+    pub(crate) fn terms(&self) -> &[String] {
+        &self.terms
     }
-    best.map(|span| u32::try_from(span).unwrap_or(u32::MAX))
+
+    /// The rank a body earns for this query's terms, or `None` when the body lacks one of them.
+    ///
+    /// The rank is the smallest window of consecutive tokens that contains every distinct term, so
+    /// two adjacent terms rank 2 however far apart their characters are, and a term repeated in the
+    /// body does not shorten a window the others stretch. Tokens are compared whole: the index may
+    /// have proposed the row on a shared 64-byte prefix, and only the full tokens decide.
+    pub fn verdict(&self, content: &str) -> Option<u32> {
+        if self.terms.is_empty() {
+            return None;
+        }
+        let mut scratch = self.scratch.borrow_mut();
+        let SearchScratch {
+            hits,
+            counts,
+            token_buf,
+            lower_buf,
+        } = &mut *scratch;
+        hits.clear();
+        counts.fill(0);
+
+        for_each_token(
+            content,
+            token_buf,
+            lower_buf,
+            Some(self.max_term_bytes),
+            |position, token| {
+                if let Some(&index) = self.wanted.get(token) {
+                    hits.push((position, index));
+                }
+            },
+        );
+
+        let mut covered = 0usize;
+        let mut left = 0usize;
+        let mut best: Option<usize> = None;
+        for right in 0..hits.len() {
+            let (position, term) = hits[right];
+            counts[term] += 1;
+            if counts[term] == 1 {
+                covered += 1;
+            }
+            while covered == self.terms.len() {
+                let (first, first_term) = hits[left];
+                let span = position - first + 1;
+                best = Some(best.map_or(span, |kept: usize| kept.min(span)));
+                counts[first_term] -= 1;
+                if counts[first_term] == 0 {
+                    covered -= 1;
+                }
+                left += 1;
+            }
+        }
+        best.map(|span| u32::try_from(span).unwrap_or(u32::MAX))
+    }
+}
+
+/// Convenience helper for standalone calls that pass an ad-hoc term slice.
+#[cfg(test)]
+pub(crate) fn verdict(content: &str, terms: &[String]) -> Option<u32> {
+    SearchQuery::new(terms.to_vec()).verdict(content)
 }
 
 /// Writes one row's postings: one key per distinct token of its content.
@@ -577,6 +705,9 @@ mod tests {
         // which is not alphanumeric, so the run ends between it and the `x`. Splitting first and
         // lowercasing each run yields the one token `i̇x`.
         assert_eq!(terms("\u{130}x"), vec!["i", "x"]);
+        // Whole-text lowercasing preserves contextual final sigma (`ΟΣ` -> `ος`, not `οσ`).
+        assert_eq!(terms("ΟΣ"), vec!["ος"]);
+        assert_eq!(terms("ος"), vec!["ος"]);
     }
 
     #[test]
@@ -594,6 +725,10 @@ mod tests {
         assert_eq!(terms(&first), vec![first.clone()]);
         assert_eq!(verdict(&second, std::slice::from_ref(&first)), None);
         assert_eq!(verdict(&first, std::slice::from_ref(&first)), Some(1));
+
+        let greek = terms("ΟΣ");
+        assert_eq!(verdict("ος", &greek), Some(1));
+        assert_eq!(verdict("ΟΣ", &terms("ος")), Some(1));
     }
 
     #[test]
