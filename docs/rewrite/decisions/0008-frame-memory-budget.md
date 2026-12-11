@@ -183,6 +183,12 @@ frames it cannot use — `send_event` reads the socket and the latch before fram
 socket's share of a live publish is one refused check per subscription, never a frame and never a
 second encode.
 
+**The ring retains one encoded body per buffered publish.** The hub's `Arc<PublishedEvent>` keeps
+its body in a `OnceLock` once a receiver has encoded it, so every publish still in the ring holds
+its event JSON as well as its event — measured at +1 430 B per buffered publish, bounded by the
+1 024-slot ring (≤1.5 MB). That figure is outside this ADR's frame budget and is named rather than
+added to it (ADR 0034, D49).
+
 The read does not finish there: it waits on the read's cancellation watch and then calls `end_read`.
 **On the refusal path that wait is never resolved.** Every exit of the connection loop is a `break`,
 `handlers.abort_all()` runs before `connection.close()` (`crates/nostream-relay/src/relay.rs:534-535`),

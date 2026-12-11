@@ -224,9 +224,9 @@ mod tests {
     /// directly, or encodes or frames its own `EVENT` fails here rather than in a review.
     ///
     /// The scan reads the directory, so a new arm file is covered the day it is added: every
-    /// `.rs` file under `src/strategies/` is an arm but `mod.rs`, which is where
-    /// [`broadcast_event`] and the hub's one send live and is excluded by name. The needles
-    /// are built from parts so this file does not itself contain the text it forbids.
+    /// `.rs` file directly under `src/strategies/` is an arm but `mod.rs`, which excludes
+    /// itself by name because it is where [`broadcast_event`] and the hub's one send live —
+    /// so `mod.rs`'s own literals, including the needles below, are never scanned.
     ///
     /// shortcut: the needles are literal substrings, so a chain rustfmt wraps across lines
     /// (`context` / `.broadcast` / `.send`) is not seen; upgrade when an arm's hub send wraps,

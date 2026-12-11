@@ -755,8 +755,8 @@ impl Relay {
 
         let subscription_ids = context.connection.matching_subscription_ids(event);
 
-        // A publish nobody matches costs no encode: the body is built only once a frame
-        // exists to hold it.
+        // A publish nobody matches costs no encode: the body is built only once at least one
+        // subscription will receive a frame.
         if subscription_ids.is_empty() {
             return;
         }

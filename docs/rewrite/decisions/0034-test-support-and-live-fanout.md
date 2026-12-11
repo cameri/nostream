@@ -43,12 +43,12 @@ connections cost C.
 
 | id | record | what |
 |---|---|---|
-| D45 | this ADR | both test-support modules are behind `#[cfg(any(test, feature = "testing"))]`; three features and three dev-dependency entries make the five outside consumers see them; `unavailable` and `ServiceStores` are untouched |
+| D45 | this ADR | both test-support modules are behind `#[cfg(any(test, feature = "testing"))]`; three features and five dev-dependency entries make the outside consumers see them; `unavailable` and `ServiceStores` are untouched |
 | D46 | this ADR | the two `InMemoryEventRepository` doubles are **not** merged: the gate is a partial fix of #1210, its unification is a follow-up issue, and #1210 stays open until it lands |
 | D47 | this ADR | CI asserts the shipping property on a **default-feature** release build: zero fake symbols in the two rlibs and zero `testing` edges in `nostreamd`'s normal and build tree; the existing `--all-features` release build proves neither |
 | D48 | this ADR | `handle` wraps the accepted event in one `Arc<Event>` before the strategy runs; `EventStrategy::execute` takes `&Arc<Event>`; ADR 0004's signature section is amended |
 | D49 | this ADR | the hub carries `Arc<PublishedEvent>`, whose body is a `OnceLock`-lazy `EncodedEventBody`; live dispatch encodes once and builds one frame per subscription; stored reads keep `FrameSink::send` and `to_text` |
-| D50 | this ADR | the oracle is a counting encoder in `nostream-core` behind the same `testing` seam, read by a new `tests/fanout_encoding.rs` (deltas 0 / 1 / 1) and guarded per arm by a static `include_str!` test |
+| D50 | this ADR | the oracle is a counting encoder in `nostream-core` behind the same `testing` seam, read by a new `tests/fanout_encoding.rs` (deltas 0 / 1 / 1) and guarded per arm by a directory-scanning test over `src/strategies/` |
 
 ### D45 — A `testing` feature, `cfg(any(test, feature = "testing"))`, and six manifests
 
@@ -111,13 +111,15 @@ agrees:
 | `events()` | insertion order (`:316`) | insertion order (`:360`) — **the one row that agrees** |
 | extras | `live_events()`, `upserts`/`deletes`/`address_deletes`/`delete_except_kinds_calls` | `creates`, `create_many_calls`, `upsert_many_calls`, `reads`, `purge_calls`, `purge_answer` |
 
-The same split exists for `InMemoryUserRepository` (`relay/testing.rs:975` vs
-`services/testing.rs:942`), `InMemoryDvmJobRepository` (`:1497` vs `:1321`) and
+The same split exists for `InMemoryUserRepository`
+(`crates/nostream-relay/src/testing.rs:975` vs `crates/nostream-services/src/testing.rs:942`),
+`InMemoryDvmJobRepository` (`:1497` vs `:1321`) and
 `InMemoryNip05Repository` (`:1187` vs `:1494`); all four pairs are untouched by this change.
 In the table above, a relay-column line number is in `crates/nostream-relay/src/testing.rs`
 and a services-column one in `crates/nostream-services/src/testing.rs`.
 
-Merging them is a contract change, not a cleanup: `wot_graph.rs:396` needs newest-first, and
+Merging them is a contract change, not a cleanup:
+`crates/nostream-services/tests/wot_graph.rs:396` needs newest-first, and
 relay's `handlers.rs` and `nip_vectors.rs` assert insertion-order pages with the per-filter
 limit budget, so one fake has to keep both behaviours reachable. That is its own spec and its
 own oracle, so it is cut as a follow-up issue carrying this table, and **#1210 stays open**
@@ -207,9 +209,10 @@ event with escaping in `content` and non-empty `tags`.
 `nostream_core::messages` gains `EncodedEventBody` (one `serde_json` pass into one `Arc<str>`,
 `as_str()`, and `frame(&str) -> String`) and, behind
 `#[cfg(any(test, feature = "testing"))]`, a process-wide counter incremented by the one
-`encode` and read back by `encoded_event_bodies()`. The counter lives in core so it cannot be
-bypassed by an encoder call placed elsewhere, and `nostream_relay::testing` re-exports the
-accessor (behind relay's feature, which forwards core's) for the integration tests.
+`encode` and read back by `encoded_event_bodies()`. The counter lives in core and moves in one
+place — `EncodedEventBody::encode` — so it counts bodies encoded, whichever path asks for one:
+not publishes dispatched and not allocations. `nostream_relay::testing` re-exports the accessor
+(behind relay's feature, which forwards core's) for the integration tests.
 
 Two tests hold it:
 
@@ -218,11 +221,14 @@ Two tests hold it:
   It asserts the deltas: 0 with no matching subscription (and no `EVENT` frame), 1 with 2
   frames on one socket holding two overlapping subscriptions, 1 with one frame on each of two
   sockets. A per-subscription or per-connection encode makes the second or third delta 2;
-- a `#[cfg(test)]` test in `strategies/mod.rs` that scans every `.rs` file under
-  `src/strategies/` — `mod.rs` excluded by name, because it holds the helper and its one hub send,
-  so a new arm file is covered the day it is added — and fails if any contains `broadcast.send`,
-  `event.clone()`, `RelayMessage::Event`, `EncodedEventBody`, `send_frame` or `to_text`. It is the
-  per-arm half of the request's "a test that fails if a strategy serializes its own frame".
+- a `#[cfg(test)]` test in `strategies/mod.rs` that reads every `.rs` file **directly** under
+  `src/strategies/` (`std::fs::read_dir`, not `include_str!`) — `mod.rs` excluded by name,
+  because it holds the helper and its one hub send, so a new arm file is covered the day it is
+  added — and fails if any contains `broadcast.send`, `event.clone()`, `RelayMessage::Event`,
+  `EncodedEventBody`, `send_frame` or `to_text`. The walk is not recursive: an arm placed in a
+  subdirectory would escape the scan while the count assertion (at least fifteen files) still
+  passed. It is the per-arm half of the request's "a test that fails if a strategy serializes its
+  own frame".
 
 **Allocation count is replaced, not dropped silently.** The request asks for it; the workspace
 denies `unsafe_code` with exactly one audited carve-out
@@ -247,3 +253,13 @@ checks are weaker than an allocation count and stronger than nothing.
   with D46's table is where the unification lands.
 - `EventRecord.event` stays an owned `Event`, so the record's clone remains; making it
   `Arc<Event>` would touch both backends and every reader and is out of this change's scope.
+- **Recorded, not changed — the public hub type barrier.** `HandlerContext` is public and its
+  `broadcast` field is `broadcast::Sender<Arc<PublishedEvent>>`, so `PublishedEvent` entered the
+  crate's public surface as a field type rather than as a constructor API; any change to the
+  payload is now a semver-visible change to a struct field. A later job should hand publish
+  through a method or a `Publish` handle instead. It is recorded rather than changed because the
+  fan-out's shape is what this ADR decides.
+- **Recorded — `PublishedEvent`'s placement.** The type lives in `relay.rs` beside `Relay` and
+  is exported from `lib.rs`; `nostream-services` names it in three structs. That is deliberate
+  for this change (the hub is the relay's), but a module of its own is the obvious next move
+  when a second payload shape arrives.

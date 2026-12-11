@@ -7,7 +7,8 @@
 //! through [`RelayMessage::to_text`]; a live publish is encoded once as an
 //! `EncodedEventBody` and each matching subscription's frame copies that body
 //! ([`FrameSink::send_event`]), so a fan-out costs one encode per publish, not one per
-//! subscription (ADR 0034). A closed or latched sink is read before either encode.
+//! subscription (ADR 0034). A closed or latched sink is read before each frame is built, not
+//! before the publish's one encode.
 //!
 //! Two writes deliberately skip the queue, and both are in the connection task that drains
 //! it: the drain's `CLOSED` frames go straight to the socket because the loop that would
@@ -335,14 +336,14 @@ impl FrameSink {
         self.sender.is_some() && self.account.refusal() != Refusal::QueueFull
     }
 
-    /// Admits an already-encoded frame, with the same accounting as [`FrameSink::send`].
+    /// Admits a frame that is already a `String`, with the same accounting as
+    /// [`FrameSink::send`].
     ///
     /// The live fan-out encodes one body per publish and builds one frame per matching
-    /// subscription (ADR 0034, D49); this is where those frames enter the queue, and
-    /// [`FrameSink::send_event`] is the caller that reads the latch before building one. A
-    /// direct caller keeps the same guarantee [`FrameSink::send`] gives: a latched sink
-    /// returns before anything is encoded for it.
-    pub(crate) fn send_frame(&self, text: String) -> bool {
+    /// subscription (ADR 0034, D49). [`FrameSink::send_event`] has already read the socket and
+    /// the latch before it frames; the checks here are the admission's own, so a direct
+    /// in-module caller cannot queue past a latched sink.
+    fn send_frame(&self, text: String) -> bool {
         let Some(sender) = &self.sender else {
             return false;
         };
