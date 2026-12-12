@@ -110,8 +110,8 @@ converted" no longer holds; the composition and its admission rule are unchanged
 An existing empty directory, a nonexistent directory and a checkout with no `settings.yaml`
 all report `settings valid: 0 issues` at exit 0 on both doors, as they did before this change.
 The shipped defaults are parsed into `Settings` before any walk
-(`crates/nostream-config/src/load.rs:443-444`), and an absent user document returns before the
-walk (`:461-468`), so the composition never runs on either path.
+(`crates/nostream-config/src/load.rs:446-447`), and an absent user document returns before the
+walk (`:464-470`), so the composition never runs on either path.
 
 ## Consequences
 
@@ -132,7 +132,7 @@ walk (`:461-468`), so the composition never runs on either path.
   `unit-check`.
 - The `unit-check` job filters each `--list` capture to the declaration's names rather than
   supplying the raw list: a raw list fails the check on the first test no story claims
-  (`crates/nostream-unit/src/lib.rs:354-371`), and each of the four targets holds tests outside
+  (`crates/nostream-unit/src/lib.rs:405-419`), and each of the four targets holds tests outside
   this surface, so the enumeration is deliberate (spec R8) and the declaration, not the tree,
   is the index of what the surface covers. The cost is that a newly added test in one of those
   four targets is not reported as unclaimed by this job.
