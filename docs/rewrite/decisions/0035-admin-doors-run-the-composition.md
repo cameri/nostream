@@ -76,11 +76,12 @@ the same blanked source the import scan uses. Every expanded path takes part in 
 comparison, including one rooted at `crate`, `self`, `super`, `std`, `core` or `alloc`: the
 capability comparison drops those roots because a capability names a crate the surface
 consumes, while a denial is over a path expression wherever it is rooted, so
-`use std::{fs::write};` fails an entry for `std::fs::write`. A `use` whose tree begins on the
-next line is one statement — the reader joins the continuation up to the `;` — so `use` then
-`nostream_config::{validate_document};` imports the path the joined form does. `check` reads and
-blanks every file under `--source` once (`load_sources`) and hands that text to the import scan
-and to every entry, so the tree is traversed once and each file is read and blanked once per
+`use std::{fs::write};` fails an entry for `std::fs::write`. A `use` whose keyword is separated
+from its tree by any whitespace — a newline or tab included, and behind a visibility such as
+`pub(in path) use` — is one statement: the reader joins the continuation up to the `;`, so `use`
+then `nostream_config::{validate_document};` imports the path the joined form does. `check` reads
+and blanks every file under `--source` once (`load_sources`) and hands that text to the import
+scan and to every entry, so the tree is traversed once and each file is read and blanked once per
 check — a new `[[deny]]` entry adds one in-memory scan per file, no I/O and no second blanking.
 The expression scan allows whitespace — a newline included — around each `::`, and requires the
 character before the match and the character after it to be outside the identifier class
