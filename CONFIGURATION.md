@@ -190,6 +190,8 @@ The settings below are listed in alphabetical order by name. Please keep this ta
 | limits.invite.rateLimits[].period            | Rate limit period in milliseconds for NIP-43 kind 28935 invite requests, counted per requesting pubkey. |
 | limits.invite.rateLimits[].rate              | Maximum number of invite requests a single pubkey may make during period. Each granted request writes a row to `invite_codes`, so this is the main defence against a code flood. Defaults to 5 per hour. |
 | limits.message.ipWhitelist                  | List of IPs (IPv4 or IPv6) to ignore rate limits. |
+| limits.connection.ipWhitelist               | List of IPs (IPv4 or IPv6) to ignore connection rate limits and the blacklist. |
+| limits.connection.ipBlacklist               | List of IPs (IPv4 or IPv6) that cannot connect or make HTTP requests. Managed with NIP-86 `blockip`/`unblockip`. |
 | limits.message.rateLimits[].period          | Rate limit period in milliseconds. |
 | limits.client.subscription.maxSubscriptions | Maximum number of subscriptions per connected client. Defaults to 10. Disabled when set to zero. |
 | limits.client.subscription.maxFilters       | Maximum number of filters per subscription. Defaults to 10. Disabled when set to zero. |
@@ -357,6 +359,9 @@ params gets `200` with an `error`.
 | `changerelayname` | Sets `info.name`. It is required, so an empty one is refused. 256 characters at most. |
 | `changerelaydescription` | Sets `info.description`. An empty string clears it. 4096 characters at most. |
 | `changerelayicon` | Sets `info.icon`, an `http` or `https` URL of 2048 characters at most. An empty string clears it. |
+| `blockip` | Adds the IP address to `limits.connection.ipBlacklist`. |
+| `unblockip` | Takes the IP address off `limits.connection.ipBlacklist`. |
+| `listblockedips` | `[{"ip": "<address>"}, ...]` from `limits.connection.ipBlacklist`. |
 
 A pubkey is 64 hex characters. The optional reason of the ban and allow methods is accepted and not stored, and the
 lists do not return one. Changes are written to the settings file like the admin console's, take effect without a
@@ -365,6 +370,13 @@ restart, and are recorded in the admin audit log.
 A kind is a whole number from 0 to 65535. The kind lists can also hold `[min, max]` ranges set in the settings file;
 the kind methods leave those as they are and the list methods do not return them, so a kind allowed with `allowkind`
 can still be refused by a range in the blacklist.
+
+An address is IPv4 or IPv6 and is stored in its normal spelling (`2001:0DB8::1` becomes `2001:db8::1`). A range such as
+`203.0.113.0/24` is not accepted. A client that connects as `::ffff:203.0.113.7` is the same client as `203.0.113.7`.
+A blocked address cannot open a WebSocket connection or make an HTTP request to the relay, and an address in
+`limits.connection.ipWhitelist` is never blocked. The address is the one the relay uses for its connection rate limits,
+so behind a reverse proxy the `network.remoteIpHeader` and `network.trustedProxies` settings decide which address is
+blocked. Blocking the address your own requests come from locks you out of this API, unless it is also whitelisted.
 
 **A non-empty whitelist means only those pubkeys can publish.** The first `allowpubkey` on a relay with an empty
 whitelist therefore turns an open relay into an allowlist-only one. That is what `limits.event.pubkey.whitelist` does
