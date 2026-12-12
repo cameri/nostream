@@ -17,10 +17,10 @@ paid notification.
 confirmation, the fee sum, `admit_user`, `self.membership_list.publish()` and the
 `ADMISSION_INVOICE_PAID` enqueue. At the base commit the publish sits between the admission and the
 enqueue. The publish is fire-and-forget — `MembershipListPublisher::publish` returns `()`
-(`crates/nostream-relay/src/nip43_membership.rs:87`) and every failure arm inside it is a `warn!`
-plus a `return` (`:129-133`, `:150-155`, `:162-169`, `:171`, `:181-185`, `:199`) — so a publish that
-fails is not the hazard: every failure path still reaches the enqueue. The hazard is the future
-**ending** while parked inside the publish.
+(`crates/nostream-relay/src/nip43_membership.rs:87`), the failure arms warn and return early
+(`:129-133`, `:150-155`, `:171`, `:181-185`, `:189-199`), and the skip guard returns early with
+nothing to publish (`:162-169`) — so a publish that fails is not the hazard: every path still
+reaches the enqueue. The hazard is the future **ending** while parked inside the publish.
 
 Nothing repairs the lost notification. The invoice leaves the pending page when it is confirmed
 (`crates/nostream-storage/src/lmdb/invoices.rs:39-59`; Postgres reads `WHERE status = 'pending'`,
