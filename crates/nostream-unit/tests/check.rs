@@ -178,3 +178,85 @@ fn a_commented_or_quoted_import_neither_fails_nor_satisfies_a_declaration() {
         report.warnings
     );
 }
+
+#[test]
+fn a_forbidden_path_call_fails_naming_the_file_and_the_line() {
+    let message = reason("forbidden_call");
+
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("nostream_config::validate_document(merged, defaults)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("use nostream_config::validate_document_and_fit"),
+        "{message}"
+    );
+
+    // The rule is the path expression, not a call: a bare reference is an occurrence.
+    let message = reason("forbidden_reference");
+    assert!(message.contains("m.rs:2"), "{message}");
+
+    // A path split across two lines is one occurrence, reported on the line it starts.
+    let message = reason("split_call");
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("nostream_config::"),
+        "the reported line is the one the match starts on: {message}"
+    );
+}
+
+#[test]
+fn a_forbidden_import_fails_naming_the_file_and_the_line() {
+    let message = reason("forbidden_import");
+    assert!(message.contains("m.rs:1"), "{message}");
+    assert!(
+        message.contains("use nostream_config::validate_document"),
+        "{message}"
+    );
+
+    let message = reason("forbidden_group_import");
+    assert!(message.contains("m.rs:1"), "{message}");
+    assert!(
+        message.contains("use nostream_config::{merge, validate_document}"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_commented_or_quoted_forbidden_path_neither_fails_nor_satisfies_the_declaration() {
+    let report = run("commented_path").expect("a comment or a string is not an occurrence");
+
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_permitted_path_that_shares_the_forbidden_prefix_passes() {
+    let report = run("permitted_prefix").expect("the composition is not the walk");
+
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_forbidden_path_that_a_longer_identifier_continues_is_not_matched() {
+    let report = run("longer_identifier").expect("a longer identifier is not the path");
+
+    assert_eq!(report.denials, 1);
+}
+
+#[test]
+fn a_denied_call_reports_before_a_stale_preview() {
+    let message = reason("denied_stale_preview");
+
+    assert!(message.contains("forbidden path"), "{message}");
+    assert!(
+        !message.contains("preview fragment is out of date"),
+        "the deny check runs before the preview comparison: {message}"
+    );
+}

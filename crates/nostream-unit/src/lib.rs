@@ -1,5 +1,6 @@
-//! One surface's declaration, checked against the three things that drift apart:
-//! its tests, the layers its code imports, and the preview fragment it deploys.
+//! One surface's declaration, checked against the four things that drift apart:
+//! its tests, the layers its code imports, the paths it must not reach, and the
+//! preview fragment it deploys.
 //!
 //! The declaration is a `*.unit.toml` beside the code. `unit-check` enforces, in
 //! this order and stopping at the first failure:
@@ -9,7 +10,9 @@
 //! 2. capability ↔ code — the surface's `use` lines are classified into the egress,
 //!    db and config layers, and an import of a layer the declaration does not cover
 //!    fails (a declared capability that no import uses warns);
-//! 3. capability ↔ preview — the compose fragment is generated from
+//! 3. deny ↔ code — a `[[deny]]` path fails when the source imports it or names it
+//!    as a path expression, so a call, an import and a bare reference are one rule;
+//! 4. capability ↔ preview — the compose fragment is generated from
 //!    `[capabilities]`, never written by hand, and a difference fails.
 //!
 //! Nothing here reads the network, shells out, or needs a running crate: the test
@@ -34,6 +37,8 @@ pub struct Unit {
     #[serde(default)]
     pub story: Vec<Story>,
     pub proof: Proof,
+    #[serde(default)]
+    pub deny: Vec<Deny>,
 }
 
 /// The seam the unit describes: one crate's module and its public symbol.
@@ -59,6 +64,15 @@ pub struct Capabilities {
     pub db: Vec<String>,
     #[serde(default)]
     pub config: Vec<String>,
+}
+
+/// One path the surface must not reach, and the message a match carries. The rule is
+/// the path expression: importing it, calling it and naming it are one occurrence.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deny {
+    pub path: String,
+    pub message: String,
 }
 
 /// One given/when/then, bound to the test that proves it.
@@ -121,6 +135,7 @@ pub struct Report {
     pub tests: usize,
     pub targets: usize,
     pub capabilities: usize,
+    pub denials: usize,
     pub warnings: Vec<String>,
 }
 
@@ -128,13 +143,15 @@ impl Report {
     /// The line a passing run prints.
     pub fn ok_line(&self, unit: &Unit, preview: &Path) -> String {
         format!(
-            "unit \"{}\": ok — {} stories / {} tests across {} target{}; {} capabilities; {} matches",
+            "unit \"{}\": ok — {} stories / {} tests across {} target{}; {} capabilities; {} forbidden path{}; {} matches",
             unit.surface.name,
             self.stories,
             self.tests,
             self.targets,
             if self.targets == 1 { "" } else { "s" },
             self.capabilities,
+            self.denials,
+            if self.denials == 1 { "" } else { "s" },
             preview.display(),
         )
     }
@@ -237,6 +254,35 @@ fn validate(unit: &Unit, path: &Path) -> Result<(), Failure> {
         }
     }
 
+    let mut denied = BTreeSet::new();
+
+    for entry in &unit.deny {
+        if entry.path.trim().is_empty() {
+            return Err(invalid("a [[deny]] entry has an empty path".to_owned()));
+        }
+
+        if entry.path.contains(char::is_whitespace) {
+            return Err(invalid(format!(
+                "[[deny]] path \"{}\" contains whitespace; a path is written without it",
+                entry.path
+            )));
+        }
+
+        if entry.message.trim().is_empty() {
+            return Err(invalid(format!(
+                "[[deny]] entry \"{}\" has an empty message",
+                entry.path
+            )));
+        }
+
+        if !denied.insert(entry.path.as_str()) {
+            return Err(invalid(format!(
+                "[[deny]] declares \"{}\" twice",
+                entry.path
+            )));
+        }
+    }
+
     Ok(())
 }
 
@@ -301,7 +347,7 @@ fn is_cargo_summary(line: &str) -> bool {
     }
 }
 
-/// Run the three checks in order, stopping at the first failure.
+/// Run the four checks in order, stopping at the first failure.
 pub fn check(
     unit: &Unit,
     unit_path: &Path,
@@ -311,6 +357,7 @@ pub fn check(
 ) -> Result<Report, Failure> {
     let tests = check_stories(unit, test_lists)?;
     let (capabilities, warnings) = check_capabilities(unit, source)?;
+    let denials = check_denials(unit, source)?;
     check_preview(unit, unit_path, preview)?;
 
     Ok(Report {
@@ -318,6 +365,7 @@ pub fn check(
         tests,
         targets: test_lists.len(),
         capabilities,
+        denials,
         warnings,
     })
 }
@@ -427,6 +475,84 @@ fn check_capabilities(unit: &Unit, source: &Path) -> Result<(usize, Vec<String>)
             .sum(),
         warnings,
     ))
+}
+
+/// One occurrence of a forbidden path, so the first one can be reported.
+struct Denial {
+    file: PathBuf,
+    line: usize,
+    text: String,
+    path: String,
+    message: String,
+}
+
+/// The number of `[[deny]]` entries, or the failure naming the first occurrence in the
+/// source: ordered by file path, then by line, so one tree always reports the same one.
+fn check_denials(unit: &Unit, source: &Path) -> Result<usize, Failure> {
+    if unit.deny.is_empty() {
+        return Ok(0);
+    }
+
+    let imports = scan_imports(source)?;
+    let mut files = Vec::new();
+
+    if source.is_dir() {
+        collect_rust_files(source, &mut files)?;
+        files.sort();
+    } else {
+        files.push(source.to_path_buf());
+    }
+
+    let mut found = Vec::new();
+
+    for deny in &unit.deny {
+        for import in &imports {
+            if path_starts_with(&import.path, &deny.path) {
+                found.push(Denial {
+                    file: import.file.clone(),
+                    line: import.line,
+                    text: import.text.clone(),
+                    path: deny.path.clone(),
+                    message: deny.message.clone(),
+                });
+            }
+        }
+
+        for file in &files {
+            let text = fs::read_to_string(file).map_err(|error| {
+                Failure::Invalid(format!("cannot read {}: {error}", file.display()))
+            })?;
+            // The same blanking the import scan uses: a path inside a comment or a
+            // string literal is not an occurrence.
+            let code = imports::blank(&text);
+
+            if let Some(line) = find_path(&code, &deny.path) {
+                let original = text.lines().nth(line - 1).unwrap_or_default();
+                found.push(Denial {
+                    file: file.clone(),
+                    line,
+                    text: original.trim().to_owned(),
+                    path: deny.path.clone(),
+                    message: deny.message.clone(),
+                });
+            }
+        }
+    }
+
+    found.sort_by(|left, right| (&left.file, left.line).cmp(&(&right.file, right.line)));
+
+    let Some(first) = found.into_iter().next() else {
+        return Ok(unit.deny.len());
+    };
+
+    Err(Failure::Check(format!(
+        "forbidden path \"{}\" is used at {}:{}: {} — {}",
+        first.path,
+        first.file.display(),
+        first.line,
+        first.text,
+        first.message,
+    )))
 }
 
 /// The compose fragment `[capabilities]` generates: one environment binding per
@@ -616,6 +742,89 @@ fn path_starts_with(path: &[String], entry: &str) -> bool {
     }
 
     true
+}
+
+/// The first line of `code` on which `path` occurs as a path expression.
+///
+/// Whitespace, a newline included, is allowed around each `::`, so a path split across
+/// two lines is one occurrence. The match is bounded on both sides by the identifier
+/// class rather than by a character list, so `validate_documents`, `validate_document_and_fit`
+/// and a name whose tail continues the identifier are not matches, while a turbofish
+/// after the path is.
+fn find_path(code: &str, path: &str) -> Option<usize> {
+    let characters: Vec<char> = code.chars().collect();
+    let segments: Vec<Vec<char>> = path
+        .split("::")
+        .map(|segment| segment.chars().collect())
+        .collect();
+    let first = segments.first()?;
+
+    if first.is_empty() {
+        return None;
+    }
+
+    let mut index = 0;
+
+    while index + first.len() <= characters.len() {
+        if characters[index..index + first.len()] == first[..]
+            && !identifier_before(&characters, index)
+            && let Some(end) = match_segments(&characters, index + first.len(), &segments[1..])
+            && !identifier_at(&characters, end)
+        {
+            return Some(characters[..index].iter().filter(|c| **c == '\n').count() + 1);
+        }
+
+        index += 1;
+    }
+
+    None
+}
+
+/// Consumes one `::` and one segment per element, allowing whitespace around each `::`.
+fn match_segments(characters: &[char], mut index: usize, segments: &[Vec<char>]) -> Option<usize> {
+    for segment in segments {
+        index = skip_whitespace(characters, index);
+
+        if characters.get(index) != Some(&':') || characters.get(index + 1) != Some(&':') {
+            return None;
+        }
+
+        index = skip_whitespace(characters, index + 2);
+        let end = index + segment.len();
+
+        if end > characters.len() || characters[index..end] != segment[..] {
+            return None;
+        }
+
+        index = end;
+    }
+
+    Some(index)
+}
+
+fn skip_whitespace(characters: &[char], mut index: usize) -> usize {
+    while characters
+        .get(index)
+        .is_some_and(|character| character.is_whitespace())
+    {
+        index += 1;
+    }
+
+    index
+}
+
+fn identifier_before(characters: &[char], index: usize) -> bool {
+    index > 0 && is_identifier_character(characters[index - 1])
+}
+
+fn identifier_at(characters: &[char], index: usize) -> bool {
+    characters
+        .get(index)
+        .is_some_and(|character| is_identifier_character(*character))
+}
+
+fn is_identifier_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
 }
 
 fn scan_imports(source: &Path) -> Result<Vec<Import>, Failure> {
