@@ -281,6 +281,12 @@ export const createEventBatchPersister =
       }
 
       if (isDeleteEvent(event)) {
+        // As for a request to vanish: the insert trigger would refuse a banned deletion request, but only after the
+        // events it names had been deleted.
+        if (await eventRepository.isEventBanned(event.id)) {
+          continue
+        }
+
         // flush pending batches before applying deletes
         await flush()
 
