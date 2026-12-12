@@ -488,6 +488,10 @@ struct Denial {
 
 /// The number of `[[deny]]` entries, or the failure naming the first occurrence in the
 /// source: ordered by file path, then by line, so one tree always reports the same one.
+///
+/// shortcut: the scan reads the files under `--source` only, so a module pulled in by
+/// `include!` from outside it, or a macro in another crate that expands to the path, is not
+/// seen; upgrade when either form appears in a declared surface's tree.
 fn check_denials(unit: &Unit, source: &Path) -> Result<usize, Failure> {
     if unit.deny.is_empty() {
         return Ok(0);
