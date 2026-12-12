@@ -49,9 +49,9 @@ the save at `:189`; that document is now *derived* from the one the save writes
 each change poked into it, because the poke form drops the defaults' keys a container write
 restores and so refuses a document the save would make valid — `write_path`'s container-write
 test caught that, and no door is graded more loosely than before (`apply_changes:52-77`).
-`patch_notifications.rs:83` composes `merged_next` before the save at `:88`. `utils/moderation.rs:412`
-composes `merged` with `defaults`, unqualified
-behind an import that now names the composition, and both moderation routes reach it through
+`patch_notifications.rs:83` composes `merged_next` before the save at `:88`.
+`utils/moderation.rs:412` composes `merged` with `defaults`, unqualified behind an import that
+now names the composition, and both moderation routes reach it through
 `persist`. `store.rs:311` composes the merged backup with the defaults, so a restore whose
 backup does not fit is refused with `ConfigError::BackupInvalid { paths }` and writes nothing.
 
