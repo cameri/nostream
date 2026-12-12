@@ -282,3 +282,23 @@ fn a_walk_call_through_the_validate_module_fails_when_the_module_is_denied() {
         "{message}"
     );
 }
+
+#[test]
+fn a_grouped_import_of_an_internal_rooted_path_fails_the_deny_rule() {
+    // The import scan drops a path rooted at `crate`, `self`, `super`, `std`, `core` or
+    // `alloc` for the capability comparison; the deny scan keeps it, because a prohibition
+    // is over a path expression wherever it is rooted.
+    let message = reason("internal_group");
+    assert!(
+        message.contains("forbidden path \"std::fs::write\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:1"), "{message}");
+    assert!(message.contains("use std::{fs::write}"), "{message}");
+
+    // The same source against a neighbouring deny path still passes: an entry matches one
+    // path, not any path.
+    let report = run("internal_group_permitted").expect("a different path is not the denied one");
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}

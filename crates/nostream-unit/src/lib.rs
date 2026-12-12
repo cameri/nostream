@@ -427,7 +427,7 @@ fn check_capabilities(
     sources: &[SourceFile],
     source: &Path,
 ) -> Result<(usize, Vec<String>), Failure> {
-    let imports = scan_imports(sources);
+    let imports = scan_imports(sources, false);
     let mut warnings = Vec::new();
 
     for (layer, entries) in layers_of(&unit.capabilities) {
@@ -502,7 +502,10 @@ fn check_denials(unit: &Unit, sources: &[SourceFile]) -> Result<usize, Failure> 
         return Ok(0);
     }
 
-    let imports = scan_imports(sources);
+    // Every expanded path, internal roots included: the import scan drops them because a
+    // capability names a crate the surface consumes, while a deny entry prohibits a path
+    // expression wherever it is rooted.
+    let imports = scan_imports(sources, true);
     let mut found = Vec::new();
 
     for deny in &unit.deny {
@@ -855,7 +858,10 @@ fn load_sources(source: &Path) -> Result<Vec<SourceFile>, Failure> {
         .collect()
 }
 
-fn scan_imports(sources: &[SourceFile]) -> Vec<Import> {
+/// Every expanded `use` path in the tree. A path rooted at `crate`, `self`, `super`, `std`,
+/// `core` or `alloc` is kept only when `include_internal` is set, which is the deny scan's
+/// rule and not the capability scan's.
+fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
     let mut found = Vec::new();
 
     for source in sources {
@@ -897,7 +903,7 @@ fn scan_imports(sources: &[SourceFile]) -> Vec<Import> {
             let body = statement.split(';').next().unwrap_or_default();
 
             for path in imports::expand(body) {
-                if path.is_empty() || is_internal(&path[0]) {
+                if path.is_empty() || (!include_internal && is_internal(&path[0])) {
                     continue;
                 }
 
