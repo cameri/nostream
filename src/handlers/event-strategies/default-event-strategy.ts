@@ -18,14 +18,24 @@ export class DefaultEventStrategy implements IEventStrategy<Event, Promise<void>
     logger('received event: %o', event)
     const count = await this.eventRepository.create(event)
 
-    // Nothing was written: a duplicate, or a ban that committed after the handler's check made the insert trigger
-    // refuse the event. A banned event must not be acknowledged as a duplicate.
-    if (!count && (await this.eventRepository.isEventBanned(event.id))) {
-      this.webSocket.emit(
-        WebSocketAdapterEvent.Message,
-        createEventCommandResult(event.id, false, 'blocked: this event has been banned by the relay'),
-      )
-      return
+    if (!count) {
+      // Nothing was written: a duplicate, or an insert the ban trigger refused. The ban may have been lifted since,
+      // so the outcome is read from what is stored, not from the ban state alone.
+      if (await this.eventRepository.isEventBanned(event.id)) {
+        this.webSocket.emit(
+          WebSocketAdapterEvent.Message,
+          createEventCommandResult(event.id, false, 'blocked: this event has been banned by the relay'),
+        )
+        return
+      }
+
+      if (!(await this.isStored(event))) {
+        this.webSocket.emit(
+          WebSocketAdapterEvent.Message,
+          createEventCommandResult(event.id, false, 'error: unable to store event'),
+        )
+        return
+      }
     }
 
     this.webSocket.emit(
@@ -36,5 +46,11 @@ export class DefaultEventStrategy implements IEventStrategy<Event, Promise<void>
     if (count) {
       this.webSocket.emit(WebSocketAdapterEvent.Broadcast, event)
     }
+  }
+
+  private async isStored(event: Event): Promise<boolean> {
+    const rows = await this.eventRepository.findByFilters([{ ids: [event.id] }])
+
+    return rows.length > 0
   }
 }

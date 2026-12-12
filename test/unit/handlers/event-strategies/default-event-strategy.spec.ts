@@ -26,6 +26,7 @@ describe('DefaultEventStrategy', () => {
   let webSocketEmitStub: Sinon.SinonStub
   let eventRepositoryCreateStub: Sinon.SinonStub
   let eventRepositoryIsEventBannedStub: Sinon.SinonStub
+  let eventRepositoryFindByFiltersStub: Sinon.SinonStub
 
   let strategy: IEventStrategy<Event, Promise<void>>
 
@@ -36,6 +37,7 @@ describe('DefaultEventStrategy', () => {
 
     eventRepositoryCreateStub = sandbox.stub(EventRepository.prototype, 'create')
     eventRepositoryIsEventBannedStub = sandbox.stub(EventRepository.prototype, 'isEventBanned').resolves(false)
+    eventRepositoryFindByFiltersStub = sandbox.stub(EventRepository.prototype, 'findByFilters').resolves([{}] as any)
 
     webSocketEmitStub = sandbox.stub()
     webSocket = {
@@ -100,6 +102,21 @@ describe('DefaultEventStrategy', () => {
         'id',
         false,
         'blocked: this event has been banned by the relay',
+      ])
+    })
+
+    it('does not acknowledge an event that was neither stored nor banned as a duplicate', async () => {
+      eventRepositoryCreateStub.resolves(0)
+      eventRepositoryFindByFiltersStub.resolves([])
+
+      await strategy.execute(event)
+
+      expect(eventRepositoryFindByFiltersStub).to.have.been.calledOnceWithExactly([{ ids: ['id'] }])
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        'OK',
+        'id',
+        false,
+        'error: unable to store event',
       ])
     })
 
