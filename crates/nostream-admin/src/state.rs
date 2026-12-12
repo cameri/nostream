@@ -506,6 +506,12 @@ impl AdminState {
             Ok(settings) => Ok(settings),
             Err(issue) => {
                 log_fit_issue(&self.runtime, &issue);
+                // The defaults' finding is escaped at its construction, not at a writer:
+                // `AdminError`'s `Display` stays verbatim and its four log writers still render it
+                // raw (`path_prefix` below, `request_context.rs:42`/`:62` and
+                // `with_admin_controller_request_handler.rs:36`), so this payload carries the
+                // escape until the follow-up that escapes at those writers replaces it
+                // (ADR 0022 D4).
                 fit(&defaults, &defaults).map_err(|issue| {
                     AdminError::Internal(format!(
                         "settings do not fit: {}",
