@@ -76,18 +76,20 @@ the same blanked source the import scan uses. Every expanded path takes part in 
 comparison, including one rooted at `crate`, `self`, `super`, `std`, `core` or `alloc`: the
 capability comparison drops those roots because a capability names a crate the surface
 consumes, while a denial is over a path expression wherever it is rooted, so
-`use std::{fs::write};` fails an entry for `std::fs::write`. `check` reads and blanks every
-file under `--source` once (`load_sources`) and hands that text to the import scan and to
-every entry, so the tree is traversed once and each file is read and blanked once per check —
-a new `[[deny]]` entry adds one in-memory scan per file, no I/O and no second blanking. The
-expression scan allows whitespace — a newline included — around each `::`, and requires the
-character before the match and the character after it to be outside `[A-Za-z0-9_]`. The rule
-is the path, not the call: `let walk = nostream_config::validate_document;` is an occurrence,
-a turbofish after it does not end the match, and a longer identifier (`validate_documents`,
-`validate_document_and_fit`) is not a match. Comments and string literals are blanked, so a
-mention there neither fails nor satisfies anything. One entry covers one path, by segment
-prefix, so the walk's module-qualified spelling is a second entry rather than a wider first one
-(D53).
+`use std::{fs::write};` fails an entry for `std::fs::write`. A `use` whose tree begins on the
+next line is one statement — the reader joins the continuation up to the `;` — so `use` then
+`nostream_config::{validate_document};` imports the path the joined form does. `check` reads and
+blanks every file under `--source` once (`load_sources`) and hands that text to the import scan
+and to every entry, so the tree is traversed once and each file is read and blanked once per
+check — a new `[[deny]]` entry adds one in-memory scan per file, no I/O and no second blanking.
+The expression scan allows whitespace — a newline included — around each `::`, and requires the
+character before the match and the character after it to be outside the identifier class
+(`char::is_alphanumeric` or `_`). The rule is the path, not the call:
+`let walk = nostream_config::validate_document;` is an occurrence, a turbofish after it does not
+end the match, and a longer identifier (`validate_documents`, `validate_document_and_fit`) is
+not a match. Comments and string literals are blanked, so a mention there neither fails nor
+satisfies anything. One entry covers one path, by segment prefix, so the walk's
+module-qualified spelling is a second entry rather than a wider first one (D53).
 
 The failure is `Failure::Check` (exit 1) carrying the forbidden path, `file:line`, the trimmed
 source line and the declared message; the first occurrence wins, ordered by file path then
@@ -97,7 +99,12 @@ preview reports the deny. `Report` gains `denials`, and `ok_line` prints
 `{c} capabilities; {d} forbidden path{s}; {preview} matches`.
 
 Residual gaps, stated rather than closed: code reached only through `include!` from outside
-`--source`, and a macro defined in another crate that expands to the forbidden path. An alias
+`--source`, a macro defined in another crate that expands to the forbidden path, and the
+identifier class — `char::is_alphanumeric` or `_` rather than the XID_Start/XID_Continue tables,
+because the workspace adds no crate for them. Every letter and digit in every script counts, so
+`crate::foo::targeté` is not `crate::foo::target`; a combining mark or a letterlike symbol that
+is XID_Continue but not alphanumeric is read as a boundary, which can report a distinct
+identifier as the denied path, and the import scan can stop at the same character. An alias
 or glob import is not one — `use nostream_config as nc;` and `use nostream_config::*;` both
 expand to the bare `nostream_config` path, which no entry of the enumerated `config` list
 covers, so capability ↔ code fails first. The enumeration's teeth are import-shaped for every
