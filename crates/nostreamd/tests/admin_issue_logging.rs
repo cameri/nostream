@@ -16,6 +16,12 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use nostream_admin::state::{AdminState, AdminStateConfig, GrafanaSettings};
+use nostream_core::clock::TestClock;
+use nostream_core::nip05::Nip05Fetch;
+use nostream_services::{HttpClient, ReqwestClient};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -98,5 +104,110 @@ fn a_validation_warning_renders_one_line() {
     assert!(
         !line.contains("eventStore.back\\\\nend"),
         "the escape is not doubled: {line:?}"
+    );
+}
+
+/// The admin state over one config directory and defaults file, with only the seams
+/// `settings()` reaches: it reads two YAML files and opens no store (#1473).
+fn state_over(config_dir: &std::path::Path, default_settings_file: PathBuf) -> AdminState {
+    let mut paths = nostream_config::SettingsPaths::from_config_dir(&workspace_root(), config_dir);
+    paths.default_settings_file = default_settings_file;
+    let client = Arc::new(ReqwestClient::new().expect("an HTTP client"));
+    let http: Arc<dyn HttpClient> = client.clone();
+    let fetch: Arc<dyn Nip05Fetch> = client;
+    AdminState::new(AdminStateConfig {
+        paths,
+        resources_root: workspace_root().join("resources"),
+        secret: None,
+        stores: Arc::new(nostream_services::unavailable::stores()),
+        http,
+        fetch,
+        limiter: None,
+        login_verifier: None,
+        clock: Arc::new(TestClock::new(1_700_000_000_000)),
+        grafana: GrafanaSettings::default(),
+        metrics_interval: Duration::from_secs(5),
+        worker_type: "primary".to_owned(),
+        worker_index: None,
+        worker_count_override: None,
+        password_override: None,
+        metrics: None,
+    })
+}
+
+/// A walk-clean document that does not fit the typed schema is named once: the fallback logs
+/// the **operator's** finding, escaped and saying the shipped defaults serve, and a second
+/// request with the same rendering logs nothing (#1473, V21/V22).
+#[tokio::test]
+async fn a_non_fitting_document_logs_the_operator_issue_once() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "network:\n  maxPayloadSize: -1\n",
+    )
+    .expect("write");
+    let defaults = workspace_root().join("resources/default-settings.yaml");
+    let state = state_over(directory.path(), defaults);
+
+    let buffer = Buffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .finish();
+    {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        assert!(state.settings().is_ok(), "the shipped defaults serve");
+        assert!(state.settings().is_ok(), "the shipped defaults serve");
+    }
+
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("utf-8");
+    let lines: Vec<&str> = captured.lines().collect();
+    assert_eq!(lines.len(), 1, "one event, one line: {captured:?}");
+    let line = lines[0];
+    assert!(
+        line.contains("issue=network.maxPayloadSize: must not be negative"),
+        "the operator's finding is named: {line:?}"
+    );
+    assert!(
+        line.contains("serving the shipped defaults"),
+        "the fallback is stated: {line:?}"
+    );
+    assert!(
+        !line.chars().any(char::is_control),
+        "no raw control character: {line:?}"
+    );
+}
+
+/// When the defaults themselves do not fit there is nothing to serve: the state still answers
+/// an error, its message keeps the prefix and escapes the defaults' class finding (#1473).
+#[tokio::test]
+async fn a_broken_defaults_file_still_returns_an_error() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        directory.path().join("settings.yaml"),
+        "network:\n  maxPayloadSize: -1\n",
+    )
+    .expect("write");
+    let defaults = directory.path().join("default-settings.yaml");
+    fs::write(&defaults, "network:\n  maxPayloadSize: -1\n").expect("write");
+    let state = state_over(directory.path(), defaults);
+
+    let error = state
+        .settings()
+        .expect_err("a defaults file that does not fit is an error");
+    let message = error.to_string();
+    assert_eq!(message.lines().count(), 1, "one physical line: {message:?}");
+    assert!(
+        message.starts_with("settings do not fit: "),
+        "the prefix is kept: {message:?}"
+    );
+    assert!(
+        message.contains("$: settings do not fit the typed schema"),
+        "the defaults' class finding is named: {message:?}"
+    );
+    assert!(
+        !message.chars().any(char::is_control),
+        "no raw control character: {message:?}"
     );
 }
