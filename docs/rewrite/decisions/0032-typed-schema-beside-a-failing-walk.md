@@ -100,6 +100,11 @@ gate `save_user_settings` on `validate_document` alone — `patch_settings.rs:15
 admin API and discarded by the daemon on the next load. That gap is a follow-up issue, not a
 claim of this record.
 
+**Superseded by ADR 0035 D51.** Every call site named above — and `store.rs:311`, which gates
+`POST /admin/settings/restore` — composes the document with the typed schema, and the two
+log-only sites and the `#[cfg(test)]` caller with them. The clause "the admin API is not
+converted" no longer holds; the composition and its admission rule are unchanged.
+
 ### D39 — Absence and emptiness are still clean
 
 An existing empty directory, a nonexistent directory and a checkout with no `settings.yaml`
@@ -122,7 +127,9 @@ walk (`:461-468`), so the composition never runs on either path.
 - A typed fault at a path the walk already reported is reported once, by the walk.
 - The worked surface is declared as a unit (`crates/nostream-config/spec/
   settings-bound-report.unit.toml`, 27 stories across four targets) with empty capability
-  lists, so a storage, egress or settings import in the walk fails `unit-check`.
+  lists, and the declaration's `--source` is `crates/nostream-config/src` — the whole crate,
+  not the walk — so a storage, egress or settings import anywhere in that tree fails
+  `unit-check`.
 - The `unit-check` job filters each `--list` capture to the declaration's names rather than
   supplying the raw list: a raw list fails the check on the first test no story claims
   (`crates/nostream-unit/src/lib.rs:354-371`), and each of the four targets holds tests outside
