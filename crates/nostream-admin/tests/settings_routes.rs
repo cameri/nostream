@@ -267,6 +267,50 @@ async fn a_non_matching_backup_name_is_refused() {
     }
 }
 
+/// A restore refusal renders the backup's findings escaped: a key carrying a newline stays
+/// inside the decoded message's one physical line (#1473, ADR 0022 D4).
+#[tokio::test]
+async fn a_restore_refusal_escapes_a_newline_bearing_key() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+
+    let filename = "settings.2026-12-12T00-00-00-000Z.yaml";
+    let backups = server.config_dir.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(
+        backups.join(filename),
+        "eventStore:\n  \"back\\nend\": lmdb\n",
+    )
+    .unwrap();
+
+    let response = server
+        .send_json(
+            "POST",
+            "/admin/settings/restore",
+            &cookie,
+            json!({ "filename": filename }),
+        )
+        .await;
+    assert_eq!(response.status, 400, "{}", response.text());
+    let error = response.json()["error"]
+        .as_str()
+        .expect("the refusal is a string")
+        .to_owned();
+    assert_eq!(error.lines().count(), 1, "one physical line: {error:?}");
+    assert!(
+        error.contains("Backup failed validation: eventStore.back\\nend"),
+        "the key is escaped: {error:?}"
+    );
+    assert!(
+        !error.chars().any(char::is_control),
+        "no raw control character: {error:?}"
+    );
+    assert!(
+        !error.contains("eventStore.back\\\\nend"),
+        "the escape is not doubled: {error:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_save_appends_one_audit_line() {
     let server = TestServer::start().await;
