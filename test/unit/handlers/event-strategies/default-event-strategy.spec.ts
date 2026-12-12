@@ -25,6 +25,7 @@ describe('DefaultEventStrategy', () => {
 
   let webSocketEmitStub: Sinon.SinonStub
   let eventRepositoryCreateStub: Sinon.SinonStub
+  let eventRepositoryIsEventBannedStub: Sinon.SinonStub
 
   let strategy: IEventStrategy<Event, Promise<void>>
 
@@ -34,6 +35,7 @@ describe('DefaultEventStrategy', () => {
     sandbox = Sinon.createSandbox()
 
     eventRepositoryCreateStub = sandbox.stub(EventRepository.prototype, 'create')
+    eventRepositoryIsEventBannedStub = sandbox.stub(EventRepository.prototype, 'isEventBanned').resolves(false)
 
     webSocketEmitStub = sandbox.stub()
     webSocket = {
@@ -84,6 +86,20 @@ describe('DefaultEventStrategy', () => {
         'id',
         true,
         'duplicate:',
+      ])
+    })
+
+    it('refuses an event banned after the handler checked, instead of acknowledging a duplicate', async () => {
+      eventRepositoryCreateStub.resolves(0)
+      eventRepositoryIsEventBannedStub.resolves(true)
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        'OK',
+        'id',
+        false,
+        'blocked: this event has been banned by the relay',
       ])
     })
 
