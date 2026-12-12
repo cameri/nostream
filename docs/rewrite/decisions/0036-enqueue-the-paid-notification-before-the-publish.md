@@ -17,10 +17,13 @@ paid notification.
 confirmation, the fee sum, `admit_user`, `self.membership_list.publish()` and the
 `ADMISSION_INVOICE_PAID` enqueue. At the base commit the publish sits between the admission and the
 enqueue. The publish is fire-and-forget — `MembershipListPublisher::publish` returns `()`
-(`crates/nostream-relay/src/nip43_membership.rs:87`), the failure arms warn and return early
-(`:129-133`, `:150-155`, `:171`, `:181-185`, `:189-199`), and the skip guard returns early with
-nothing to publish (`:162-169`) — so a publish that fails is not the hazard: every path still
-reaches the enqueue. The hazard is the future **ending** while parked inside the publish.
+(`crates/nostream-relay/src/nip43_membership.rs:87`) and every arm inside it returns `()`: the read
+and build failures warn and return (`:129-133`, `:150-155`, `:181-185`), the stored-row read error
+at `:171` warns and continues to the build, deliberately — a read that only decides whether to
+skip must not stop a membership change from landing (`:157-161`) — the upsert's `Err` arm at `:199`
+warns and the function ends, and the skip guard returns with nothing to publish (`:162-169`). So a
+publish that fails is not the hazard: every path still reaches the enqueue. The hazard is the
+future **ending** while parked inside the publish.
 
 Nothing repairs the lost notification. The invoice leaves the pending page when it is confirmed
 (`crates/nostream-storage/src/lmdb/invoices.rs:39-59`; Postgres reads `WHERE status = 'pending'`,
@@ -99,7 +102,7 @@ across the invoice, admission and outbox writes, which is #1206 and not this rec
 
 The shared `testing::Trace` (`crates/nostream-services/src/testing.rs:67-92`) is wired to the users,
 invoices, outbox and processor doubles, but the invoice double's `confirm_invoice` pushes nothing
-(`crates/nostream-services/src/testing.rs:904-918`) and the event double has no trace field. The
+(`crates/nostream-services/src/testing.rs:901-915`) and the event double has no trace field. The
 only entries this flow produces are `user.admit` (`:1051`) and `outbox.enqueue` (`:1159`), so
 `[user.admit, outbox.enqueue]` is identical under either order — an order assertion would pass at
 the base commit and prove nothing.
