@@ -361,8 +361,8 @@ restart, and are recorded in the admin audit log.
 An event id is 64 hex characters. Banned events are kept in the `banned_events` table, not in the settings file, together
 with the reason of the ban. A banned event is refused with `blocked:` when a client publishes it, and the database
 refuses it too on the paths that do not go through the relay's message handler, such as event import and sync.
-An import skips a banned request to vanish, but a ban that commits while the import is already applying that request
-does not undo it.
+An import skips a banned request to vanish or deletion request, but a ban that commits while the import is already
+applying that request does not undo it.
 
 `listeventsneedingmoderation` is not served: the relay has no way to flag events for review.
 

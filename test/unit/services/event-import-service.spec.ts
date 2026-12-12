@@ -465,6 +465,39 @@ describe('EventImportService', () => {
     expect(vanishedPubkeys).to.deep.equal([vanish.pubkey])
   })
 
+  it('ignores a banned deletion request, so it deletes nothing', async () => {
+    const deletion: Event = {
+      id: 'd'.repeat(64),
+      pubkey: '1'.repeat(64),
+      created_at: 1,
+      kind: EventKinds.DELETE,
+      tags: [['e', '9'.repeat(64)]],
+      content: '',
+      sig: 'c'.repeat(128),
+    }
+    const deleted: string[][] = []
+    const created: string[] = []
+    const eventRepository = {
+      create: async (event: Event) => {
+        created.push(event.id)
+        return 1
+      },
+      createMany: async () => 0,
+      upsertMany: async () => 0,
+      deleteByPubkeyAndIds: async (_pubkey: string, ids: string[]) => {
+        deleted.push(ids)
+        return 1
+      },
+      isEventBanned: async (id: string) => id === deletion.id,
+    } as any
+
+    const persistBatch = createEventBatchPersister(eventRepository)
+
+    expect(await persistBatch([deletion])).to.equal(0)
+    expect(deleted).to.deep.equal([])
+    expect(created).to.deep.equal([])
+  })
+
   it('ignores a banned request to vanish, so it deletes nothing', async () => {
     const vanish: Event = {
       id: 'e'.repeat(64),
@@ -707,6 +740,7 @@ describe('EventImportService', () => {
           deletions.push(ids)
           return ids.length
         },
+        isEventBanned: async () => false,
       } as any
 
       return { deletions, eventRepository, inserted }
