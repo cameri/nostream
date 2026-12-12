@@ -179,10 +179,11 @@ impl PaymentsService {
     /// outbox row.
     ///
     /// The paid row is enqueued **before** the membership list is published. The publish awaits
-    /// five times inside it, and a process that stops at one of those awaits leaves an admission
-    /// whose notification was never written: the invoice has left the pending page, so nothing
-    /// returns to it. A cross-repository transaction on the seam would close what this order does
-    /// not (#1206).
+    /// five times inside it, and a process that stopped at one of those awaits would leave an
+    /// admission whose notification was never written: the invoice has left the pending page, so
+    /// nothing returns to it. Writing the row first is what closes that window, so a stop inside
+    /// the publish can no longer lose the notification. A cross-repository transaction on the
+    /// seam would close what this order does not (#1206).
     pub async fn confirm_invoice(&self, invoice: &Invoice) -> Result<(), ServicesError> {
         let Some(confirmed_at) = invoice.confirmed_at else {
             return Err(ServicesError::Payment(
@@ -237,7 +238,8 @@ impl PaymentsService {
 
         if admits {
             // The admission this confirm performed changes the member set, so the list is
-            // republished after it — fire-and-forget, as the strategies treat their call.
+            // republished after it — and after the paid row above, so a stop inside this publish
+            // cannot lose the notification. Fire-and-forget, as the strategies treat their call.
             self.membership_list.publish().await;
         }
 
