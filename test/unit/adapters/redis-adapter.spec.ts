@@ -16,9 +16,12 @@ describe('RedisAdapter', () => {
   let adapter: RedisAdapter
 
   let originalConsoleError: typeof console.error
+  let originalKeyPrefix: string | undefined
 
   beforeEach(() => {
     sandbox = Sinon.createSandbox()
+    originalKeyPrefix = process.env.REDIS_KEY_PREFIX
+    delete process.env.REDIS_KEY_PREFIX
     originalConsoleError = console.error
     console.error = () => undefined
 
@@ -51,6 +54,11 @@ describe('RedisAdapter', () => {
 
   afterEach(() => {
     console.error = originalConsoleError
+    if (originalKeyPrefix === undefined) {
+      delete process.env.REDIS_KEY_PREFIX
+    } else {
+      process.env.REDIS_KEY_PREFIX = originalKeyPrefix
+    }
     sandbox.restore()
   })
 
@@ -331,6 +339,96 @@ describe('RedisAdapter', () => {
       expect(client.scriptLoad).to.have.been.calledTwice
       expect(client.evalSha).to.have.been.calledTwice
       expect(result).to.equal('recovered')
+    })
+  })
+
+  describe('key prefix', () => {
+    let prefixed: RedisAdapter
+
+    beforeEach(() => {
+      prefixed = new RedisAdapter(client, 'relay-a:')
+    })
+
+    it('prefixes the key of every command', async () => {
+      client.exists.resolves(1)
+      client.get.resolves('v')
+      client.set.resolves('OK')
+      client.zRemRangeByScore.resolves(0)
+      client.zRemRangeByRank.resolves(0)
+      client.zRange.resolves([])
+      client.expire.resolves(1)
+      client.zAdd.resolves(1)
+      client.del.resolves(1)
+      client.hGet.resolves('f')
+      client.hSet.resolves(1)
+      client.sAdd.resolves(1)
+      client.sMembers.resolves([])
+
+      await prefixed.hasKey('k')
+      await prefixed.getKey('k')
+      await prefixed.setKey('k', 'v', 10)
+      await prefixed.setKeyIfNotExists('k', 'v')
+      await prefixed.removeRangeByScoreFromSortedSet('k', 0, 1)
+      await prefixed.removeRangeByRankFromSortedSet('k', 0, 1)
+      await prefixed.getRangeFromSortedSet('k', 0, 1)
+      await prefixed.setKeyExpiry('k', 5)
+      await prefixed.addToSortedSet('k', { member: '1' })
+      await prefixed.deleteKey('k')
+      await prefixed.getHKey('k', 'field')
+      await prefixed.setHKey('k', { field: 'value' })
+      await prefixed.addToSet('k', ['m'])
+      await prefixed.getSetMembers('k')
+
+      for (const stub of [
+        client.exists,
+        client.get,
+        client.zRemRangeByScore,
+        client.zRemRangeByRank,
+        client.zRange,
+        client.expire,
+        client.zAdd,
+        client.del,
+        client.hGet,
+        client.hSet,
+        client.sAdd,
+        client.sMembers,
+      ]) {
+        expect(stub.firstCall.args[0]).to.equal('relay-a:k')
+      }
+      expect(client.set.firstCall.args[0]).to.equal('relay-a:k')
+      expect(client.set.secondCall.args[0]).to.equal('relay-a:k')
+    })
+
+    it('prefixes every key passed to a script, and leaves its arguments alone', async () => {
+      client.scriptLoad.resolves('sha')
+      client.evalSha.resolves(1)
+
+      await prefixed.eval('return 1', ['a', 'b'], ['a'])
+
+      expect(client.evalSha).to.have.been.calledOnceWithExactly('sha', {
+        keys: ['relay-a:a', 'relay-a:b'],
+        arguments: ['a'],
+      })
+    })
+
+    it('reads the prefix from REDIS_KEY_PREFIX when none is passed', async () => {
+      process.env.REDIS_KEY_PREFIX = 'relay-b:'
+      client.get.resolves('v')
+
+      await new RedisAdapter(client).getKey('k')
+
+      expect(client.get).to.have.been.calledOnceWithExactly('relay-b:k')
+    })
+
+    it('leaves keys unchanged when REDIS_KEY_PREFIX is unset or empty', async () => {
+      process.env.REDIS_KEY_PREFIX = ''
+      client.get.resolves('v')
+
+      await new RedisAdapter(client).getKey('k')
+      await adapter.getKey('k')
+
+      expect(client.get.firstCall.args[0]).to.equal('k')
+      expect(client.get.secondCall.args[0]).to.equal('k')
     })
   })
 })

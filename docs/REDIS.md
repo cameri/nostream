@@ -121,6 +121,26 @@ Then update your `.env` file:
 REDIS_URI=redis://nostream:your_password@localhost:6379
 ```
 
+### Sharing one Redis between relays
+
+Set `REDIS_KEY_PREFIX` to give each relay its own key space in a shared Redis. The prefix goes in front of
+every key the relay reads or writes, including the keys its scripts touch and the broadcast stream
+(`RELAY_BROADCAST_STREAM_KEY`). It is used exactly as written, so include a separator:
+
+```
+REDIS_KEY_PREFIX=relay-a:
+```
+
+With a prefix set, an ACL can confine each relay's user to its own keys by replacing `~*` with the prefix:
+
+```
+user relay-a on >relay_a_password ~relay-a:* &* +EXISTS +GET +SET +ZADD +ZRANGE +ZREMRANGEBYSCORE +EXPIRE
+user relay-b on >relay_b_password ~relay-b:* &* +EXISTS +GET +SET +ZADD +ZRANGE +ZREMRANGEBYSCORE +EXPIRE
+```
+
+Changing the prefix of an existing relay starts it on an empty key space: rate-limit windows and the other
+state under the old keys are no longer read. Most of them expire; delete the rest if you no longer need them.
+
 ## Troubleshooting
 
 **NOAUTH Authentication required**

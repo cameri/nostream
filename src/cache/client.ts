@@ -29,6 +29,13 @@ export const isCacheConfigured = (): boolean => {
   return Boolean(process.env.REDIS_HOST?.trim() && process.env.REDIS_PORT?.trim())
 }
 
+/**
+ * The prefix put in front of every Redis key the relay reads or writes (REDIS_KEY_PREFIX), so relays can share one
+ * Redis and an ACL can confine each one to its own keys (`~relay-a:*`). Used as written: include a separator such as
+ * `relay-a:`. Empty or unset leaves keys unchanged.
+ */
+export const getCacheKeyPrefix = (): string => process.env.REDIS_KEY_PREFIX?.trim() ?? ''
+
 export const getCacheConfig = (): RedisClientOptions => {
   const password = process.env.REDIS_PASSWORD
 
