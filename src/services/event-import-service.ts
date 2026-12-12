@@ -256,13 +256,14 @@ export const createEventBatchPersister =
         // The insert trigger would refuse the banned request itself, but only after it had deleted the author's events.
         // The check is made once, here. A ban of the request that commits after it, while this vanish is being applied,
         // does not undo the vanish: unbanning does not bring the deleted events back either.
+        // Pending writes are flushed first, even when the request is skipped: they must not be merged with events
+        // that come after it, or two replaceable events of one author would reach a single upsert.
+        await flush()
+
         if (await eventRepository.isEventBanned(event.id)) {
           continue
         }
 
-        // Flush pending writes before deleting, so the vanish applies after
-        // everything accepted ahead of it in this batch.
-        await flush()
         // The flag goes first, as in the vanish strategy: the database refuses an insert from a vanished author, so
         // a live publication racing this import cannot land after the deletion.
         await options.userRepository.setVanished(event.pubkey, true)
@@ -283,12 +284,12 @@ export const createEventBatchPersister =
       if (isDeleteEvent(event)) {
         // As for a request to vanish: the insert trigger would refuse a banned deletion request, but only after the
         // events it names had been deleted.
+        // flush pending batches before applying deletes, and before skipping a banned one
+        await flush()
+
         if (await eventRepository.isEventBanned(event.id)) {
           continue
         }
-
-        // flush pending batches before applying deletes
-        await flush()
 
         const eventIdsToDelete = getDeletionTargetIds(event)
 

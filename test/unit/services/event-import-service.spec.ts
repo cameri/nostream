@@ -498,6 +498,46 @@ describe('EventImportService', () => {
     expect(created).to.deep.equal([])
   })
 
+  it('writes the events before a banned deletion request apart from those after it', async () => {
+    const author = '1'.repeat(64)
+    const profile = (id: string, createdAt: number): Event => ({
+      id: id.repeat(64),
+      pubkey: author,
+      created_at: createdAt,
+      kind: EventKinds.SET_METADATA,
+      tags: [],
+      content: '',
+      sig: 'c'.repeat(128),
+    })
+    const first = profile('a', 1)
+    const second = profile('b', 2)
+    const deletion: Event = {
+      id: 'd'.repeat(64),
+      pubkey: author,
+      created_at: 1,
+      kind: EventKinds.DELETE,
+      tags: [['e', '9'.repeat(64)]],
+      content: '',
+      sig: 'c'.repeat(128),
+    }
+    const upserts: string[][] = []
+    const eventRepository = {
+      create: async () => 1,
+      createMany: async () => 0,
+      upsertMany: async (events: Event[]) => {
+        upserts.push(events.map((event) => event.id))
+        return events.length
+      },
+      deleteByPubkeyAndIds: async () => 1,
+      isEventBanned: async (id: string) => id === deletion.id,
+    } as any
+
+    const persistBatch = createEventBatchPersister(eventRepository)
+
+    expect(await persistBatch([first, deletion, second])).to.equal(2)
+    expect(upserts).to.deep.equal([[first.id], [second.id]])
+  })
+
   it('ignores a banned request to vanish, so it deletes nothing', async () => {
     const vanish: Event = {
       id: 'e'.repeat(64),
