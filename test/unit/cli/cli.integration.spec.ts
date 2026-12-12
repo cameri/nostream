@@ -260,6 +260,53 @@ describe('cli integration (spawn)', function () {
     expect(getStrategyAfterNoValidate.stdout).to.include('broken-strategy')
   })
 
+  it('sets a value that starts with - when it follows --', async () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-config-dash-'))
+
+    const setPositive = await runCli(['config', 'set', 'limits.event.retention.maxDays', '30'], {
+      NOSTR_CONFIG_DIR: configDir,
+    })
+    expect(setPositive.code, setPositive.stderr).to.equal(0)
+
+    // Back to the shipped default, -1 (retention off), which only `--` lets through.
+    const setNegative = await runCli(['config', 'set', 'limits.event.retention.maxDays', '--', '-1'], {
+      NOSTR_CONFIG_DIR: configDir,
+    })
+    expect(setNegative.code, setNegative.stderr).to.equal(0)
+
+    const get = await runCli(['config', 'get', 'limits.event.retention.maxDays', '--json'], {
+      NOSTR_CONFIG_DIR: configDir,
+    })
+    expect(get.code).to.equal(0)
+    expect(JSON.parse(get.stdout)).to.equal(-1)
+  })
+
+  it('passes a value after -- to config env set', async () => {
+    // config env set writes .env in the working directory, so run it from a temporary one, not the project.
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-env-dash-'))
+
+    const result = await new Promise<CliResult>((resolve, reject) => {
+      const child = spawn(
+        'node',
+        [path.join(projectRoot, 'dist/src/cli/index.js'), 'config', 'env', 'set', 'DB_PASSWORD', '--', '-my-password'],
+        { cwd: workDir, env: process.env, stdio: 'pipe' },
+      )
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString()
+      })
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString()
+      })
+      child.on('error', reject)
+      child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }))
+    })
+
+    expect(result.code, result.stderr).to.equal(0)
+    expect(fs.readFileSync(path.join(workDir, '.env'), 'utf-8')).to.include('DB_PASSWORD=-my-password')
+  })
+
   it('supports config set JSON mode', async () => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-json-'))
 

@@ -81,7 +81,7 @@ const cli = cac('nostream')
 const configSubHelp: Record<string, string> = {
   list: 'Usage: nostream config list',
   get: 'Usage: nostream config get <path>',
-  set: 'Usage: nostream config set <path> <value> [--type inferred|json] [--validate|--no-validate] [--restart]',
+  set: 'Usage: nostream config set <path> <value> [--type inferred|json] [--validate|--no-validate] [--restart]\nPut options first and the value after -- when it starts with -: nostream config set <path> -- -1',
   validate: 'Usage: nostream config validate',
   env: 'Usage: nostream config env <list|get|set|validate> [args] [--show-secrets]',
 }
@@ -89,7 +89,7 @@ const configSubHelp: Record<string, string> = {
 const configEnvSubHelp: Record<string, string> = {
   list: 'Usage: nostream config env list [--show-secrets]',
   get: 'Usage: nostream config env get <key> [--show-secrets]',
-  set: 'Usage: nostream config env set <key> <value>',
+  set: 'Usage: nostream config env set <key> <value>\nPut the value after -- when it starts with -: nostream config env set <key> -- <value>',
   validate: 'Usage: nostream config env validate',
 }
 
@@ -385,9 +385,11 @@ cli
   .option('--json', 'Print machine-readable JSON for read commands')
   .action(
     withErrorBoundary(async (args: unknown, options: unknown) => {
-      const positional = (args as string[]) ?? []
-      const command = positional[0]
       const resolved = options as Record<string, unknown>
+      // cac parses a value that starts with `-` (`-1`, a password like `-abc`) as an option, and keeps what follows
+      // `--` apart from the positional args. Read it back in, so `config set <path> -- -1` sets -1.
+      const positional = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
+      const command = positional[0]
       const json = Boolean(resolved.json)
 
       if (resolved.help && command === 'env') {
