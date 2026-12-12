@@ -92,9 +92,9 @@ verbatim, and eight writers put a finding on a human-facing stream through
 (`crates/nostreamd/src/settings_gate.rs:42`), the CLI's `config validate` and
 `effective_settings`'s failure (`crates/nostream-cli/src/config.rs`), `config set --validate`'s
 rejection list (the same file), the admin's two `tracing` events — the validation warning
-(`crates/nostream-admin/src/state.rs:1140`) and the fallback's fit warning (`:1172`) — the admin
-moderation `AdminError` join (`crates/nostream-admin/src/utils/moderation.rs:104`) and the
-admin's backup-restore refusal
+(`crates/nostream-admin/src/state.rs:1140`) and the fallback's fit warning (`fn log_fit_issue` in
+the same file) — the admin moderation `AdminError` join
+(`crates/nostream-admin/src/utils/moderation.rs:104`) and the admin's backup-restore refusal
 (`crates/nostream-admin/src/controllers/post_settings_restore.rs`). Control, line-separator and
 bidi characters are therefore escaped and a literal backslash is doubled, so a finding renders
 exactly as `Display` would only when the text carries no control, line-separator or bidi
@@ -107,12 +107,12 @@ backup-restore refusal escapes at its one consumer, the admin controller.
 `crates/nostream-config/src/store.rs` still joins the paths below `nostream-storage`, which is
 why the escaping type was not moved and `nostream-config` re-implements no predicate. The admin's
 own error renderers are outside this set and are not closed here: `AdminError` renders verbatim,
-so `with_admin_controller_request_handler.rs:36`, `request_context.rs:42`/`:62` and
-`state.rs:539`'s empty-path-prefix warning log raw, and `Io`'s path and the transparent `Config`
-variant go with them. Escaping that class needs a per-variant decision and is a follow-up; until
-it lands, `AdminState::settings`'s defaults finding is the one payload escaped at its
-construction rather than at a writer (`state.rs:515-520`), and the follow-up replaces that escape
-when it escapes at those writers. The JSON writers are the other layer and are unchanged:
+so `with_admin_controller_request_handler.rs:36`, `request_context.rs:42`/`:62` and state's
+empty-path-prefix warning log raw, and `Io`'s path and the transparent `Config` variant go with
+them. Escaping that class needs a per-variant decision and is a follow-up; until it lands,
+`AdminState::settings`'s defaults finding (the `match fit` arm in `settings`) is the one payload
+escaped at its construction rather than at a writer, and the follow-up replaces that escape when
+it escapes at those writers. The JSON writers are the other layer and are unchanged:
 `validation_failed_body` and `post_settings_validate` keep `path` and `message` as separate
 strings, whose control characters are `serde_json`'s business.
 
