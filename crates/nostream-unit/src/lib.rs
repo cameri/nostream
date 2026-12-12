@@ -356,8 +356,9 @@ pub fn check(
     preview: &Path,
 ) -> Result<Report, Failure> {
     let tests = check_stories(unit, test_lists)?;
-    let (capabilities, warnings) = check_capabilities(unit, source)?;
-    let denials = check_denials(unit, source)?;
+    let sources = load_sources(source)?;
+    let (capabilities, warnings) = check_capabilities(unit, &sources, source)?;
+    let denials = check_denials(unit, &sources)?;
     check_preview(unit, unit_path, preview)?;
 
     Ok(Report {
@@ -421,8 +422,12 @@ fn check_stories(
     Ok(tests)
 }
 
-fn check_capabilities(unit: &Unit, source: &Path) -> Result<(usize, Vec<String>), Failure> {
-    let imports = scan_imports(source)?;
+fn check_capabilities(
+    unit: &Unit,
+    sources: &[SourceFile],
+    source: &Path,
+) -> Result<(usize, Vec<String>), Failure> {
+    let imports = scan_imports(sources);
     let mut warnings = Vec::new();
 
     for (layer, entries) in layers_of(&unit.capabilities) {
@@ -492,21 +497,12 @@ struct Denial {
 /// shortcut: the scan reads the files under `--source` only, so a module pulled in by
 /// `include!` from outside it, or a macro in another crate that expands to the path, is not
 /// seen; upgrade when either form appears in a declared surface's tree.
-fn check_denials(unit: &Unit, source: &Path) -> Result<usize, Failure> {
+fn check_denials(unit: &Unit, sources: &[SourceFile]) -> Result<usize, Failure> {
     if unit.deny.is_empty() {
         return Ok(0);
     }
 
-    let imports = scan_imports(source)?;
-    let mut files = Vec::new();
-
-    if source.is_dir() {
-        collect_rust_files(source, &mut files)?;
-        files.sort();
-    } else {
-        files.push(source.to_path_buf());
-    }
-
+    let imports = scan_imports(sources);
     let mut found = Vec::new();
 
     for deny in &unit.deny {
@@ -522,18 +518,11 @@ fn check_denials(unit: &Unit, source: &Path) -> Result<usize, Failure> {
             }
         }
 
-        for file in &files {
-            let text = fs::read_to_string(file).map_err(|error| {
-                Failure::Invalid(format!("cannot read {}: {error}", file.display()))
-            })?;
-            // The same blanking the import scan uses: a path inside a comment or a
-            // string literal is not an occurrence.
-            let code = imports::blank(&text);
-
-            if let Some(line) = find_path(&code, &deny.path) {
-                let original = text.lines().nth(line - 1).unwrap_or_default();
+        for source in sources {
+            if let Some(line) = find_path(&source.code, &deny.path) {
+                let original = source.text.lines().nth(line - 1).unwrap_or_default();
                 found.push(Denial {
-                    file: file.clone(),
+                    file: source.path.clone(),
                     line,
                     text: original.trim().to_owned(),
                     path: deny.path.clone(),
@@ -831,7 +820,18 @@ fn is_identifier_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || character == '_'
 }
 
-fn scan_imports(source: &Path) -> Result<Vec<Import>, Failure> {
+/// One source file, read once: its text and the text with comments and string contents
+/// blanked, which is the form the import scan and the deny scan both read.
+struct SourceFile {
+    path: PathBuf,
+    text: String,
+    code: String,
+}
+
+/// Every `.rs` under `source` — or `source` itself — read and blanked once, in the walk's
+/// order. `check` calls this once and hands the same text to the import scan and to every
+/// `[[deny]]` entry, so the cost of a check does not grow with the number of entries.
+fn load_sources(source: &Path) -> Result<Vec<SourceFile>, Failure> {
     let mut files = Vec::new();
 
     if source.is_dir() {
@@ -841,17 +841,26 @@ fn scan_imports(source: &Path) -> Result<Vec<Import>, Failure> {
         files.push(source.to_path_buf());
     }
 
+    files
+        .into_iter()
+        .map(|path| {
+            let text = fs::read_to_string(&path).map_err(|error| {
+                Failure::Invalid(format!("cannot read {}: {error}", path.display()))
+            })?;
+            // Comments and string contents are blanked before any scan, so a path that is
+            // not code neither fails a prohibition nor satisfies a declaration.
+            let code = imports::blank(&text);
+            Ok(SourceFile { path, text, code })
+        })
+        .collect()
+}
+
+fn scan_imports(sources: &[SourceFile]) -> Vec<Import> {
     let mut found = Vec::new();
 
-    for file in files {
-        let text = fs::read_to_string(&file).map_err(|error| {
-            Failure::Invalid(format!("cannot read {}: {error}", file.display()))
-        })?;
-        // Comments and string contents are blanked before the scan, so a `use`
-        // that is not code neither fails nor satisfies a declaration.
-        let code = imports::blank(&text);
-        let lines: Vec<&str> = code.lines().collect();
-        let original: Vec<&str> = text.lines().collect();
+    for source in sources {
+        let lines: Vec<&str> = source.code.lines().collect();
+        let original: Vec<&str> = source.text.lines().collect();
         let mut index = 0;
 
         while index < lines.len() {
@@ -893,7 +902,7 @@ fn scan_imports(source: &Path) -> Result<Vec<Import>, Failure> {
                 }
 
                 found.push(Import {
-                    file: file.clone(),
+                    file: source.path.clone(),
                     line: statement_line,
                     text: original_text.clone(),
                     layer: layer_of(&path[0]),
@@ -903,7 +912,7 @@ fn scan_imports(source: &Path) -> Result<Vec<Import>, Failure> {
         }
     }
 
-    Ok(found)
+    found
 }
 
 fn is_internal(root: &str) -> bool {
