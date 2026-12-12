@@ -1,4 +1,4 @@
-import { AdminModerationLimits } from './admin-moderation'
+import { AdminModerationLimits, normalizeModerationIpAddress } from './admin-moderation'
 import { RelayInformationField } from './admin-relay-info'
 import { isHexPubkey } from './nip43-invites'
 
@@ -61,8 +61,11 @@ export const RELAY_INFORMATION_FIELDS: Record<string, RelayInformationField> = {
   changerelayicon: 'icon',
 }
 
+export const IP_METHODS = ['blockip', 'unblockip', 'listblockedips']
+
 export const NIP86_SUPPORTED_METHODS = [
   'supportedmethods',
+  ...IP_METHODS,
   ...Object.keys(PUBKEY_CHANGES),
   ...Object.keys(PUBKEY_LISTS),
   ...Object.keys(KIND_CHANGES),
@@ -131,4 +134,22 @@ export const readRelayInformation = (field: RelayInformationField, params: unkno
   }
 
   return trimmed
+}
+
+export const readIp = (params: unknown[]): string => {
+  const [ip, reason] = params
+
+  if (params.length < 1 || params.length > 2 || typeof ip !== 'string') {
+    throw new InvalidParams('params must be ["<ip-address>", "<optional-reason>"]')
+  }
+
+  if (reason !== undefined && typeof reason !== 'string') {
+    throw new InvalidParams('the reason must be a string')
+  }
+
+  try {
+    return normalizeModerationIpAddress(ip)
+  } catch {
+    throw new InvalidParams('the address must be a valid IPv4 or IPv6 address')
+  }
 }
