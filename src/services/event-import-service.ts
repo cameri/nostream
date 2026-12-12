@@ -254,6 +254,8 @@ export const createEventBatchPersister =
     for (const event of events) {
       if (options.userRepository && isRequestToVanishEvent(event, options.relayUrl)) {
         // The insert trigger would refuse the banned request itself, but only after it had deleted the author's events.
+        // The check is made once, here. A ban of the request that commits after it, while this vanish is being applied,
+        // does not undo the vanish: unbanning does not bring the deleted events back either.
         if (await eventRepository.isEventBanned(event.id)) {
           continue
         }
