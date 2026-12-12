@@ -260,3 +260,25 @@ fn a_denied_call_reports_before_a_stale_preview() {
         "the deny check runs before the preview comparison: {message}"
     );
 }
+
+#[test]
+fn a_walk_call_through_the_validate_module_fails_when_the_module_is_denied() {
+    // The function entry alone does not see `nostream_config::validate::validate_document`:
+    // the segment after the crate is `validate`, not `validate_document`, so a walk call
+    // spelled through the module passes a declaration that denies only the function. That is
+    // why the admin declaration denies both names.
+    let report =
+        run("walk_module_undeclared").expect("the function entry does not cover the module path");
+    assert_eq!(report.denials, 1);
+
+    let message = reason("walk_module_call");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("nostream_config::validate::validate_document"),
+        "{message}"
+    );
+}

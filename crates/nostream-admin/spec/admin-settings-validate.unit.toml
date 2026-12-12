@@ -4,7 +4,9 @@
 # `unit-check` scans the crate's whole `src/` (`--source crates/nostream-admin/src`), so the
 # deny rule below reaches the six doors and the `#[cfg(test)]` caller alike, and every
 # `nostream_config` import the crate has is enumerated: a bare `nostream_config` entry would
-# cover all of them and remove the list's teeth.
+# cover all of them and remove the list's teeth. `db` is enumerated at the same item
+# granularity for the four `nostream_storage` imports the crate has — `db = []` cannot pass,
+# because the capability check classifies every one of them as the db layer.
 [surface]
 name = "admin-settings-validate"
 crate = "nostream-admin"
@@ -36,6 +38,13 @@ config = [
 [[deny]]
 path = "nostream_config::validate_document"
 message = "call nostream_config::validate_document_and_fit instead: every admin door grades the typed schema beside the walk (ADR 0035, D51)"
+
+# The walk has two names, and a deny entry covers one path: the function itself, and the
+# module it is defined in (the bypass a prefix entry cannot catch, because the segments differ
+# at `validate`). Both forms are what a door can regress to.
+[[deny]]
+path = "nostream_config::validate"
+message = "the validate module is the document walk: import nostream_config::validate_document_and_fit from the crate root instead (ADR 0035, D51)"
 
 [[story]]
 name = "a_settings_patch_is_refused_when_the_value_does_not_fit_the_typed_schema"
