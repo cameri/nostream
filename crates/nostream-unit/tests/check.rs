@@ -374,7 +374,7 @@ fn a_split_use_behind_a_visibility_is_still_one_statement() {
 /// whitespace between the parts including a newline inside the restriction, then
 /// `use`. Each row is run twice — the denied path and a permitted neighbour — so a
 /// rule that widens into matching anything fails its own pair.
-const STATEMENT_FORMS: [(&str, &str); 19] = [
+const STATEMENT_FORMS: [(&str, &str); 24] = [
     ("use_below", "use\n"),
     ("use_tab", "use\t"),
     ("pub_use_inline", "pub use "),
@@ -390,10 +390,15 @@ const STATEMENT_FORMS: [(&str, &str); 19] = [
     ("pub_in_tab_inline", "pub(in crate::m)\tuse "),
     ("pub_in_tab_below", "pub(in crate::m)\tuse\n"),
     ("pub_restriction_line_inline", "pub\n(crate) use "),
+    ("pub_restriction_line_below", "pub\n(crate) use\n"),
     ("pub_restriction_below_inline", "pub\n(crate)\nuse "),
+    ("pub_restriction_below_below", "pub\n(crate)\nuse\n"),
     ("pub_paren_break_inline", "pub(\ncrate) use "),
+    ("pub_paren_break_below", "pub(\ncrate) use\n"),
     ("pub_paren_span_inline", "pub(\ncrate\n) use "),
+    ("pub_paren_span_below", "pub(\ncrate\n) use\n"),
     ("pub_in_span_inline", "pub(in\ncrate::m) use "),
+    ("pub_in_span_below", "pub(in\ncrate::m) use\n"),
 ];
 
 #[test]
