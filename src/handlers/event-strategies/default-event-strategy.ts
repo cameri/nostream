@@ -29,7 +29,7 @@ export class DefaultEventStrategy implements IEventStrategy<Event, Promise<void>
         return
       }
 
-      if (!(await this.isStored(event))) {
+      if (!(await this.eventRepository.isEventStored(event.id))) {
         this.webSocket.emit(
           WebSocketAdapterEvent.Message,
           createEventCommandResult(event.id, false, 'error: unable to store event'),
@@ -46,11 +46,5 @@ export class DefaultEventStrategy implements IEventStrategy<Event, Promise<void>
     if (count) {
       this.webSocket.emit(WebSocketAdapterEvent.Broadcast, event)
     }
-  }
-
-  private async isStored(event: Event): Promise<boolean> {
-    const rows = await this.eventRepository.findByFilters([{ ids: [event.id] }])
-
-    return rows.length > 0
   }
 }

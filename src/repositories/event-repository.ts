@@ -587,6 +587,14 @@ export class EventRepository implements IEventRepository {
     return Boolean(row)
   }
 
+  // Read from the master and unfiltered: a replica that is behind, or a report that hides the event from queries, must
+  // not make a stored event look missing.
+  public async isEventStored(id: EventId): Promise<boolean> {
+    const row = await this.masterDbClient('events').select('event_id').where('event_id', toBuffer(id)).first()
+
+    return Boolean(row)
+  }
+
   public async findBannedEvents(): Promise<BannedEvent[]> {
     const rows: { event_id: Buffer; reason: string | null }[] = await this.masterDbClient('banned_events')
       .select('event_id', 'reason')

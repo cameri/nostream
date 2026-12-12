@@ -1239,6 +1239,18 @@ describe('EventRepository', () => {
       expect(replica.queries).to.be.empty
     })
 
+    it('reads whether an event is stored from the primary, without any visibility filter', async () => {
+      const primary = createRecordingKnex()
+      const replica = createRecordingKnex()
+      primary.respondWith([{ event_id: Buffer.from(id, 'hex') }], [])
+      const repo = new EventRepository(primary.db, replica.db)
+
+      expect(await repo.isEventStored(id)).to.equal(true)
+      expect(await repo.isEventStored(id)).to.equal(false)
+      expect(primary.queries[0].sql).to.equal('select "event_id" from "events" where "event_id" = $1 limit $2')
+      expect(replica.queries).to.be.empty
+    })
+
     it('lists the banned ids as hex with their reasons, newest first', async () => {
       const primary = createRecordingKnex()
       primary.respondWith([

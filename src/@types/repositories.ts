@@ -84,6 +84,8 @@ export interface IEventRepository {
   /** Resolves with whether the id was banned. */
   unbanEvent(id: EventId): Promise<boolean>
   isEventBanned(id: EventId): Promise<boolean>
+  /** Whether the events table holds the id, whatever its state (soft-deleted, reported or expired included). */
+  isEventStored(id: EventId): Promise<boolean>
   findBannedEvents(): Promise<BannedEvent[]>
   deleteExpiredAndRetained(options?: EventRetentionOptions): Promise<EventPurgeCounts>
 }
