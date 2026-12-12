@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use nostream_storage::error::EscapedStr;
 
 use crate::controllers::admin_auth_middleware::Session;
 use crate::controllers::admin_json_body_middleware::{JsonBody, invalid_request, restore_filename};
@@ -62,6 +63,12 @@ fn restore_locked(state: &AdminState, filename: &str, remote_address: &str) -> H
                 &serde_json::json!({ "ok": true, "filename": filename }),
             ))
         }
-        Err(error) => Ok(error_message(StatusCode::BAD_REQUEST, &error.to_string())),
+        // The refusal is the rendered `ConfigError` escaped once here, its only writer: the
+        // joined paths carry operator keys, and a newline in one must not survive the decode
+        // (`ConfigError`'s `Display` stays verbatim, ADR 0022 D4, #1473).
+        Err(error) => Ok(error_message(
+            StatusCode::BAD_REQUEST,
+            &EscapedStr(&error.to_string()).to_string(),
+        )),
     }
 }

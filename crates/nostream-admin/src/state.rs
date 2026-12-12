@@ -134,6 +134,10 @@ pub struct AdminRuntime {
     /// The shared limiter (`nostream_relay::limits`), chosen by
     /// `limits.rateLimiter.strategy` and rebuilt when that setting changes (D14).
     limiter: Mutex<LimiterSlot>,
+    /// The last operator fit rendering [`AdminState::settings`] logged (V22). A
+    /// last-rendering cell, not a set: `settings()` runs per request (D8), so this is what
+    /// keeps one non-fitting document from warning on every admin request.
+    fit_log: Mutex<Option<String>>,
     /// The write lock [`AdminState::write`] holds across a settings-mutating route's read →
     /// change → validate → write → audit sequence. The capture's Express handler runs that
     /// sequence synchronously, so two requests cannot interleave; axum runs them
@@ -152,6 +156,7 @@ impl Default for AdminRuntime {
                 MAX_CONCURRENT_LOGIN_VERIFICATIONS,
             )),
             limiter: Mutex::new(LimiterSlot::default()),
+            fit_log: Mutex::new(None),
             settings_write: tokio::sync::Mutex::new(()),
         }
     }
@@ -487,16 +492,28 @@ impl AdminState {
     /// This read blocks the caller's thread, and it is left that way on purpose: every
     /// handler reads the settings, from two small files the page cache holds, and the write
     /// routes that do far more file work run it in [`write`](Self::write) (#1214).
+    ///
+    /// When the operator's document does not fit the typed schema the shipped defaults serve
+    /// instead, and the operator's own finding is logged once per rendering: the line says
+    /// which document is at fault, and that the defaults are what the surface is reading
+    /// (#1473, V21/V22).
     pub fn settings(&self) -> Result<Settings, AdminError> {
         let defaults = self.defaults_document()?;
         let user = self.user_document()?;
         let merged = merge(&defaults, &user);
         log_issues(&validate_merged(&merged, &defaults));
-        if let Ok(settings) = fit(&merged, &defaults) {
-            return Ok(settings);
+        match fit(&merged, &defaults) {
+            Ok(settings) => Ok(settings),
+            Err(issue) => {
+                log_fit_issue(&self.runtime, &issue);
+                fit(&defaults, &defaults).map_err(|issue| {
+                    AdminError::Internal(format!(
+                        "settings do not fit: {}",
+                        EscapedStr(&issue.to_string())
+                    ))
+                })
+            }
         }
-        fit(&defaults, &defaults)
-            .map_err(|issue| AdminError::Internal(format!("settings do not fit: {issue}")))
     }
 
     /// The merged settings document and the defaults it was merged from.
@@ -1124,6 +1141,31 @@ fn log_issues(issues: &[Issue]) {
             "the settings document does not validate"
         );
     }
+}
+
+/// Logs the operator's fit finding when its rendering differs from the last one logged.
+///
+/// `settings()` runs per request (D8), so an unconditional warning would repeat one broken
+/// document on every admin request. The cell holds the last rendering, not a set: a document
+/// that returns to an earlier rendering after another intervened logs again, and two documents
+/// rendering alike log once while adjacent (V22). The compare and the store take the same lock
+/// acquisition, so two concurrent calls with one rendering log once.
+fn log_fit_issue(runtime: &AdminRuntime, issue: &Issue) {
+    let rendered = issue.to_string();
+    {
+        let mut last = runtime
+            .fit_log
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if last.as_deref() == Some(rendered.as_str()) {
+            return;
+        }
+        *last = Some(rendered.clone());
+    }
+    tracing::warn!(
+        issue = %EscapedStr(&rendered),
+        "the settings document does not fit the typed schema; serving the shipped defaults"
+    );
 }
 
 #[cfg(test)]
