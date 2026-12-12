@@ -92,7 +92,7 @@ async fn the_stream_opens_with_the_unavailable_snapshot_and_repeats_it() {
     assert_eq!(snapshot["prometheus"]["available"], false);
     assert!(snapshot["prometheus"]["error"].is_string());
     assert!(snapshot["health"]["database"]["ok"].is_boolean());
-    assert_eq!(snapshot["health"]["redis"]["ok"], false);
+    assert!(snapshot["health"].get("redis").is_none(), "{snapshot}");
     assert!(snapshot["timestamp"].as_u64().unwrap() >= common::NOW_MS);
 
     let second = tokio::time::timeout(interval + Duration::from_secs(1), read_frame(&mut stream))

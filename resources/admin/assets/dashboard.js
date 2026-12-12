@@ -1630,11 +1630,23 @@
       snapshot.health?.database?.ok ? statusLabels.database.healthy : statusLabels.database.fault,
       snapshot.health?.database?.ok ? 'status-ok' : 'status-down',
     )
-    setStatusText(
-      'metric-redis',
-      snapshot.health?.redis?.ok ? statusLabels.redis.healthy : statusLabels.redis.fault,
-      snapshot.health?.redis?.ok ? 'status-ok' : 'status-down',
-    )
+
+    const redisCard = document.getElementById('metric-redis-card')
+    const hasRedis = snapshot.health?.redis != null
+    if (redisCard) {
+      redisCard.classList.toggle('d-none', !hasRedis)
+    }
+    document.querySelectorAll('[data-health-card]').forEach((card) => {
+      card.classList.toggle('col-md-3', hasRedis)
+      card.classList.toggle('col-md-4', !hasRedis)
+    })
+    if (hasRedis) {
+      setStatusText(
+        'metric-redis',
+        snapshot.health.redis.ok ? statusLabels.redis.healthy : statusLabels.redis.fault,
+        snapshot.health.redis.ok ? 'status-ok' : 'status-down',
+      )
+    }
 
     setMetricValue('metric-events-per-second', snapshot.metrics?.eventsPerSecond, 2)
     setMetricValue('metric-events-rejected-per-second', snapshot.metrics?.eventsRejectedPerSecond, 2)

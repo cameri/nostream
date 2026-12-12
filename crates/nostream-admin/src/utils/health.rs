@@ -1,7 +1,8 @@
-//! The health snapshot. Mirrors `src/utils/admin-health.ts`.
+//! The health snapshot. Mirrors `src/utils/admin-health.ts`, omitting the deleted Redis
+//! cache dependency (ADR 0010 D2: the cache is embedded).
 //!
-//! `database` is the store answering a trivial read, within the ping deadline; `redis` is
-//! always `{ok:false}` because the cache is gone (D2). `status` is `ok` only when both are.
+//! `database` is the store answering a trivial read within the ping deadline; `status` is `ok`
+//! when it answers and `degraded` when it does not.
 
 use std::time::Duration;
 
@@ -30,9 +31,7 @@ pub struct HealthSnapshot {
     pub uptime_seconds: u64,
     pub worker: WorkerIdentity,
     pub database: DependencyHealth,
-    pub redis: DependencyHealth,
 }
-
 /// The worker a health snapshot is taken for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkerIdentity {
@@ -59,36 +58,26 @@ pub fn resolve_ping_timeout(configured: Option<&str>) -> Duration {
     }
 }
 
-/// Collects the snapshot: one trivial store read and the (absent) cache.
+/// Collects the snapshot from one trivial store read.
 pub async fn collect(state: &AdminState) -> HealthSnapshot {
     let database = DependencyHealth {
         ok: ping_database(state).await,
     };
-    // The cache is gone (D2), so `redis.ok` is false and the status can never be `ok`: the
-    // capture's rule is `ok` only when both dependencies answer.
-    let redis = DependencyHealth { ok: false };
     let (worker_type, worker_index) = state.worker_identity();
 
     HealthSnapshot {
-        status: if database.ok && redis.ok {
-            "ok"
-        } else {
-            "degraded"
-        },
+        status: if database.ok { "ok" } else { "degraded" },
         uptime_seconds: state.uptime_seconds(),
         worker: WorkerIdentity {
             r#type: worker_type.to_owned(),
             index: worker_index.map(str::to_owned),
         },
         database,
-        redis,
     }
 }
 
 async fn ping_database(state: &AdminState) -> bool {
     // The trivial read: a metadata lookup that returns without scanning the event store.
-    // `redis.ok` is false by construction, so the status is `degraded` either way — the value
-    // this reports is whether the store answers at all.
     let probe = Pubkey::from_byte_array([0u8; 32]);
     match tokio::time::timeout(
         Duration::from_millis(DEFAULT_PING_TIMEOUT_MS),
