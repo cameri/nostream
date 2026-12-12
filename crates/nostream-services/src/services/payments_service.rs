@@ -168,15 +168,21 @@ impl PaymentsService {
         Ok(self.stores.invoices.update_status(id, status).await?)
     }
 
-    /// `confirmInvoice`: the three guards, the confirmation, admission and the outbox row.
+    /// `confirmInvoice`: the three guards, the confirmation, admission, the paid row and the
+    /// membership list.
     ///
-    /// The capture runs the three writes in one `SERIALIZABLE` transaction. Here they are three
-    /// repository calls on either backend: the traits carry no transaction (only
-    /// `PostgresTransaction` does, and LMDB has no counterpart), so a process that stops between
-    /// them leaves the invoice confirmed without the admission or the notification. Each write
-    /// is safe to repeat — confirming a confirmed invoice and admitting an admitted user change
-    /// nothing — so a retry finishes the work, at the cost of a second outbox row. A
-    /// cross-repository transaction on the seam is what would close this (#1206).
+    /// The capture runs the writes in one `SERIALIZABLE` transaction. Here they are repository
+    /// calls on either backend: the traits carry no transaction (only `PostgresTransaction` does,
+    /// and LMDB has no counterpart), so a process that stops between them leaves the earlier ones
+    /// written. Each write is safe to repeat — confirming a confirmed invoice and admitting an
+    /// admitted user change nothing — so a retry finishes the work, at the cost of a second
+    /// outbox row.
+    ///
+    /// The paid row is enqueued **before** the membership list is published. The publish awaits
+    /// five times inside it, and a process that stops at one of those awaits leaves an admission
+    /// whose notification was never written: the invoice has left the pending page, so nothing
+    /// returns to it. A cross-repository transaction on the seam would close what this order does
+    /// not (#1206).
     pub async fn confirm_invoice(&self, invoice: &Invoice) -> Result<(), ServicesError> {
         let Some(confirmed_at) = invoice.confirmed_at else {
             return Err(ServicesError::Payment(
@@ -205,17 +211,16 @@ impl PaymentsService {
         let amount_paid_msats = to_msats(amount_paid, invoice.unit);
         let admission_fee = self.admission_fee(&invoice.pubkey);
 
-        if admission_fee > 0 && amount_paid_msats >= admission_fee {
+        let admits = admission_fee > 0 && amount_paid_msats >= admission_fee;
+
+        if admits {
             self.stores
                 .users
                 .admit_user(&invoice.pubkey, self.now())
                 .await?;
-
-            // The admission this confirm performed changes the member set, so the list is
-            // republished after it — fire-and-forget, as the strategies treat their call.
-            self.membership_list.publish().await;
         }
 
+        // Written before the publish, so a stop inside it cannot cost the notification.
         self.stores
             .notification_outbox
             .enqueue(
@@ -229,6 +234,12 @@ impl PaymentsService {
                 }),
             )
             .await?;
+
+        if admits {
+            // The admission this confirm performed changes the member set, so the list is
+            // republished after it — fire-and-forget, as the strategies treat their call.
+            self.membership_list.publish().await;
+        }
 
         Ok(())
     }
