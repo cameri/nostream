@@ -924,32 +924,34 @@ fn is_internal(root: &str) -> bool {
 /// The rest of a `use` statement that starts on `line`, or `None` when the line
 /// starts no import.
 ///
-/// The rest may be empty: the keyword and its tree may sit on different lines
-/// (`use` on one, `nostream_config::{validate_document};` on the next), which is
-/// valid Rust, and the caller joins the continuation before expanding it.
+/// The visibility is parsed as the grammar Rust defines rather than matched as a
+/// list of spellings: an optional `pub`, an optional parenthesised restriction
+/// whose contents are opaque here (`crate`, `super`, `self`, `in path`), any
+/// whitespace between the parts, then the `use` keyword. The rest may be empty —
+/// the keyword and its tree may sit on different lines — and the caller joins the
+/// continuation before expanding it.
 fn use_statement_start(line: &str) -> Option<&str> {
-    for prefix in [
-        "use",
-        "pub use",
-        "pub(crate) use",
-        "pub(super) use",
-        "pub(self) use",
-    ] {
-        if let Some(rest) = line.strip_prefix(prefix)
-            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            return Some(rest.trim_start());
+    let mut rest = line;
+
+    if let Some(after) = rest.strip_prefix("pub")
+        && (after.is_empty() || after.starts_with(char::is_whitespace) || after.starts_with('('))
+    {
+        rest = after.trim_start();
+
+        if let Some(after) = rest.strip_prefix('(') {
+            // `pub(crate)`, `pub(super)`, `pub(self)`, `pub(in path)`: the
+            // restriction's contents are not interpreted here.
+            rest = &after[after.find(')')? + 1..];
         }
     }
 
-    if let Some(rest) = line.strip_prefix("pub(in ")
-        && let Some((_, after)) = rest.split_once(") use")
-        && (after.is_empty() || after.starts_with(char::is_whitespace))
-    {
-        return Some(after.trim_start());
-    }
+    let rest = rest.trim_start().strip_prefix("use")?;
 
-    None
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        Some(rest.trim_start())
+    } else {
+        None
+    }
 }
 
 fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failure> {

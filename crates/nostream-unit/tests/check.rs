@@ -18,6 +18,10 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn run(name: &str) -> Result<Report, Failure> {
+    run_with_source(name, &fixture(name).join("src/m.rs"))
+}
+
+fn run_with_source(name: &str, source: &Path) -> Result<Report, Failure> {
     let directory = fixture(name);
     let unit = load_unit(&directory.join("unit.toml"))?;
     let lists = BTreeMap::from([(
@@ -29,7 +33,7 @@ fn run(name: &str) -> Result<Report, Failure> {
         &unit,
         &directory.join("unit.toml"),
         &lists,
-        &directory.join("src/m.rs"),
+        source,
         &directory.join("preview.yml"),
     )
 }
@@ -363,4 +367,60 @@ fn a_split_use_behind_a_visibility_is_still_one_statement() {
         .expect("a permitted split behind a visibility is not the walk");
     assert_eq!(report.denials, 1);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+/// Every spelling of the visibility grammar, each with the tree inline and on the
+/// next line: an optional `pub`, an optional parenthesised restriction, any
+/// whitespace between the parts, then `use`. Each row is run twice — the denied
+/// path and a permitted neighbour — so a rule that widens into matching anything
+/// fails its own pair.
+const STATEMENT_FORMS: [(&str, &str); 14] = [
+    ("use_below", "use\n"),
+    ("use_tab", "use\t"),
+    ("pub_use_inline", "pub use "),
+    ("pub_use_below", "pub use\n"),
+    ("pub_crate_inline", "pub(crate) use "),
+    ("pub_crate_below", "pub(crate) use\n"),
+    ("pub_space_crate_inline", "pub (crate) use "),
+    ("pub_space_crate_below", "pub (crate) use\n"),
+    ("pub_in_use_inline", "pub(in crate::m) use "),
+    ("pub_in_use_below", "pub(in crate::m) use\n"),
+    ("pub_in_tight_inline", "pub(in crate::m)use "),
+    ("pub_in_tight_below", "pub(in crate::m)use\n"),
+    ("pub_in_tab_inline", "pub(in crate::m)\tuse "),
+    ("pub_in_tab_below", "pub(in crate::m)\tuse\n"),
+];
+
+#[test]
+fn every_visibility_spelling_is_read_in_both_tree_positions() {
+    // The fixture's declaration is fixed; only the source varies, written under
+    // Cargo's per-target scratch directory so the row table is the whole matrix.
+    // Every row is reported, not just the first, so one run names each spelling a
+    // predicate misses.
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("statement_forms");
+    let mut failures = Vec::new();
+
+    for (label, opening) in STATEMENT_FORMS {
+        for (side, item) in [("denied", "validate_document"), ("permitted", "merge")] {
+            let source = scratch.join(label).join(side).join("m.rs");
+            std::fs::create_dir_all(source.parent().expect("a scratch parent"))
+                .expect("a scratch directory");
+            std::fs::write(
+                &source,
+                format!("{opening}nostream_config::{{{item}}};\n\npub fn s() {{}}\n"),
+            )
+            .expect("the scratch source");
+
+            match (run_with_source("statement_forms", &source), side) {
+                (Err(Failure::Check(message)), "denied")
+                    if message
+                        .contains("forbidden path \"nostream_config::validate_document\"")
+                        && message.contains("m.rs:1") => {}
+                (Ok(report), "permitted") if report.denials == 1 && report.warnings.is_empty() => {}
+                (other, _) => failures.push(format!("{label} {side}: {other:?}")),
+            }
+        }
+    }
+
+    assert!(failures.is_empty(), "{failures:#?}");
 }
