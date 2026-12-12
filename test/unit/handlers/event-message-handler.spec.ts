@@ -80,7 +80,7 @@ describe('EventMessageHandler', () => {
       canAcceptEventStub = sandbox.stub(EventMessageHandler.prototype, 'canAcceptEvent' as any)
       isEventValidStub = sandbox.stub(EventMessageHandler.prototype, 'isEventValid' as any)
       isUserAdmitted = sandbox.stub(EventMessageHandler.prototype, 'isUserAdmitted' as any)
-      eventRepository = {} as any
+      eventRepository = { isEventBanned: sandbox.stub().resolves(false) } as any
       userRepository = {
         isVanished: sandbox.stub().resolves(false),
       } as any
@@ -239,6 +239,38 @@ describe('EventMessageHandler', () => {
       expect(onMessageSpy).not.to.have.been.calledOnceWithExactly()
       expect(strategyFactoryStub).to.have.been.calledOnceWithExactly([event, webSocket])
       expect(strategyExecuteStub).not.to.have.been.called
+    })
+
+    it('rejects a banned event without creating the strategy', async () => {
+      isEventValidStub.returns(undefined)
+      canAcceptEventStub.returns(undefined)
+      eventRepository.isEventBanned.resolves(true)
+
+      await handler.handleMessage(message)
+
+      expect(onMessageSpy).to.have.been.calledOnceWithExactly([
+        MessageType.OK,
+        event.id,
+        false,
+        'blocked: this event has been banned by the relay',
+      ])
+      expect(strategyFactoryStub).not.to.have.been.called
+    })
+
+    it('does not store the event when it cannot be checked against the bans', async () => {
+      isEventValidStub.returns(undefined)
+      canAcceptEventStub.returns(undefined)
+      eventRepository.isEventBanned.rejects(new Error('database is down'))
+
+      await handler.handleMessage(message)
+
+      expect(onMessageSpy).to.have.been.calledOnceWithExactly([
+        MessageType.OK,
+        event.id,
+        false,
+        'error: unable to process event',
+      ])
+      expect(strategyFactoryStub).not.to.have.been.called
     })
 
     it('calls strategy with event', async () => {
@@ -1083,6 +1115,38 @@ describe('EventMessageHandler', () => {
     let eventLimits: EventLimits
     let settings: Settings
     let rateLimiterHitStub: SinonStub
+  describe('isBannedEvent', () => {
+    let isEventBanned: SinonStub
+
+    beforeEach(() => {
+      isEventBanned = sandbox.stub()
+      handler = new EventMessageHandler(
+        {} as any,
+        () => null,
+        { isEventBanned } as any,
+        userRepository,
+        () => ({ info: { relay_url: 'relay_url' } }) as any,
+        {} as any,
+        { hasKey: async () => false, setKey: async () => true } as any,
+        () => ({ hit: async () => ({ limited: false }) }),
+        {} as any,
+      )
+    })
+
+    it('refuses an event the relay banned', async () => {
+      isEventBanned.resolves(true)
+
+      expect(await (handler as any).isBannedEvent(event)).to.equal('blocked: this event has been banned by the relay')
+      expect(isEventBanned).to.have.been.calledOnceWithExactly(event.id)
+    })
+
+    it('lets an event that is not banned through', async () => {
+      isEventBanned.resolves(false)
+
+      expect(await (handler as any).isBannedEvent(event)).to.be.undefined
+    })
+  })
+
     let userRepository: IUserRepository
     let getClientAddressStub: Sinon.SinonStub
     let webSocket: IWebSocketAdapter

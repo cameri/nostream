@@ -1,10 +1,12 @@
 import { expect } from 'chai'
 
 import {
+  EVENT_METHODS,
   InvalidParams,
   NIP86_SUPPORTED_METHODS,
   PUBKEY_CHANGES,
   PUBKEY_LISTS,
+  readEventId,
   readPubkey,
 } from '../../../src/utils/nip86-methods'
 
@@ -61,8 +63,28 @@ describe('NIP-86 methods', () => {
   it('lists the methods it serves', () => {
     expect(NIP86_SUPPORTED_METHODS).to.deep.equal([
       'supportedmethods',
+      ...EVENT_METHODS,
       ...Object.keys(PUBKEY_CHANGES),
       ...Object.keys(PUBKEY_LISTS),
     ])
+  })
+
+  describe('readEventId', () => {
+    const ID = 'cd'.repeat(32)
+
+    it('reads an id and an optional reason, lowercasing the id', () => {
+      expect(readEventId([ID.toUpperCase(), 'spam'])).to.deep.equal({ id: ID, reason: 'spam' })
+      expect(readEventId([ID])).to.deep.equal({ id: ID, reason: undefined })
+    })
+
+    it('refuses what is not a 64 character hex id', () => {
+      for (const params of [[], ['abc'], ['z'.repeat(64)], [1], [ID, 'a', 'b']]) {
+        expect(() => readEventId(params)).to.throw(InvalidParams)
+      }
+    })
+
+    it('refuses a reason that is not a string', () => {
+      expect(() => readEventId([ID, 5])).to.throw(InvalidParams, 'the reason must be a string')
+    })
   })
 })
