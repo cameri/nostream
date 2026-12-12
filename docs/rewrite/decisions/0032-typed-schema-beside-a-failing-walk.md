@@ -90,7 +90,8 @@ list's length) are untouched.
 
 The admin API is not converted. Five call sites use `validate_document` alone:
 `crates/nostream-admin/src/controllers/post_settings_validate.rs:21`
-(`POST /admin/settings/validate`), `crates/nostream-admin/src/state.rs:1084`,
+(`POST /admin/settings/validate`), `crates/nostream-admin/src/state.rs:1136` (re-targeted by
+the lines #1473 adds above it),
 `crates/nostream-admin/src/controllers/patch_settings.rs:154`,
 `crates/nostream-admin/src/controllers/patch_notifications.rs:58` and
 `crates/nostream-admin/src/utils/moderation.rs:412`. Three of them are **write paths** that
