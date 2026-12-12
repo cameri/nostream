@@ -4,16 +4,19 @@ use std::fmt;
 
 /// One validation finding: a dot-path into the settings document and the capture's message.
 ///
-/// `Display` renders `{path}: {message}` **verbatim**, with no escaping. Five writers put a
+/// `Display` renders `{path}: {message}` **verbatim**, with no escaping. Eight writers put a
 /// finding on a human-facing stream through `nostream_storage::error::EscapedStr` instead — the
-/// gate's report and `nostreamd --check`, `nostream-cli config validate`, the admin validation
-/// log (`nostream_admin::state`), the admin moderation error and the MCP credential path — so one
-/// finding occupies one physical line whatever bytes the document's key or message carry. That
-/// set is not every writer: `effective_settings`'s error, `config set --validate` and the
-/// backup-restore refusal still render raw (a follow-up). JSON writers are the other layer: they
-/// keep `path` and `message` as separate fields and let `serde_json` escape them. The escaped
-/// rendering equals `Display` only when the text carries no control, line-separator or bidi
-/// character **and no backslash**, which is doubled.
+/// gate's report and `nostreamd --check`, `nostream-cli config validate` and
+/// `effective_settings`'s failure, `config set --validate`'s rejection list, the admin validation
+/// log (`nostream_admin::state`), the admin moderation error, the MCP credential path and the
+/// admin's backup-restore refusal — so one finding occupies one physical line whatever bytes the
+/// document's key or message carry. That set is not every writer: the admin's `AdminError`
+/// renderers still log a `ConfigError` raw (`with_admin_controller_request_handler.rs:36`,
+/// `request_context.rs:42`/`:62` and `state.rs:533`'s empty-path-prefix warning; the follow-up
+/// issue #1473 cuts). JSON writers are the other layer: they keep `path` and `message` as
+/// separate fields and let `serde_json` escape them. The escaped rendering equals `Display` only
+/// when the text carries no control, line-separator or bidi character **and no backslash**, which
+/// is doubled.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Issue {
     /// The dot-path of the offending value (`a.b[0].c`; `$` for the document root).
@@ -35,5 +38,31 @@ impl Issue {
 impl fmt::Display for Issue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.path, self.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ConfigError;
+
+    /// Both renderers stay verbatim: escaping belongs at each writer, so a fix that escapes
+    /// inside `Display` would double every writer that already escapes and break the capture's
+    /// byte-identical messages (ADR 0022 D4, #1473).
+    #[test]
+    fn issue_and_config_error_displays_stay_raw() {
+        let issue = Issue::new("a", "b\nc").to_string();
+        assert!(
+            issue.contains('\n'),
+            "the issue keeps a real newline: {issue:?}"
+        );
+        let error = ConfigError::BackupInvalid {
+            paths: "a\nb".to_owned(),
+        }
+        .to_string();
+        assert!(
+            error.contains('\n'),
+            "the backup refusal keeps a real newline: {error:?}"
+        );
     }
 }
