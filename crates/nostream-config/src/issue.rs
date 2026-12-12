@@ -13,10 +13,12 @@ use std::fmt;
 /// document's key or message carry. That set is not every writer: the admin's `AdminError`
 /// renderers still log raw (`with_admin_controller_request_handler.rs:36`, `request_context.rs:42`
 /// /`:62` and `state.rs:539`'s empty-path-prefix warning), a class ADR 0022 D4 hands to a
-/// follow-up — every `AdminError` variant, `Io`'s path and the transparent `Config` variant — and
-/// `AdminState::settings`'s defaults finding is the one payload escaped at its construction while
-/// those writers stay raw (`state.rs:518`, ADR 0022 D4). Path escapes are a different set:
-/// `EscapedPath` escapes the name of a file, not a finding
+/// follow-up — every `AdminError` variant, `Io`'s path and the transparent `Config` variant.
+/// Two payloads are escaped at their construction while those writers stay raw, and the
+/// follow-up replaces both: `AdminState::settings`'s defaults finding (`state.rs:518`) and the
+/// moderation join that becomes `AdminError::Invalid`
+/// (`crates/nostream-admin/src/utils/moderation.rs:105`, ADR 0022 D4). Path escapes are a
+/// different set: `EscapedPath` escapes the name of a file, not a finding
 /// (`crates/nostream-mcp/src/credential.rs:227`). JSON writers are the other layer: they keep
 /// `path` and `message` as separate fields and let `serde_json` escape them. The escaped
 /// rendering equals `Display` only when the text carries no control, line-separator or bidi
