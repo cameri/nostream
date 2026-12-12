@@ -19,8 +19,8 @@
 use std::path::Path;
 
 use nostream_config::settings::{
-    AdaptivePowSettings, EventIdLimits, EventLimits, FeeSchedule, Settings, SubscriptionPlan,
-    WotPowThreshold,
+    AdaptivePowSettings, EventIdLimits, EventLimits, FeeSchedule, PeeringScope, PeeringSettings,
+    PeeringTerm, Settings, SubscriptionPlan, WotPowThreshold,
 };
 use nostream_core::constants::SUPPORTED_NIPS;
 use nostream_core::{Kind, KindSelector, Pubkey, SettingsPubkey};
@@ -83,12 +83,13 @@ fn the_key_set_is_the_decided_one() {
             "fees",
             "limitation",
             "name",
+            "peering",
             "pubkey",
             "software",
             "supported_nips",
             "version",
         ],
-        "the nine always-present keys: {document}"
+        "the ten always-present keys: {document}"
     );
 
     let mut supplied = minimal();
@@ -104,12 +105,7 @@ fn the_key_set_is_the_decided_one() {
         );
     }
 
-    for key in [
-        "supported_nip_extensions",
-        "supported_mips",
-        "payments_url",
-        "peering",
-    ] {
+    for key in ["supported_nip_extensions", "supported_mips", "payments_url"] {
         assert!(document.get(key).is_none(), "{key} is dropped: {document}");
     }
     for key in ["max_event_tags", "min_prefix"] {
@@ -610,31 +606,153 @@ fn fees_reports_enabled_schedules_in_msats() {
     );
 }
 
-/// The document's `self` is the published identity and nothing else (R11): the key the caller
-/// resolved from a fresh status document wins over `info.self`, and with no key — no fresh
-/// document — `self` is absent however the settings read.
 #[test]
-fn self_is_the_published_identity_or_absent() {
+fn peering_disabled_is_exactly_enabled_false() {
+    let mut settings = minimal();
+    // A half-configured section must not read as an offer.
+    settings.peering = Some(PeeringSettings {
+        enabled: false,
+        contact: Some("mailto:ops@example.com".to_owned()),
+        endpoint: Some("wss://relay.example.com".to_owned()),
+        min_request_pow_difficulty: Some(8),
+        scopes: vec![PeeringScope {
+            kinds: vec![KindSelector::Single(Kind(1))],
+            since: None,
+            until: None,
+            window_seconds: None,
+        }],
+        terms: vec![PeeringTerm {
+            amount: 1_000,
+            unit: "msats".to_owned(),
+            period: 2_592_000,
+        }],
+        peers: Vec::new(),
+    });
+
+    let document = value(&settings, "0.1.0", None);
+    assert_eq!(document["peering"], json!({ "enabled": false }));
+}
+
+#[test]
+fn peering_enabled_carries_scopes_terms_and_the_pow_floor() {
+    let mut settings = minimal();
+    settings.peering = Some(PeeringSettings {
+        enabled: true,
+        contact: Some("  mailto:ops@example.com  ".to_owned()),
+        endpoint: Some("  wss://relay.example.com  ".to_owned()),
+        min_request_pow_difficulty: Some(8),
+        scopes: vec![
+            PeeringScope {
+                kinds: vec![
+                    KindSelector::Single(Kind(1)),
+                    KindSelector::Range([Kind(0), Kind(9999)]),
+                ],
+                since: None,
+                until: None,
+                window_seconds: Some(3_600),
+            },
+            PeeringScope {
+                kinds: vec![KindSelector::Single(Kind(6))],
+                since: Some(1_700_000_000),
+                until: Some(1_800_000_000),
+                window_seconds: None,
+            },
+        ],
+        terms: vec![PeeringTerm {
+            amount: 1_000,
+            unit: "msats".to_owned(),
+            period: 2_592_000,
+        }],
+        peers: Vec::new(),
+    });
+
+    let document = value(&settings, "0.1.0", None);
+    assert_eq!(
+        document["peering"],
+        json!({
+            "enabled": true,
+            "contact": "mailto:ops@example.com",
+            "endpoint": "wss://relay.example.com",
+            "min_pow_difficulty": 8,
+            "scopes": [
+                { "kinds": [1, [0, 9999]], "window_seconds": 3600 },
+                { "kinds": [6], "since": 1700000000, "until": 1800000000 }
+            ],
+            "terms": [
+                { "amount": 1000, "unit": "msats", "period": 2592000 }
+            ]
+        })
+    );
+}
+
+#[test]
+fn peering_enabled_keeps_an_empty_terms_list() {
+    let mut settings = minimal();
+    settings.peering = Some(PeeringSettings {
+        enabled: true,
+        contact: Some("mailto:ops@example.com".to_owned()),
+        endpoint: Some("wss://relay.example.com".to_owned()),
+        min_request_pow_difficulty: None,
+        scopes: vec![PeeringScope {
+            kinds: vec![KindSelector::Single(Kind(1))],
+            since: None,
+            until: None,
+            window_seconds: None,
+        }],
+        terms: Vec::new(),
+        peers: Vec::new(),
+    });
+
+    let document = value(&settings, "0.1.0", None);
+    assert_eq!(document["peering"]["min_pow_difficulty"], json!(0));
+    assert_eq!(document["peering"]["terms"], json!([]));
+}
+
+/// `resolve_self`: the status/signing key wins, then a parsable `info.self`, then a parsable
+/// `info.pubkey`; nothing that does not parse stands in for the relay's own key.
+#[test]
+fn self_is_resolved_from_the_status_key_then_the_configuration() {
     let published: Pubkey = OTHER.parse().unwrap();
+    let configured: Pubkey = HEX.parse().unwrap();
 
     let mut settings = minimal();
     settings.info.self_ = Some(HEX.to_owned());
+    settings.info.pubkey = NPUB.to_owned();
+
     assert_eq!(
-        value(&settings, "0.1.0", Some(published))["self"],
-        json!(OTHER),
-        "the published key wins over a configured one: the document is the relay's own word"
+        nip11::resolve_self(&settings, Some(published)),
+        Some(published),
+        "the status/signing key wins over the configured values"
     );
 
-    assert!(
-        value(&settings, "0.1.0", None).get("self").is_none(),
-        "no published key, no identity — the configured `info.self` does not stand in for it"
+    assert_eq!(
+        nip11::resolve_self(&settings, None),
+        Some(configured),
+        "a parsable info.self is the next source"
     );
 
     settings.info.self_ = None;
     assert_eq!(
-        value(&settings, "0.1.0", Some(published))["self"],
+        nip11::resolve_self(&settings, None),
+        Some(configured),
+        "a parsable info.pubkey (an npub decoded to hex) is the last source"
+    );
+
+    settings.info.pubkey = "replace-with-your-pubkey-in-hex".to_owned();
+    assert_eq!(
+        nip11::resolve_self(&settings, None),
+        None,
+        "nothing that parses means no self"
+    );
+
+    assert_eq!(
+        value(
+            &settings,
+            "0.1.0",
+            nip11::resolve_self(&settings, Some(published))
+        )["self"],
         json!(OTHER),
-        "the published key is the x-only hex `info.self` uses"
+        "the resolved key is what the document carries"
     );
 }
 

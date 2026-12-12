@@ -17,12 +17,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use nostream_admin::{AdminState, GrafanaSettings, PrometheusMetrics};
+use nostream_config::settings::Settings;
+use nostream_core::Pubkey;
 use nostream_core::lifecycle::ShutdownState;
 use nostream_relay::connection_cap::ConnectionCap;
 use nostream_relay::metrics::RelayMetrics;
+use nostream_relay::nip11;
 
 use crate::DaemonError;
 
@@ -33,10 +40,148 @@ pub struct AdminHttp {
 }
 
 impl AdminHttp {
-    /// Wraps a built router.
-    pub fn new(router: Router) -> Arc<Self> {
+    /// Wraps a built router and puts the NIP-11 document in front of it.
+    ///
+    /// The document answers on the public root before the admin gate runs, so it is reachable
+    /// with `admin.enabled: false`. Every other request continues to the admin router.
+    pub fn new(
+        router: Router,
+        state: Arc<AdminState>,
+        settings: Arc<Settings>,
+        relay_pubkey: Option<Pubkey>,
+    ) -> Arc<Self> {
+        let path_prefix =
+            nostream_admin::utils::http::path_prefix_from_relay_url(&settings.info.relay_url);
+        let router = router.layer(middleware::from_fn_with_state(
+            Nip11State {
+                state,
+                settings,
+                path_prefix,
+                relay_pubkey,
+            },
+            nip11_middleware,
+        ));
         Arc::new(Self { router })
     }
+}
+
+/// The state the NIP-11 middleware reads: the daemon's **running** settings (the ones every
+/// relay handler enforces, not `AdminState::settings()`'s per-request reread), the admin state
+/// (paths and clock), the mount prefix and the daemon's signing key.
+#[derive(Clone)]
+struct Nip11State {
+    state: Arc<AdminState>,
+    settings: Arc<Settings>,
+    path_prefix: String,
+    relay_pubkey: Option<Pubkey>,
+}
+
+/// Serves the NIP-11 document at the public root before the admin surface runs.
+///
+/// The document is rebuilt per request: `peering`, `fees` and `self` follow the current
+/// settings/status, and `limitation` follows the same settings the handlers enforce, so the
+/// advertised bounds cannot drift from the enforced ones.
+async fn nip11_middleware(
+    State(nip11): State<Nip11State>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !is_nip11_request(&request, &nip11) {
+        return next.run(request).await;
+    }
+
+    if request.method() == Method::OPTIONS {
+        return with_cors(StatusCode::NO_CONTENT.into_response());
+    }
+
+    // The status document's key is authoritative while it is fresh; otherwise the daemon's
+    // own signing key is. `resolve_self` keeps a parsable `info.self`/`info.pubkey` as the
+    // last resort, matching the capture.
+    let status_pubkey =
+        nostream_admin::utils::status::read(nip11.state.paths(), nip11.state.clock().now_ms())
+            .ok()
+            .and_then(|published| published.document.relay_pubkey);
+    let self_pubkey = nip11::resolve_self(&nip11.settings, status_pubkey.or(nip11.relay_pubkey));
+    let document = nip11::document(&nip11.settings, env!("CARGO_PKG_VERSION"), self_pubkey);
+
+    let mut response = axum::Json(document).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/nostr+json"),
+    );
+    with_cors(response)
+}
+
+/// Whether the request is the NIP-11 probe: the public root, a GET/OPTIONS, and — for GET —
+/// an explicit `application/nostr+json` accept token with a positive quality. A browser
+/// preflight carries `Accept: */*`, so OPTIONS is accepted on the root without the token.
+fn is_nip11_request(request: &Request, nip11: &Nip11State) -> bool {
+    let get = request.method() == Method::GET;
+    let options = request.method() == Method::OPTIONS;
+    if !get && !options {
+        return false;
+    }
+    if !is_root_path(request.uri().path(), &nip11.path_prefix) {
+        return false;
+    }
+
+    options || has_nostr_json_accept(request.headers())
+}
+
+/// The public root, with or without the configured mount prefix.
+fn is_root_path(path: &str, prefix: &str) -> bool {
+    if path == "/" {
+        return true;
+    }
+    if prefix.is_empty() {
+        return false;
+    }
+    path == prefix || path == format!("{prefix}/")
+}
+
+/// `hasExplicitNostrJsonAcceptHeader`: any `application/nostr+json` token with `q > 0`
+/// (or no `q`) across every `Accept` header value.
+fn has_nostr_json_accept(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .any(|value| value.to_str().is_ok_and(accepts_nostr_json))
+}
+
+/// Whether one `Accept` value carries an acceptable `application/nostr+json` token.
+fn accepts_nostr_json(value: &str) -> bool {
+    value.split(',').any(|token| {
+        let mut parts = token.split(';');
+        let media = parts.next().unwrap_or_default().trim();
+        if !media.eq_ignore_ascii_case("application/nostr+json") {
+            return false;
+        }
+        parts.all(|parameter| {
+            let parameter = parameter.trim().to_ascii_lowercase();
+            let Some(raw) = parameter.strip_prefix("q=") else {
+                return true;
+            };
+            raw.parse::<f32>().is_ok_and(|quality| quality > 0.0)
+        })
+    })
+}
+
+/// The CORS set the capture sends with the document and the preflight.
+fn with_cors(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, OPTIONS"),
+    );
+    response
 }
 
 impl nostream_relay::dispatch::HttpFallback for AdminHttp {
@@ -298,5 +443,40 @@ mod tests {
                 "{value:?} must not enable the endpoint"
             );
         }
+    }
+
+    /// `hasExplicitNostrJsonAcceptHeader`: an explicit media type with a positive quality.
+    #[test]
+    fn the_nip11_accept_probe_matches_the_capture() {
+        let accept = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT, HeaderValue::from_static(value));
+            headers
+        };
+
+        assert!(has_nostr_json_accept(&accept("application/nostr+json")));
+        assert!(has_nostr_json_accept(&accept(
+            "text/html, application/nostr+json;q=0.8"
+        )));
+        assert!(has_nostr_json_accept(&accept(
+            "application/nostr+json; q=1"
+        )));
+        assert!(!has_nostr_json_accept(&accept(
+            "application/nostr+json;q=0"
+        )));
+        assert!(!has_nostr_json_accept(&accept("text/html")));
+        assert!(!has_nostr_json_accept(&accept(
+            "application/nostr+json;q=nope"
+        )));
+        assert!(!has_nostr_json_accept(&HeaderMap::new()));
+
+        // Repeated `Accept` headers are combined, as the capture's helper does.
+        let mut repeated = HeaderMap::new();
+        repeated.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+        repeated.append(
+            header::ACCEPT,
+            HeaderValue::from_static("application/nostr+json"),
+        );
+        assert!(has_nostr_json_accept(&repeated));
     }
 }

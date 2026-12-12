@@ -119,10 +119,10 @@ The rule where the capture and an `11.md`-less extension disagree is **advertise
 enforces**.
 
 Kept, with their sources: `name`, `description`, `contact` (`Info`); `banner`, `icon`,
-`terms_of_service` when set; `pubkey` as hex (an `npub1…` decoded, as the capture does); `self`
-when the published document names one (its `relayPubkey`, and nothing else — a settings value or
-the answering process's environment would be a key the relay may not sign with, so with no fresh
-document `self` is absent); `supported_nips`; `software` (the workspace repository,
+`terms_of_service` when set; `pubkey` as hex (an `npub1…` decoded, as the capture does); `self`,
+resolved by the caller — the fresh status document's `relayPubkey`, then the relay's signing key,
+then a parsable `info.self`, then a parsable `info.pubkey` (#1459; the builder never derives a
+key of its own); `supported_nips`; `software` (the workspace repository,
 `env!("CARGO_PKG_REPOSITORY")`); `version` (the caller's);
 `limitation.max_message_length` (the transport's own `max_payload_size`); the five client limits
 and `max_content_length` when set and, for the client limits, non-zero (`0` means "no cap" to the
@@ -135,18 +135,25 @@ to nobody here and is not advertised;
 `auth_required` as the literal `false` (the capture's deliberate split: publish-only AUTH is
 `restricted_writes`); `payment_required` when payments are configured; `created_at_lower_limit`
 and `created_at_upper_limit` when set; `default_limit` (`nostream_storage::DEFAULT_PAGE_ROWS`);
-`restricted_writes`; `search_supported`; `fees.admission` and `fees.publication`.
+`restricted_writes`; `search_supported`; `fees.admission` and `fees.publication`; and
+`peering`, built from the `peering` settings block (disabled is exactly
+`{"enabled": false}`; enabled carries the trimmed contact/endpoint, the proof-of-work floor,
+scopes and terms).
 
-The seven drops, with their reasons:
+The six drops, with their reasons:
 
 | key | why it is dropped |
 |---|---|
 | `supported_nip_extensions`, `supported_mips` | no Rust source at all (the capture's `package.json` is the only place they exist), and neither name is in `11.md` |
 | `payments_url` | the route it names does not exist: `crates/nostream-admin/src/routes/` registers no `invoices` route, and D1 keeps a public HTTP surface shut |
-| `peering` | no Rust code serves peer feeds; `peering` appears only in the settings type and the validator |
 | `limitation.min_prefix` | `min_prefix_length` is read nowhere in `crates`; the wire's floor is the fixed 4 of `validate_prefixes`, and `nip-parity.md` item 8 already records that it is not advertised |
 | `limitation.max_event_tags` | no Rust constant and no admission check anywhere; the audit's own rule is to enforce it or not advertise it |
 | `fees.subscription` | no invoice route and no subscription enforcement; it lands with them |
+
+**Amended by #1459:** `peering` is no longer dropped. The builder projects it from the
+`peering` settings block, and the daemon serves the document on the public listener through the
+NIP-11 middleware in front of the admin router (reachable with `admin.enabled: false`). An empty
+terms list is the settlement-free case and is serialized as `[]`.
 
 `nostream-cli info` does **not** adopt the builder: its output is pinned byte for byte and
 carries no NIP-11 document, so sharing the builder would buy nothing and risk the pin. The
@@ -177,11 +184,11 @@ whitelist or blacklist; a non-empty kind whitelist or blacklist.
 
 The capture's **subscription arm is not ported**, because nothing in the rewrite enforces
 subscriptions: a configured plan does not make `restricted_writes` true. For the same reason
-`fees.subscription`, `payments_url` and `peering` stay out (D4): each describes a surface or an
+`fees.subscription` and `payments_url` stay out (D4): each describes a surface or an
 enforcement this relay does not have.
 
 **Cost:** an operator who configured subscription plans sees a document that does not mention
-them. When the invoice routes and subscription enforcement land, all four arrive together.
+them. When the invoice routes and subscription enforcement land, all three arrive together.
 
 ### D7 — The shapes are the console's, not the CLI's
 
