@@ -12,11 +12,11 @@ use std::fmt;
 /// admin's backup-restore refusal — so one finding occupies one physical line whatever bytes the
 /// document's key or message carry. That set is not every writer: the admin's `AdminError`
 /// renderers still log a `ConfigError` raw (`with_admin_controller_request_handler.rs:36`,
-/// `request_context.rs:42`/`:62` and `state.rs:533`'s empty-path-prefix warning; the follow-up
-/// issue #1473 cuts). JSON writers are the other layer: they keep `path` and `message` as
-/// separate fields and let `serde_json` escape them. The escaped rendering equals `Display` only
-/// when the text carries no control, line-separator or bidi character **and no backslash**, which
-/// is doubled.
+/// `request_context.rs:42`/`:62` and `state.rs:533`'s empty-path-prefix warning), carried by the
+/// follow-up issue this record names. JSON writers are the other layer: they keep `path` and
+/// `message` as separate fields and let `serde_json` escape them. The escaped rendering equals
+/// `Display` only when the text carries no control, line-separator or bidi character **and no
+/// backslash**, which is doubled.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Issue {
     /// The dot-path of the offending value (`a.b[0].c`; `$` for the document root).
