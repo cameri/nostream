@@ -188,6 +188,10 @@ fn char_literal_end(characters: &[char], start: usize) -> Option<usize> {
 /// every script counts, so `targeté` is one identifier rather than `target`, while a
 /// combining mark or a letterlike symbol that is XID_Continue but not alphanumeric is
 /// read as a boundary — ADR 0035 D52 states that residual.
+///
+/// shortcut: XID_Start/XID_Continue is approximated by `char::is_alphanumeric` or `_`,
+/// because the workspace adds no crate for the tables; upgrade when a declared
+/// surface spells an identifier with a combining mark or a letterlike XID character.
 pub fn is_identifier_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
