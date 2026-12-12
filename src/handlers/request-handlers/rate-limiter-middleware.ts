@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express'
 import { createLogger } from '../../factories/logger-factory'
 import { createSettings } from '../../factories/settings-factory'
+import { isIpBlocked } from '../../utils/ip-block'
 import { getRemoteAddress, redactHeaders } from '../../utils/http'
 import { rateLimiterFactory } from '../../factories/rate-limiter-factory'
 import { Settings } from '../../@types/settings'
@@ -13,6 +14,13 @@ export const rateLimiterMiddleware = async (request: Request, response: Response
   const clientAddress = getRemoteAddress(request, currentSettings).split(',')[0]
 
   logger('request received from %s: %o', clientAddress, redactHeaders(request.headers))
+
+  if (isIpBlocked(clientAddress, currentSettings)) {
+    logger('request refused from blocked address %s', clientAddress)
+    response.destroy()
+
+    return
+  }
 
   if (await isRateLimited(clientAddress, currentSettings)) {
     response.destroy()

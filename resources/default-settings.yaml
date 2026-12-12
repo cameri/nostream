@@ -343,6 +343,8 @@ limits:
       - "::1"
       - "10.10.10.1"
       - "::ffff:10.10.10.1"
+    # Addresses that cannot open a connection or make an HTTP request. An address in ipWhitelist is never refused.
+    ipBlacklist: []
   event:
     retention:
       maxDays: -1

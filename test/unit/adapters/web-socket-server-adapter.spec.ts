@@ -524,6 +524,33 @@ describe('WebSocketServerAdapter', () => {
       expect(createWebSocketAdapter).not.to.have.been.called
     })
 
+    it('terminates a connection from a blocked address before any rate limit is spent', async () => {
+      adapter = new WebSocketServerAdapter(
+        webServer,
+        webSocketServer,
+        createWebSocketAdapter,
+        () =>
+          ({
+            network: { remoteIpHeader: '' },
+            limits: { connection: { rateLimits: [], ipBlacklist: ['203.0.113.7'] } },
+          }) as any,
+      )
+
+      // The adapter built above registered last.
+      const connectionCall = webSocketServer.on
+        .getCalls()
+        .filter((call: any) => call.args[0] === WebSocketServerAdapterEvent.Connection)
+        .pop()
+      const onConnection = connectionCall.args[1]
+
+      const mockClient = createMockClient()
+      await onConnection(mockClient, { headers: {}, socket: { remoteAddress: '203.0.113.7' } })
+
+      expect(mockClient.terminate).to.have.been.calledOnce
+      expect(isRateLimitedStub).not.to.have.been.called
+      expect(createWebSocketAdapter).not.to.have.been.called
+    })
+
     it('terminates rate-limited connections', async () => {
       isRateLimitedStub.resolves(true)
 
