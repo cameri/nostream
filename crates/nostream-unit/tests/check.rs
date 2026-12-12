@@ -371,10 +371,10 @@ fn a_split_use_behind_a_visibility_is_still_one_statement() {
 
 /// Every spelling of the visibility grammar, each with the tree inline and on the
 /// next line: an optional `pub`, an optional parenthesised restriction, any
-/// whitespace between the parts, then `use`. Each row is run twice — the denied
-/// path and a permitted neighbour — so a rule that widens into matching anything
-/// fails its own pair.
-const STATEMENT_FORMS: [(&str, &str); 14] = [
+/// whitespace between the parts including a newline inside the restriction, then
+/// `use`. Each row is run twice — the denied path and a permitted neighbour — so a
+/// rule that widens into matching anything fails its own pair.
+const STATEMENT_FORMS: [(&str, &str); 19] = [
     ("use_below", "use\n"),
     ("use_tab", "use\t"),
     ("pub_use_inline", "pub use "),
@@ -389,6 +389,11 @@ const STATEMENT_FORMS: [(&str, &str); 14] = [
     ("pub_in_tight_below", "pub(in crate::m)use\n"),
     ("pub_in_tab_inline", "pub(in crate::m)\tuse "),
     ("pub_in_tab_below", "pub(in crate::m)\tuse\n"),
+    ("pub_restriction_line_inline", "pub\n(crate) use "),
+    ("pub_restriction_below_inline", "pub\n(crate)\nuse "),
+    ("pub_paren_break_inline", "pub(\ncrate) use "),
+    ("pub_paren_span_inline", "pub(\ncrate\n) use "),
+    ("pub_in_span_inline", "pub(in\ncrate::m) use "),
 ];
 
 #[test]

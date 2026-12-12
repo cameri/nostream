@@ -857,48 +857,36 @@ fn load_sources(source: &Path) -> Result<Vec<SourceFile>, Failure> {
 /// Every expanded `use` path in the tree. A path rooted at `crate`, `self`, `super`, `std`,
 /// `core` or `alloc` is kept only when `include_internal` is set, which is the deny scan's
 /// rule and not the capability scan's.
+///
+/// A statement is found by its `use` keyword rather than by the line it starts on, so the
+/// visibility in front of the keyword may span lines like any other whitespace, and the
+/// statement ends at the next `;` wherever that lands.
 fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
     let mut found = Vec::new();
 
     for source in sources {
-        let lines: Vec<&str> = source.code.lines().collect();
+        let characters: Vec<char> = source.code.chars().collect();
         let original: Vec<&str> = source.text.lines().collect();
+        let line_starts = line_starts(&characters);
         let mut index = 0;
 
-        while index < lines.len() {
-            let Some(start) = use_statement_start(lines[index].trim_start()) else {
+        while index < characters.len() {
+            if !starts_use_keyword(&characters, index) {
                 index += 1;
                 continue;
-            };
-
-            let statement_line = index + 1;
-            let mut statement = start.to_owned();
-            let mut last = index;
-
-            while !statement.contains(';') && last + 1 < lines.len() {
-                last += 1;
-                statement.push(' ');
-                statement.push_str(lines[last].trim_start());
             }
 
-            let last = last.min(original.len().saturating_sub(1));
-            let original_text = original[statement_line - 1..=last]
+            let statement_line = line_of(&line_starts, statement_start(&characters, index));
+            let end = characters[index..]
                 .iter()
-                .map(|line| line.trim())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let original_text = original_text
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_owned();
+                .position(|character| *character == ';')
+                .map_or(characters.len(), |offset| index + offset);
+            let body: String = characters[index + 3..end].iter().collect();
+            let text = statement_text(&original, statement_line, line_of(&line_starts, end));
 
-            index = last + 1;
+            index = end + 1;
 
-            let body = statement.split(';').next().unwrap_or_default();
-
-            for path in imports::expand(body) {
+            for path in imports::expand(&body) {
                 if path.is_empty() || (!include_internal && is_internal(&path[0])) {
                     continue;
                 }
@@ -906,7 +894,7 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
                 found.push(Import {
                     file: source.path.clone(),
                     line: statement_line,
-                    text: original_text.clone(),
+                    text: text.clone(),
                     layer: layer_of(&path[0]),
                     path,
                 });
@@ -917,41 +905,125 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
     found
 }
 
-fn is_internal(root: &str) -> bool {
-    matches!(root, "crate" | "self" | "super" | "std" | "core" | "alloc")
+/// Whether the `use` keyword starts at `index`: the whole word, with an
+/// identifier character neither before it nor after it.
+fn starts_use_keyword(characters: &[char], index: usize) -> bool {
+    characters[index..].starts_with(&['u', 's', 'e'])
+        && (index == 0 || !imports::is_identifier_character(characters[index - 1]))
+        && characters
+            .get(index + 3)
+            .is_none_or(|character| character.is_whitespace())
 }
 
-/// The rest of a `use` statement that starts on `line`, or `None` when the line
-/// starts no import.
+/// Where the statement whose `use` keyword is at `keyword` begins: the keyword
+/// itself, or the visibility in front of it.
 ///
 /// The visibility is parsed as the grammar Rust defines rather than matched as a
 /// list of spellings: an optional `pub`, an optional parenthesised restriction
-/// whose contents are opaque here (`crate`, `super`, `self`, `in path`), any
-/// whitespace between the parts, then the `use` keyword. The rest may be empty —
-/// the keyword and its tree may sit on different lines — and the caller joins the
-/// continuation before expanding it.
-fn use_statement_start(line: &str) -> Option<&str> {
-    let mut rest = line;
+/// whose contents are opaque here (`crate`, `super`, `self`, `in path`), and any
+/// whitespace between the parts. The walk reads characters, not lines, so a part
+/// a newline separates is still part of the statement.
+fn statement_start(characters: &[char], keyword: usize) -> usize {
+    let mut index = before_whitespace(characters, keyword);
 
-    if let Some(after) = rest.strip_prefix("pub")
-        && (after.is_empty() || after.starts_with(char::is_whitespace) || after.starts_with('('))
+    if characters.get(index.wrapping_sub(1)) == Some(&')')
+        && let Some(open) = matching_open_paren(characters, index - 1)
     {
-        rest = after.trim_start();
+        index = before_whitespace(characters, open);
+    }
 
-        if let Some(after) = rest.strip_prefix('(') {
-            // `pub(crate)`, `pub(super)`, `pub(self)`, `pub(in path)`: the
-            // restriction's contents are not interpreted here.
-            rest = &after[after.find(')')? + 1..];
+    if identifier_ends_at(characters, index, "pub") {
+        index - "pub".len()
+    } else {
+        keyword
+    }
+}
+
+/// `index` moved left over whitespace, so that `characters[index - 1]` is not.
+fn before_whitespace(characters: &[char], mut index: usize) -> usize {
+    while index > 0 && characters[index - 1].is_whitespace() {
+        index -= 1;
+    }
+
+    index
+}
+
+/// Whether `identifier` ends at `index` as a whole word.
+fn identifier_ends_at(characters: &[char], index: usize, identifier: &str) -> bool {
+    let length = identifier.chars().count();
+
+    index >= length
+        && characters[index - length..index]
+            .iter()
+            .copied()
+            .eq(identifier.chars())
+        && (index == length || !imports::is_identifier_character(characters[index - length - 1]))
+}
+
+/// The `(` that matches the `)` at `close`, or `None` when the parenthesis is
+/// unbalanced.
+fn matching_open_paren(characters: &[char], close: usize) -> Option<usize> {
+    let mut depth = 0;
+
+    for index in (0..=close).rev() {
+        match characters[index] {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
         }
     }
 
-    let rest = rest.trim_start().strip_prefix("use")?;
+    None
+}
 
-    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-        Some(rest.trim_start())
-    } else {
-        None
+/// The character index at which each line begins.
+fn line_starts(characters: &[char]) -> Vec<usize> {
+    let mut starts = vec![0];
+
+    for (index, character) in characters.iter().enumerate() {
+        if *character == '\n' {
+            starts.push(index + 1);
+        }
     }
+
+    starts
+}
+
+/// The one-based line that `index` falls on.
+fn line_of(starts: &[usize], index: usize) -> usize {
+    starts.partition_point(|start| *start <= index)
+}
+
+/// A statement as a reader writes it: the lines it spans, trimmed and joined,
+/// cut at its terminator.
+fn statement_text(original: &[&str], first_line: usize, last_line: usize) -> String {
+    if original.is_empty() {
+        return String::new();
+    }
+
+    let first = first_line.clamp(1, original.len()) - 1;
+    let last = last_line.clamp(first + 1, original.len()) - 1;
+
+    original[first..=last]
+        .iter()
+        .map(|line| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn is_internal(root: &str) -> bool {
+    matches!(root, "crate" | "self" | "super" | "std" | "core" | "alloc")
 }
 
 fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failure> {
