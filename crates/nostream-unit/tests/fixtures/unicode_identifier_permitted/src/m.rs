@@ -1,5 +1,5 @@
 use crate::foo::{targeté};
 
 pub fn s() {
-    targeté();
+    crate::foo::targeté();
 }
