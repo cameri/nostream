@@ -810,17 +810,13 @@ fn skip_whitespace(characters: &[char], mut index: usize) -> usize {
 }
 
 fn identifier_before(characters: &[char], index: usize) -> bool {
-    index > 0 && is_identifier_character(characters[index - 1])
+    index > 0 && imports::is_identifier_character(characters[index - 1])
 }
 
 fn identifier_at(characters: &[char], index: usize) -> bool {
     characters
         .get(index)
-        .is_some_and(|character| is_identifier_character(*character))
-}
-
-fn is_identifier_character(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '_'
+        .is_some_and(|character| imports::is_identifier_character(*character))
 }
 
 /// One source file, read once: its text and the text with comments and string contents
@@ -925,26 +921,32 @@ fn is_internal(root: &str) -> bool {
     matches!(root, "crate" | "self" | "super" | "std" | "core" | "alloc")
 }
 
+/// The rest of a `use` statement that starts on `line`, or `None` when the line
+/// starts no import.
+///
+/// The rest may be empty: the keyword and its tree may sit on different lines
+/// (`use` on one, `nostream_config::{validate_document};` on the next), which is
+/// valid Rust, and the caller joins the continuation before expanding it.
 fn use_statement_start(line: &str) -> Option<&str> {
-    if let Some(rest) = line.strip_prefix("use ") {
-        return Some(rest);
-    }
-
     for prefix in [
-        "pub use ",
-        "pub(crate) use ",
-        "pub(super) use ",
-        "pub(self) use ",
+        "use",
+        "pub use",
+        "pub(crate) use",
+        "pub(super) use",
+        "pub(self) use",
     ] {
-        if let Some(rest) = line.strip_prefix(prefix) {
-            return Some(rest);
+        if let Some(rest) = line.strip_prefix(prefix)
+            && (rest.is_empty() || rest.starts_with(' '))
+        {
+            return Some(rest.trim_start());
         }
     }
 
     if let Some(rest) = line.strip_prefix("pub(in ")
-        && let Some((_, after)) = rest.split_once(") use ")
+        && let Some((_, after)) = rest.split_once(") use")
+        && (after.is_empty() || after.starts_with(' '))
     {
-        return Some(after);
+        return Some(after.trim_start());
     }
 
     None

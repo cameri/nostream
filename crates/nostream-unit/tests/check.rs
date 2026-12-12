@@ -302,3 +302,34 @@ fn a_grouped_import_of_an_internal_rooted_path_fails_the_deny_rule() {
     assert_eq!(report.denials, 1);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
+
+#[test]
+fn a_use_split_after_the_keyword_is_still_one_statement() {
+    // `use` and its tree on separate lines is valid Rust; the reader joins the
+    // continuation, so the import is seen like the joined form.
+    let message = reason("split_use");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:1"), "{message}");
+
+    let report = run("split_use_permitted").expect("a permitted split import is not the walk");
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_unicode_identifier_is_not_the_path_it_extends() {
+    // `targeté` is one identifier, not `target` followed by a boundary; the delimiter
+    // test and the import parser use the same predicate.
+    let report = run("unicode_identifier_permitted").expect("targeté is not target");
+    assert_eq!(report.denials, 1);
+
+    let message = reason("unicode_identifier");
+    assert!(
+        message.contains("forbidden path \"crate::foo::target\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+}
