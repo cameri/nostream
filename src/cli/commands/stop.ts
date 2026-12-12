@@ -16,8 +16,14 @@ export const runStop = async (options: StopOptions, passthrough: string[]): Prom
     composeFiles.push('docker-compose.i2p.yml')
   }
 
+  // The nginx overlay requires RELAY_DOMAIN and CERTBOT_EMAIL (`${VAR:?}`), and compose checks them before running even
+  // `down`, which never uses them. Stand in a placeholder for each one that is unset so the stack can still be stopped.
+  const env: NodeJS.ProcessEnv = {}
+
   if (includeAll || options.nginx) {
     composeFiles.push('docker-compose.nginx.yml')
+    env.RELAY_DOMAIN = process.env.RELAY_DOMAIN || 'unused.invalid'
+    env.CERTBOT_EMAIL = process.env.CERTBOT_EMAIL || 'unused@unused.invalid'
   }
 
   if (includeAll || options.local) {
@@ -28,6 +34,7 @@ export const runStop = async (options: StopOptions, passthrough: string[]): Prom
   const code = await runDockerCompose({
     files: composeFiles,
     args: ['down', ...passthrough],
+    env,
   })
 
   if (code === 0) {

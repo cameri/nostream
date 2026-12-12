@@ -426,6 +426,61 @@ describe('cli integration (spawn)', function () {
     expect(logs).to.include('up --build --remove-orphans')
   })
 
+  describe('stop with the nginx overlay', () => {
+    // Fails like `docker compose` does when the nginx overlay's required variables are unset, and logs what it saw.
+    const createComposeShim = (shimDir: string, logPath: string) =>
+      createShimCommand(
+        shimDir,
+        'docker',
+        [
+          `echo "$* RELAY_DOMAIN=\${RELAY_DOMAIN:-} CERTBOT_EMAIL=\${CERTBOT_EMAIL:-}" >> "${logPath}"`,
+          'if [[ "$*" == *docker-compose.nginx.yml* ]]; then',
+          '  [[ -n "${RELAY_DOMAIN:-}" ]] || { echo "required variable RELAY_DOMAIN is missing a value" >&2; exit 1; }',
+          '  [[ -n "${CERTBOT_EMAIL:-}" ]] || { echo "required variable CERTBOT_EMAIL is missing a value" >&2; exit 1; }',
+          'fi',
+          'exit 0',
+        ].join('\n'),
+      )
+
+    for (const args of [['stop'], ['stop', '--all'], ['stop', '--nginx']]) {
+      it(`${args.join(' ')} succeeds without RELAY_DOMAIN and CERTBOT_EMAIL set`, async () => {
+        const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-stop-'))
+        const logPath = path.join(shimDir, 'docker.log')
+        createComposeShim(shimDir, logPath)
+
+        const result = await runCli(args, {
+          PATH: `${shimDir}:${process.env.PATH}`,
+          RELAY_DOMAIN: '',
+          CERTBOT_EMAIL: '',
+        })
+
+        expect(result.code, result.stderr).to.equal(0)
+
+        const logs = fs.readFileSync(logPath, 'utf-8')
+        expect(logs).to.include('docker-compose.nginx.yml')
+        expect(logs).to.include(' down')
+      })
+    }
+
+    it('passes RELAY_DOMAIN and CERTBOT_EMAIL through unchanged when they are set', async () => {
+      const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-stop-env-'))
+      const logPath = path.join(shimDir, 'docker.log')
+      createComposeShim(shimDir, logPath)
+
+      const result = await runCli(['stop'], {
+        PATH: `${shimDir}:${process.env.PATH}`,
+        RELAY_DOMAIN: 'relay.example.com',
+        CERTBOT_EMAIL: 'ops@example.com',
+      })
+
+      expect(result.code, result.stderr).to.equal(0)
+
+      const logs = fs.readFileSync(logPath, 'utf-8')
+      expect(logs).to.include('RELAY_DOMAIN=relay.example.com')
+      expect(logs).to.include('CERTBOT_EMAIL=ops@example.com')
+    })
+  })
+
   it('cleans temporary port override compose files after start', async () => {
     const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-port-'))
     const logPath = path.join(shimDir, 'docker.log')
