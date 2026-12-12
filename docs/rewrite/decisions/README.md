@@ -22,3 +22,4 @@ commit.
 | 0032 | job 075 | `0032-typed-schema-beside-a-failing-walk` |
 | 0033 | job 077 | `0033-membership-list-republish-after-a-keyless-revoke` |
 | 0034 | job 078 | `0034-test-support-and-live-fanout` |
+| 0036 | job 082 | `0036-enqueue-the-paid-notification-before-the-publish` |
