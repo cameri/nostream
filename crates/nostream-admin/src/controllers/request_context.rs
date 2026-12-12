@@ -155,7 +155,7 @@ mod tests {
 
     use std::path::Path;
 
-    use nostream_config::{load_defaults, merge, validate_document};
+    use nostream_config::{load_defaults, merge};
 
     use super::*;
 
@@ -166,7 +166,7 @@ mod tests {
         )
         .unwrap();
         let merged = merge(&defaults, &serde_yaml::Value::Mapping(Default::default()));
-        assert!(validate_document(&merged, &defaults).is_empty());
+        assert!(nostream_config::validate_document_and_fit(&merged, &defaults).is_empty());
     }
 
     #[test]

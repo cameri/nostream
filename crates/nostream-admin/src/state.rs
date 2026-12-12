@@ -1111,7 +1111,7 @@ pub fn log_validation(merged: &serde_yaml::Value, defaults: &serde_yaml::Value) 
 }
 
 fn validate_merged(merged: &serde_yaml::Value, defaults: &serde_yaml::Value) -> Vec<Issue> {
-    nostream_config::validate_document(merged, defaults)
+    nostream_config::validate_document_and_fit(merged, defaults)
 }
 
 fn log_issues(issues: &[Issue]) {

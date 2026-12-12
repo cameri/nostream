@@ -179,7 +179,7 @@ fn write_locked(
         ));
     }
 
-    let validation = nostream_config::validate_document(&next_merged, &defaults);
+    let validation = nostream_config::validate_document_and_fit(&next_merged, &defaults);
     if !validation.is_empty() {
         return Ok((
             SettingsWrite::Refused {
