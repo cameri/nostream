@@ -936,7 +936,7 @@ fn use_statement_start(line: &str) -> Option<&str> {
         "pub(self) use",
     ] {
         if let Some(rest) = line.strip_prefix(prefix)
-            && (rest.is_empty() || rest.starts_with(' '))
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
             return Some(rest.trim_start());
         }
@@ -944,7 +944,7 @@ fn use_statement_start(line: &str) -> Option<&str> {
 
     if let Some(rest) = line.strip_prefix("pub(in ")
         && let Some((_, after)) = rest.split_once(") use")
-        && (after.is_empty() || after.starts_with(' '))
+        && (after.is_empty() || after.starts_with(char::is_whitespace))
     {
         return Some(after.trim_start());
     }

@@ -333,3 +333,34 @@ fn a_unicode_identifier_is_not_the_path_it_extends() {
     );
     assert!(message.contains("m.rs:2"), "{message}");
 }
+
+#[test]
+fn a_use_separated_by_any_whitespace_is_still_one_statement() {
+    // A tab between the keyword and its tree is valid Rust; the statement start
+    // accepts any whitespace, as `find_path` does around `::`.
+    let message = reason("tab_use");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:1"), "{message}");
+
+    let report = run("tab_use_permitted").expect("a permitted tabbed import is not the walk");
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_split_use_behind_a_visibility_is_still_one_statement() {
+    let message = reason("split_visibility_use");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:1"), "{message}");
+
+    let report = run("split_visibility_permitted")
+        .expect("a permitted split behind a visibility is not the walk");
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
