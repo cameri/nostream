@@ -15,13 +15,11 @@ import { adminEnabledMiddleware } from '../handlers/request-handlers/admin-enabl
 import { adminRateLimitMiddleware } from '../handlers/request-handlers/admin-rate-limit-middleware'
 import { createPostNip86Controller } from '../factories/controllers/post-nip86-controller-factory'
 import { isNip86Request, nip86JsonBodyMiddleware } from '../handlers/request-handlers/nip86-json-body-middleware'
-import { blockedAddressMiddleware, rateLimiterMiddleware } from '../handlers/request-handlers/rate-limiter-middleware'
+import { rateLimiterMiddleware } from '../handlers/request-handlers/rate-limiter-middleware'
 import { hasExplicitNostrJsonAcceptHeader, rootRequestHandler } from '../handlers/request-handlers/root-request-handler'
 import { withAdminController } from '../handlers/request-handlers/with-admin-controller-request-handler'
 
 const router: Router = express.Router()
-
-router.use(blockedAddressMiddleware)
 
 // Public NIP-11 / homepage — advertises relay metadata only; not an authentication endpoint.
 router.use((req, res, next) => {

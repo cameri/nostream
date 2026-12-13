@@ -3,6 +3,7 @@ import { randomBytes } from 'crypto'
 
 import { createSettings } from './settings-factory'
 import router from '../routes'
+import { blockedAddressMiddleware } from '../handlers/request-handlers/rate-limiter-middleware'
 import { getGrafanaFrameOrigin } from '../utils/admin-grafana'
 import { securityHeaders } from '../utils/security-headers'
 
@@ -12,6 +13,8 @@ export const getWebProtocolForRelay = (relayProtocol: string): string => (relayP
 
 export const createWebApp = (): Express => {
   const app = express()
+  // First of all, so that a blocked address is refused before any route, static files included.
+  app.use(blockedAddressMiddleware)
   app.use(securityHeaders())
   app
     .disable('x-powered-by')

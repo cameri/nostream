@@ -54,10 +54,9 @@ describe('NIP-86 relay management', () => {
     )
 
     delete require.cache[require.resolve('../../../src/routes/index')]
+    delete require.cache[require.resolve('../../../src/factories/web-app-factory')]
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const router = require('../../../src/routes/index').default
-    const app = express()
-    app.use(router)
+    const app = require('../../../src/factories/web-app-factory').createWebApp()
 
     server = await new Promise((resolve) => {
       const listeningServer = app.listen(0, () => resolve(listeningServer))
@@ -241,20 +240,29 @@ describe('NIP-86 relay management', () => {
       expect((await call('listblockedips')).data).to.deep.equal({ result: [] })
     })
 
-    it('refuses every request of a blocked address, the NIP-86 endpoint and the relay information included', async () => {
+    it('refuses every request of a blocked address, static files and the NIP-86 endpoint included', async () => {
       settings.limits = { connection: { ipBlacklist: ['127.0.0.1', '::1'] } }
 
-      let postFailed = false
-      let getFailed = false
-      await call('listblockedips').catch(() => {
-        postFailed = true
-      })
-      await axios.get(baseUrl + '/', { headers: { accept: 'application/nostr+json' } }).catch(() => {
-        getFailed = true
-      })
+      // Only a connection that is destroyed counts: an HTTP error response, a 500 included, is a request that got through.
+      const refused = async (request: () => Promise<unknown>) => {
+        try {
+          await request()
+          return false
+        } catch (error: any) {
+          return error.response === undefined
+        }
+      }
+      const options = { validateStatus: () => true }
+
+      const postFailed = await refused(() => call('listblockedips'))
+      const getFailed = await refused(() =>
+        axios.get(baseUrl + '/', { ...options, headers: { accept: 'application/nostr+json' } }),
+      )
+      const staticFailed = await refused(() => axios.get(baseUrl + '/favicon.ico', options))
 
       expect(postFailed).to.equal(true)
       expect(getFailed).to.equal(true)
+      expect(staticFailed).to.equal(true)
     })
 
     it('refuses an address that is not valid, and a range', async () => {
