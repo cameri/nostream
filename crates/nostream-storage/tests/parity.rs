@@ -605,6 +605,166 @@ async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
     drop_result.expect("the scratch database drops");
 }
 
+/// The invoice repository round-trips the peering columns through `upsert` and `rows::invoice`,
+/// not only through the schema's own SQL: a peering invoice keeps its populated terms and an
+/// admission invoice keeps absent ones, and confirming a peering invoice credits no balance.
+///
+/// `migrations.rs` proves the `confirm_invoice` body and the raw column types; this case is the
+/// arm the application actually calls (`InvoiceRepository`), so a regression in
+/// `INVOICE_COLUMNS`, the upsert bind list or the decoder fails here too.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn invoices_round_trip_purpose_and_terms_through_the_repository() {
+    use chrono::{TimeZone, Utc};
+    use nostream_core::Pubkey;
+    use nostream_storage::repositories::{
+        Invoice, InvoicePurpose, InvoiceRepository, InvoiceStatus, InvoiceUnit, UserRepository,
+    };
+
+    let admin_url = admin_url();
+    let database = "nostream_parity_invoice_terms";
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let fixture = fixture();
+    let backend = PostgresBackend::connect(&with_database(&admin_url, database))
+        .await
+        .expect("the scratch database is reachable")
+        .with_settings(Arc::new(settings_from_fixture(&fixture)));
+    backend.migrate().await.expect("the schema migrates");
+
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 13, 12, 0, 0)
+        .single()
+        .expect("a fixture instant");
+    let admission_pubkey = Pubkey::from_byte_array([21; 32]);
+    let peering_pubkey = Pubkey::from_byte_array([22; 32]);
+
+    // An admission invoice is the pre-peering shape: no terms, and the purpose column's default.
+    let admission = Invoice {
+        id: "invoice-admission-terms".to_owned(),
+        pubkey: admission_pubkey,
+        bolt11: "lnbc-admission".to_owned(),
+        amount_requested: 1_000,
+        amount_paid: None,
+        unit: InvoiceUnit::Msats,
+        status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
+        description: "admission".to_owned(),
+        confirmed_at: None,
+        expires_at: None,
+        updated_at: now,
+        created_at: now,
+        verify_url: Some("https://relay.example/verify".to_owned()),
+    };
+    assert_eq!(
+        InvoiceRepository::upsert(&backend, &admission)
+            .await
+            .unwrap(),
+        1
+    );
+    let stored = backend
+        .find_by_id("invoice-admission-terms")
+        .await
+        .unwrap()
+        .expect("the admission invoice reads back");
+    assert_eq!(stored.purpose, InvoicePurpose::Admission);
+    assert_eq!(stored.term_amount_msats, None, "a NULL term amount");
+    assert_eq!(stored.term_period_seconds, None, "a NULL term period");
+    assert_eq!(stored.verify_url, admission.verify_url);
+
+    // A peering invoice carries populated terms through the same write and read paths.
+    backend.admit_user(&peering_pubkey, now).await.unwrap();
+    let peering = Invoice {
+        id: "invoice-peering-terms".to_owned(),
+        pubkey: peering_pubkey,
+        bolt11: "lnbc-peering".to_owned(),
+        amount_requested: 21_000,
+        amount_paid: None,
+        unit: InvoiceUnit::Msats,
+        status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Peering,
+        term_amount_msats: Some(21_000),
+        term_period_seconds: Some(2_592_000),
+        description: "peering".to_owned(),
+        confirmed_at: None,
+        expires_at: None,
+        updated_at: now,
+        created_at: now,
+        verify_url: None,
+    };
+    assert_eq!(
+        InvoiceRepository::upsert(&backend, &peering).await.unwrap(),
+        1
+    );
+    let stored = backend
+        .find_by_id("invoice-peering-terms")
+        .await
+        .unwrap()
+        .expect("the peering invoice reads back");
+    assert_eq!(stored.purpose, InvoicePurpose::Peering);
+    assert_eq!(stored.term_amount_msats, Some(21_000));
+    assert_eq!(stored.term_period_seconds, Some(2_592_000));
+
+    // The confirm path is the repository's too, and a peering invoice must not credit its payee.
+    backend
+        .confirm_invoice("invoice-peering-terms", 21_000, now)
+        .await
+        .unwrap();
+    let confirmed = backend
+        .find_by_id("invoice-peering-terms")
+        .await
+        .unwrap()
+        .expect("the confirmed peering invoice reads back");
+    assert_eq!(confirmed.purpose, InvoicePurpose::Peering);
+    assert_eq!(confirmed.term_amount_msats, Some(21_000));
+    assert_eq!(confirmed.term_period_seconds, Some(2_592_000));
+    assert_eq!(confirmed.amount_paid, Some(21_000));
+    assert_eq!(
+        backend
+            .get_balance_by_pubkey(&peering_pubkey)
+            .await
+            .unwrap(),
+        0,
+        "a peering invoice must not credit a user balance"
+    );
+
+    // The pending read selects the new columns too, and both rows still carry their purpose.
+    // Both rows share `created_at`, so the tiebreak between them is the database's, not this
+    // test's: look each one up rather than asserting an order.
+    let pending = backend.find_pending_invoices(0, 10).await.unwrap();
+    let pending_admission = pending
+        .iter()
+        .find(|invoice| invoice.id == "invoice-admission-terms")
+        .expect("the admission invoice is pending");
+    assert_eq!(pending_admission.purpose, InvoicePurpose::Admission);
+    assert_eq!(pending_admission.term_amount_msats, None);
+    assert_eq!(pending_admission.term_period_seconds, None);
+    let pending_peering = pending
+        .iter()
+        .find(|invoice| invoice.id == "invoice-peering-terms")
+        .expect("the peering invoice is pending");
+    assert_eq!(pending_peering.purpose, InvoicePurpose::Peering);
+    assert_eq!(pending_peering.term_amount_msats, Some(21_000));
+    assert_eq!(pending_peering.term_period_seconds, Some(2_592_000));
+
+    backend.master().close().await;
+}
+
 /// One Postgres filter read, drained into its rows.
 async fn page_of_pg(
     backend: &PostgresBackend,

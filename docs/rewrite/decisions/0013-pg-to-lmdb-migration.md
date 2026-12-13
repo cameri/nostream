@@ -88,6 +88,16 @@ the bytes — after exactly two normalisations: `EventRecord::row_id` is set to 
 every `DateTime<Utc>` is truncated to the microsecond precision a PostgreSQL `timestamp`
 column has. Both are what makes a source row and its stored copy project identically.
 
+The invoice projection is frozen at the shape format 2 checksummed. An admission invoice
+with no terms serialises without `purpose`, `term_amount_msats` and `term_period_seconds`,
+which is byte-for-byte the row written before those columns existed; a subscription or
+peering invoice, or an admission invoice that carries terms, serialises the new fields. The
+columns were added without a manifest-format bump because an existing format-2 manifest
+still verifies: its invoices were all admission rows with no terms, so they keep their old
+bytes on both sides of the copy (D7). Freezing the projection rather than adding
+`skip_serializing_if` to the fields keeps that property when a later field is added: it
+joins the frozen struct only if format 2 is deliberately versioned.
+
 The checksum is the 256-bit sum of per-row `SHA-256(len32 ‖ key ‖ canonical)`, added
 modulo 2^256. Three properties made that shape the choice: the sum does not depend on the
 order rows are read in, it needs constant memory over a table of any size, and it composes
