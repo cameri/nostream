@@ -31,8 +31,8 @@ use nostream_storage::migration::{
 };
 use nostream_storage::repositories::{
     DeliveryLogEntry, DeliveryLogFilters, DvmJob, DvmJobRepository, DvmJobStatus, EventRecord,
-    EventRepository, InviteCode, InviteCodeRepository, Invoice, InvoiceRepository, InvoiceStatus,
-    InvoiceUnit, NewReport, Nip05Verification, Nip05VerificationRepository,
+    EventRepository, InviteCode, InviteCodeRepository, Invoice, InvoicePurpose, InvoiceRepository,
+    InvoiceStatus, InvoiceUnit, NewReport, Nip05Verification, Nip05VerificationRepository,
     NotificationDeliveryLogRepository, NotificationDeliveryStatus, NotificationTargetType,
     OutboxMessage, OutboxStatus, Report, ReportRepository, ReportType, StorageFuture, User,
     UserRepository, collect_records,
@@ -128,6 +128,9 @@ fn invoice(seed: u8) -> Invoice {
         } else {
             InvoiceStatus::Completed
         },
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
         description: "an invoice".to_owned(),
         confirmed_at: (!pending).then(|| at(50)),
         expires_at: Some(at(60)),

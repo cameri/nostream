@@ -16,7 +16,7 @@ use nostream_relay::PublishedEvent;
 use nostream_relay::nip43_membership::MembershipListPublisher;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_storage::repositories::{
-    EventRecord, FieldUpdate, Invoice, InvoiceStatus, InvoiceUnit, UserPatch,
+    EventRecord, FieldUpdate, Invoice, InvoicePurpose, InvoiceStatus, InvoiceUnit, UserPatch,
 };
 
 use crate::error::ServicesError;
@@ -133,6 +133,9 @@ impl PaymentsService {
             amount_paid: None,
             unit: created.unit,
             status: created.status,
+            purpose: InvoicePurpose::Admission,
+            term_amount_msats: None,
+            term_period_seconds: None,
             description: created.description,
             confirmed_at: None,
             expires_at: Some(expires_at),

@@ -251,6 +251,18 @@ pub enum InvoiceStatus {
     Expired,
 }
 
+/// `invoices.purpose` (`src/@types/invoice.ts` `InvoicePurpose`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum InvoicePurpose {
+    #[default]
+    Admission,
+    Subscription,
+    Peering,
+}
+
 /// One payment invoice row (`src/@types/invoice.ts` `Invoice`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Invoice {
@@ -261,6 +273,14 @@ pub struct Invoice {
     pub amount_paid: Option<i64>,
     pub unit: InvoiceUnit,
     pub status: InvoiceStatus,
+    /// `invoices.purpose`, defaulting to `admission` for rows written before the column
+    /// existed (the LMDB JSON and the migration's canonical bytes carry no `purpose`).
+    #[serde(default)]
+    pub purpose: InvoicePurpose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term_amount_msats: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term_period_seconds: Option<i32>,
     pub description: String,
     pub confirmed_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,

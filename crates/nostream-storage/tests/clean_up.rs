@@ -23,8 +23,8 @@ use futures_util::StreamExt;
 use nostream_core::{Event, EventId, Filter, Kind, Pubkey, Signature};
 use nostream_storage::repositories::{
     CreateInviteCodeOptions, EventCleanCriteria, EventRecord, EventRepository, FieldUpdate,
-    InviteCodeRepository, Invoice, InvoiceRepository, InvoiceStatus, InvoiceUnit, QueryStream,
-    ScanCursor, UserPatch, UserRepository,
+    InviteCodeRepository, Invoice, InvoicePurpose, InvoiceRepository, InvoiceStatus, InvoiceUnit,
+    QueryStream, ScanCursor, UserPatch, UserRepository,
 };
 use nostream_storage::{DEFAULT_PAGE_ROWS, LmdbBackend, MAX_PAGE_ROWS, StorageError};
 
@@ -441,6 +441,9 @@ async fn delete_all_events_leaves_the_metadata_stores_alone() {
         amount_paid: None,
         unit: InvoiceUnit::Msats,
         status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
         description: "a row the clean-up must not touch".to_owned(),
         confirmed_at: None,
         expires_at: None,
