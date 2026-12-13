@@ -23,6 +23,17 @@ const candidates = (address: string): string[] => {
   return [normalized]
 }
 
+/** Whether two addresses are the same client, whatever their spelling (IPv6 forms, IPv4-mapped IPv6). */
+export const isSameAddress = (left: string, right: string): boolean => {
+  if (left === right) {
+    return true
+  }
+
+  const known = new Set(candidates(left))
+
+  return candidates(right).some((address) => known.has(address))
+}
+
 /**
  * Whether `limits.connection.ipBlacklist` refuses this address. An address on `limits.connection.ipWhitelist` is never
  * refused, and one that is not a valid IP address is left to the other checks.
@@ -30,7 +41,7 @@ const candidates = (address: string): string[] => {
 export const isIpBlocked = (remoteAddress: string, settings: Settings): boolean => {
   const { ipBlacklist = [], ipWhitelist = [] } = settings.limits?.connection ?? {}
 
-  if (!ipBlacklist.length || ipWhitelist.includes(remoteAddress)) {
+  if (!ipBlacklist.length || ipWhitelist.some((address) => isSameAddress(address, remoteAddress))) {
     return false
   }
 

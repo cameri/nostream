@@ -3,13 +3,13 @@ import Sinon from 'sinon'
 import sinonChai from 'sinon-chai'
 
 import * as settingsFactory from '../../../../src/factories/settings-factory'
-import { rateLimiterMiddleware } from '../../../../src/handlers/request-handlers/rate-limiter-middleware'
+import { blockedAddressMiddleware } from '../../../../src/handlers/request-handlers/rate-limiter-middleware'
 
 chai.use(sinonChai)
 
 const { expect } = chai
 
-describe('rateLimiterMiddleware', () => {
+describe('blockedAddressMiddleware', () => {
   let sandbox: Sinon.SinonSandbox
   let response: { destroy: Sinon.SinonStub }
   let next: Sinon.SinonStub
@@ -32,7 +32,7 @@ describe('rateLimiterMiddleware', () => {
       limits: { connection: { ipBlacklist: ['203.0.113.7'] } },
     } as any)
 
-    await rateLimiterMiddleware(request('203.0.113.7'), response as any, next)
+    blockedAddressMiddleware(request('203.0.113.7'), response as any, next)
 
     expect(response.destroy).to.have.been.calledOnce
     expect(next).not.to.have.been.called
@@ -44,7 +44,7 @@ describe('rateLimiterMiddleware', () => {
       limits: { connection: { ipBlacklist: ['203.0.113.7'] } },
     } as any)
 
-    await rateLimiterMiddleware(request('203.0.113.8'), response as any, next)
+    blockedAddressMiddleware(request('203.0.113.8'), response as any, next)
 
     expect(next).to.have.been.calledOnce
     expect(response.destroy).not.to.have.been.called

@@ -37,6 +37,17 @@ describe('isIpBlocked', () => {
     expect(isIpBlocked('203.0.113.7', settings)).to.equal(false)
   })
 
+  it('lets a whitelisted address through however the client or the list spells it', () => {
+    const mapped = withConnection({ ipBlacklist: ['203.0.113.7'], ipWhitelist: ['203.0.113.7'] })
+    const expanded = withConnection({
+      ipBlacklist: ['2001:db8::1'],
+      ipWhitelist: ['2001:0db8:0000:0000:0000:0000:0000:0001'],
+    })
+
+    expect(isIpBlocked('::ffff:203.0.113.7', mapped)).to.equal(false)
+    expect(isIpBlocked('2001:db8::1', expanded)).to.equal(false)
+  })
+
   it('leaves an address that is not an IP address to the other checks', () => {
     expect(isIpBlocked('not-an-ip', withConnection({ ipBlacklist: ['203.0.113.7'] }))).to.equal(false)
     expect(isIpBlocked('', withConnection({ ipBlacklist: ['203.0.113.7'] }))).to.equal(false)

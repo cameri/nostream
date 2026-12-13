@@ -4,6 +4,7 @@ import { IController } from '../../@types/controllers'
 import { INotificationOutboxRepository } from '../../@types/repositories'
 import { readAdminModerationLimits, ValidationError } from '../../utils/admin-moderation'
 import { readBlockedIps, saveBlockedIpsFromRequest } from '../../utils/admin-ip-block'
+import { isSameAddress } from '../../utils/ip-block'
 import { saveModerationLimitsFromRequest } from '../../utils/admin-moderation-persist'
 import { saveRelayInformationFromRequest } from '../../utils/admin-relay-info'
 import {
@@ -61,7 +62,7 @@ export class PostNip86Controller implements IController {
       const ip = readIp(params)
       await saveBlockedIpsFromRequest(
         (current) => {
-          const others = current.filter((entry) => entry !== ip)
+          const others = current.filter((entry) => !isSameAddress(entry, ip))
           return method === 'blockip' ? [...others, ip] : others
         },
         request,

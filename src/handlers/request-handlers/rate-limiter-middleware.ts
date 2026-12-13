@@ -8,12 +8,11 @@ import { Settings } from '../../@types/settings'
 
 const logger = createLogger('rate-limiter-middleware')
 
-export const rateLimiterMiddleware = async (request: Request, response: Response, next: NextFunction) => {
+// Mounted ahead of every HTTP route, so a blocked address reaches none of them, the relay information and the NIP-86
+// endpoint included.
+export const blockedAddressMiddleware = (request: Request, response: Response, next: NextFunction) => {
   const currentSettings = createSettings()
-
   const clientAddress = getRemoteAddress(request, currentSettings).split(',')[0]
-
-  logger('request received from %s: %o', clientAddress, redactHeaders(request.headers))
 
   if (isIpBlocked(clientAddress, currentSettings)) {
     logger('request refused from blocked address %s', clientAddress)
@@ -21,6 +20,16 @@ export const rateLimiterMiddleware = async (request: Request, response: Response
 
     return
   }
+
+  next()
+}
+
+export const rateLimiterMiddleware = async (request: Request, response: Response, next: NextFunction) => {
+  const currentSettings = createSettings()
+
+  const clientAddress = getRemoteAddress(request, currentSettings).split(',')[0]
+
+  logger('request received from %s: %o', clientAddress, redactHeaders(request.headers))
 
   if (await isRateLimited(clientAddress, currentSettings)) {
     response.destroy()

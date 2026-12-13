@@ -232,6 +232,31 @@ describe('NIP-86 relay management', () => {
       expect((await call('listblockedips')).data).to.deep.equal({ result: [{ ip: '2001:db8::1' }] })
     })
 
+    it('unblocks an address whichever way the entry and the request spell it', async () => {
+      expect((await call('blockip', ['::ffff:203.0.113.7'])).data).to.deep.equal({ result: true })
+      expect((await call('blockip', ['2001:db8::1'])).data).to.deep.equal({ result: true })
+
+      expect((await call('unblockip', ['203.0.113.7'])).data).to.deep.equal({ result: true })
+      expect((await call('unblockip', ['2001:0DB8:0:0:0:0:0:1'])).data).to.deep.equal({ result: true })
+      expect((await call('listblockedips')).data).to.deep.equal({ result: [] })
+    })
+
+    it('refuses every request of a blocked address, the NIP-86 endpoint and the relay information included', async () => {
+      settings.limits = { connection: { ipBlacklist: ['127.0.0.1', '::1'] } }
+
+      let postFailed = false
+      let getFailed = false
+      await call('listblockedips').catch(() => {
+        postFailed = true
+      })
+      await axios.get(baseUrl + '/', { headers: { accept: 'application/nostr+json' } }).catch(() => {
+        getFailed = true
+      })
+
+      expect(postFailed).to.equal(true)
+      expect(getFailed).to.equal(true)
+    })
+
     it('refuses an address that is not valid, and a range', async () => {
       const message = 'the address must be a valid IPv4 or IPv6 address'
 
