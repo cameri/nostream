@@ -16,6 +16,12 @@ describe('nip96 limits', () => {
       }
     })
 
+    it('accepts upper case, which is matched without regard to case', () => {
+      for (const value of ['IMAGE/*', 'Image/PNG']) {
+        expect(isContentTypePattern(value), value).to.equal(true)
+      }
+    })
+
     it('refuses anything else', () => {
       for (const value of ['image', '*/*', '*', '/png', 'image/', 'image/png/extra', 'image /png', '', 3, null]) {
         expect(isContentTypePattern(value), String(value)).to.equal(false)

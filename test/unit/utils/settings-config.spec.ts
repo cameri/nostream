@@ -892,6 +892,10 @@ describe('settings-config', () => {
       expect(nip96Issues({ enabled: true, allowedContentTypes: [] })).to.deep.equal([])
     })
 
+    it('accepts a content type in upper case', () => {
+      expect(nip96Issues({ enabled: true, allowedContentTypes: ['IMAGE/*'] })).to.deep.equal([])
+    })
+
     it('does not check the values while the feature is off', () => {
       expect(nip96Issues({ enabled: false, maxFileSizeBytes: 0, allowedContentTypes: ['png'] })).to.deep.equal([])
     })

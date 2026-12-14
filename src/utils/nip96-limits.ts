@@ -5,7 +5,7 @@ import { getConfigBaseDir } from './settings-paths'
 
 export const DEFAULT_NIP96_MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
 
-const CONTENT_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/([a-z0-9][a-z0-9!#$&^_.+-]*|\*)$/
+const CONTENT_TYPE_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/([a-z0-9][a-z0-9!#$&^_.+-]*|\*)$/i
 
 /** Whether `value` is a content type the `allowedContentTypes` setting can hold: `type/subtype` or `type/*`. */
 export const isContentTypePattern = (value: unknown): value is string =>
