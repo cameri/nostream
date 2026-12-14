@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto'
 import { createReadStream, createWriteStream } from 'fs'
-import { mkdir, rename, rm, stat, unlink } from 'fs/promises'
+import { link, mkdir, rm, stat, unlink } from 'fs/promises'
 import { dirname, join, resolve, sep } from 'path'
 import { pipeline, Readable, Transform } from 'stream'
 import { promisify } from 'util'
@@ -61,16 +61,23 @@ export class LocalFileStore implements IFileStore {
       const sha256 = hash.digest('hex')
       const path = this.pathOf(sha256)
 
-      if (await this.isStoredAt(path)) {
-        return { sha256, size, created: false }
-      }
-
       await mkdir(dirname(path), { recursive: true })
-      await rename(temporaryPath, path)
+
+      // A hard link fails when the name is taken, where a rename would silently replace it. That makes the
+      // publication atomic, so of two identical uploads at the same time only one is reported as new.
+      try {
+        await link(temporaryPath, path)
+      } catch (error: any) {
+        if (error?.code === 'EEXIST') {
+          return { sha256, size, created: false }
+        }
+
+        throw error
+      }
 
       return { sha256, size, created: true }
     } finally {
-      // After a rename there is nothing at the temporary path, and `force` makes that no error.
+      // The temporary name is removed whether the file was published or already there.
       await rm(temporaryPath, { force: true })
     }
   }
@@ -110,7 +117,8 @@ export class LocalFileStore implements IFileStore {
     }
 
     const path = join(this.root, sha256.slice(0, 2), sha256.slice(2, 4), sha256)
-    if (!path.startsWith(this.root + sep)) {
+    const prefix = this.root.endsWith(sep) ? this.root : this.root + sep
+    if (!path.startsWith(prefix)) {
       throw new InvalidFileHashError()
     }
 

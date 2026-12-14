@@ -62,6 +62,22 @@ describe('LocalFileStore', () => {
     expect(filesUnder(directory)).to.have.length(1)
   })
 
+  it('reports only one of several identical uploads at the same time as new', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => store.put(Buffer.from('hello'), { maxBytes: 100 })),
+    )
+
+    expect(results.filter((result) => result.created)).to.have.length(1)
+    expect(filesUnder(directory)).to.have.length(1)
+  })
+
+  it('works when the directory ends in a separator', async () => {
+    const withSeparator = new LocalFileStore(`${directory}/`)
+    const stored = await withSeparator.put(Buffer.from('hello'), { maxBytes: 100 })
+
+    expect(await withSeparator.exists(stored.sha256)).to.equal(true)
+  })
+
   it('accepts a file of exactly the largest size', async () => {
     const stored = await store.put(Buffer.alloc(10, 1), { maxBytes: 10 })
 
