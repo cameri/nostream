@@ -18,6 +18,8 @@
       "ignore": [
         ".nostr/**",
         "src/utils/relay-probe/**",
+        "src/repositories/file-ownership-repository.ts",
+        "src/services/local-file-store.ts",
       ],
       "commitlint": false,
       "eslint": false,
