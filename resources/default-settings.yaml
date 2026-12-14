@@ -188,6 +188,22 @@ nip77:
   maxSessionsPerConnection: 3
   # Close a session with no NEG-MSG for this long.
   sessionIdleTimeoutMs: 60000
+nip96:
+  # File storage for NIP-96 clients. This is the storage layer only; the HTTP endpoints come separately.
+  enabled: false
+  storage:
+    # Directory the files are stored under, named by their SHA-256. Empty means a `files` directory inside the
+    # configuration directory (NOSTR_CONFIG_DIR, `.nostr` by default).
+    path: ''
+  # Largest file accepted, in bytes (10 MiB).
+  maxFileSizeBytes: 10485760
+  # Content types accepted, as type/subtype or type/*.
+  allowedContentTypes:
+    - image/*
+    - video/*
+    - audio/*
+  # Most bytes of files one pubkey may keep. 0 means no quota.
+  quotaBytesPerPubkey: 0
 peering:
   # Relay peering advertisement, served as the `peering` section of the NIP-11
   # document. This is a discovery surface: it states the feeds and terms other

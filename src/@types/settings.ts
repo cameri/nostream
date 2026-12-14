@@ -376,6 +376,30 @@ export interface Nip77Settings {
   sessionIdleTimeoutMs?: number
 }
 
+export interface Nip96Settings {
+  /**
+   * File storage for NIP-96 clients. Defaults to false. This is the storage layer only: the HTTP endpoints that
+   * use it are separate.
+   */
+  enabled?: boolean
+  storage?: {
+    /**
+     * Directory the files are stored under. Empty or absent means a `files` directory inside the configuration
+     * directory. A relative path is read from the process's working directory.
+     */
+    path?: string
+  }
+  /** Largest file accepted, in bytes. Defaults to 10485760 (10 MiB). */
+  maxFileSizeBytes?: number
+  /**
+   * Content types accepted, as `type/subtype` or `type/*`. An empty list accepts none. Defaults to images, video and
+   * audio.
+   */
+  allowedContentTypes?: string[]
+  /** Most bytes of files one pubkey may keep. `0` means no quota. Defaults to 0. */
+  quotaBytesPerPubkey?: number
+}
+
 export interface Nip50Settings {
   enabled?: boolean
   language?: string
@@ -709,6 +733,7 @@ export interface Settings {
   nip56?: Nip56Settings
   nip66?: Nip66Settings
   nip77?: Nip77Settings
+  nip96?: Nip96Settings
   peering?: PeeringSettings
   wot?: WoTSettings
 }

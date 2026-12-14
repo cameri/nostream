@@ -10,6 +10,7 @@ import { createLogger } from '../factories/logger-factory'
 import { EVENT_STORE_BACKENDS, isEventStoreBackend } from './event-store'
 import { GRANDFATHERED_PLAN_ID } from '../@types/user-subscription'
 import { Settings } from '../@types/settings'
+import { isContentTypePattern } from './nip96-limits'
 import { parsePeeringPeerPubkey } from './peering-auth'
 import {
   getConfigBaseDir,
@@ -1457,6 +1458,27 @@ export const validateSettings = (settings: Settings): ValidationIssue[] => {
       if (typeof value === 'number' && !(Number.isInteger(value) && value > 0)) {
         issues.push({ path: `nip77.${key}`, message: `${key} must be a positive integer` })
       }
+    }
+  }
+
+  const nip96 = settings.nip96
+  if (nip96?.enabled) {
+    const { maxFileSizeBytes, quotaBytesPerPubkey, allowedContentTypes } = nip96
+    // Wrong types (e.g. a string) are already reported against the default settings schema.
+    if (typeof maxFileSizeBytes === 'number' && !(Number.isSafeInteger(maxFileSizeBytes) && maxFileSizeBytes > 0)) {
+      issues.push({ path: 'nip96.maxFileSizeBytes', message: 'maxFileSizeBytes must be a positive integer' })
+    }
+    if (
+      typeof quotaBytesPerPubkey === 'number' &&
+      !(Number.isSafeInteger(quotaBytesPerPubkey) && quotaBytesPerPubkey >= 0)
+    ) {
+      issues.push({ path: 'nip96.quotaBytesPerPubkey', message: 'quotaBytesPerPubkey must be 0 or a positive integer' })
+    }
+    if (Array.isArray(allowedContentTypes) && !allowedContentTypes.every(isContentTypePattern)) {
+      issues.push({
+        path: 'nip96.allowedContentTypes',
+        message: 'allowedContentTypes must be content types such as image/png or image/*',
+      })
     }
   }
 

@@ -844,6 +844,59 @@ describe('settings-config', () => {
     })
   })
 
+  describe('nip96 settings', () => {
+    const baseSettings = (nip96: any) =>
+      ({
+        info: { relay_url: 'wss://relay.example.com', name: 'relay' },
+        network: {},
+        nip96,
+      }) as any
+
+    const nip96Issues = (nip96: any) =>
+      validateSettings(baseSettings(nip96)).filter((issue) => issue.path.startsWith('nip96'))
+
+    it('accepts the defaults and a typical set up', () => {
+      expect(
+        nip96Issues({
+          enabled: true,
+          storage: { path: '' },
+          maxFileSizeBytes: 10485760,
+          allowedContentTypes: ['image/*', 'video/mp4'],
+          quotaBytesPerPubkey: 0,
+        }),
+      ).to.deep.equal([])
+      expect(nip96Issues({ enabled: true })).to.deep.equal([])
+    })
+
+    it('refuses a file size that is not a positive integer', () => {
+      for (const bad of [0, -1, 1.5]) {
+        expect(nip96Issues({ enabled: true, maxFileSizeBytes: bad }).map((issue) => issue.path)).to.deep.equal([
+          'nip96.maxFileSizeBytes',
+        ])
+      }
+    })
+
+    it('refuses a quota that is negative or not a whole number, and accepts 0', () => {
+      for (const bad of [-1, 2.5]) {
+        expect(nip96Issues({ enabled: true, quotaBytesPerPubkey: bad }).map((issue) => issue.path)).to.deep.equal([
+          'nip96.quotaBytesPerPubkey',
+        ])
+      }
+      expect(nip96Issues({ enabled: true, quotaBytesPerPubkey: 0 })).to.deep.equal([])
+    })
+
+    it('refuses a content type that is not type/subtype or type/*', () => {
+      expect(
+        nip96Issues({ enabled: true, allowedContentTypes: ['image/*', 'png'] }).map((issue) => issue.path),
+      ).to.deep.equal(['nip96.allowedContentTypes'])
+      expect(nip96Issues({ enabled: true, allowedContentTypes: [] })).to.deep.equal([])
+    })
+
+    it('does not check the values while the feature is off', () => {
+      expect(nip96Issues({ enabled: false, maxFileSizeBytes: 0, allowedContentTypes: ['png'] })).to.deep.equal([])
+    })
+  })
+
   describe('nip77 settings', () => {
     const baseSettings = (nip77: any) =>
       ({
