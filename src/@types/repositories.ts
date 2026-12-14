@@ -3,6 +3,7 @@ import { EventKinds } from '../constants/base'
 import { DatabaseClient, EventId, Pubkey } from './base'
 import { DvmJob } from './dvm'
 import { DBEvent, Event } from './event'
+import { FileHash, FileOwnership } from './file-store'
 import { CreateInviteCodeOptions, InviteCode } from './invite-code'
 import { Invoice } from './invoice'
 import { Nip05Verification } from './nip05'
@@ -132,6 +133,18 @@ export interface IPeeringPaymentRepository {
    * `(period_end, peer_pubkey)`. Pass the last row of a page as `after` to continue.
    */
   findPeriodEnded(now: Date, limit: number, after?: PeeringPaymentCursor): Promise<PeeringPayment[]>
+}
+
+export interface IFileOwnershipRepository {
+  /** Records that the pubkey owns the file. Resolves with whether it was new: a repeated upload of it is not. */
+  add(file: Omit<FileOwnership, 'createdAt'>): Promise<boolean>
+  find(ownerPubkey: Pubkey, sha256: FileHash): Promise<FileOwnership | undefined>
+  /** Resolves with whether the pubkey owned the file. */
+  remove(ownerPubkey: Pubkey, sha256: FileHash): Promise<boolean>
+  /** How many pubkeys own the file: the stored bytes can go when the last one removes it. */
+  countOwners(sha256: FileHash): Promise<number>
+  /** Bytes of the files the pubkey owns, for its quota. */
+  usageOf(ownerPubkey: Pubkey): Promise<number>
 }
 
 export interface IPeeringAttestationRepository {
