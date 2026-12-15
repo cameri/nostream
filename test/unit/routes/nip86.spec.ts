@@ -13,7 +13,8 @@ import * as adminRateLimitMiddleware from '../../../src/handlers/request-handler
 import * as nip98Replay from '../../../src/utils/nip98-replay'
 import * as rateLimiterMiddleware from '../../../src/handlers/request-handlers/rate-limiter-middleware'
 import * as settingsFactory from '../../../src/factories/settings-factory'
-import { getSettingsFilePath } from '../../../src/utils/settings-config'
+import { readAdminModerationLimits } from '../../../src/utils/admin-moderation'
+import { getSettingsFilePath, loadDefaults, loadMergedSettings, saveSettings } from '../../../src/utils/settings-config'
 import { PostNip86Controller } from '../../../src/controllers/nip86/post-nip86-controller'
 import { Tag } from '../../../src/@types/base'
 
@@ -205,6 +206,13 @@ describe('NIP-86 relay management', () => {
         'unallowpubkey',
         'listbannedpubkeys',
         'listallowedpubkeys',
+        'allowkind',
+        'disallowkind',
+        'listallowedkinds',
+        'listdisallowedkinds',
+        'changerelayname',
+        'changerelaydescription',
+        'changerelayicon',
       ])
     })
 
@@ -261,6 +269,123 @@ describe('NIP-86 relay management', () => {
       }
 
       expect((await call('listbannedpubkeys')).data.result).to.deep.equal([])
+    })
+
+    describe('event kinds', () => {
+      it('disallows a kind and lists it, and allows another and lists it', async () => {
+        expect((await call('disallowkind', [4])).data).to.deep.equal({ result: true })
+        expect((await call('allowkind', [1])).data).to.deep.equal({ result: true })
+
+        expect((await call('listdisallowedkinds')).data).to.deep.equal({ result: [4] })
+        expect((await call('listallowedkinds')).data).to.deep.equal({ result: [1] })
+      })
+
+      it('takes a kind off the allow list when it is disallowed, and off the disallow list when it is allowed', async () => {
+        await call('allowkind', [7])
+        await call('disallowkind', [7])
+
+        expect((await call('listallowedkinds')).data.result).to.deep.equal([])
+        expect((await call('listdisallowedkinds')).data.result).to.deep.equal([7])
+
+        await call('allowkind', [7])
+
+        expect((await call('listdisallowedkinds')).data.result).to.deep.equal([])
+        expect((await call('listallowedkinds')).data.result).to.deep.equal([7])
+      })
+
+      it('lists a kind once, however often it is added, and keeps the others', async () => {
+        await call('disallowkind', [4])
+        await call('disallowkind', [5])
+        await call('disallowkind', [4])
+
+        expect((await call('listdisallowedkinds')).data.result)
+          .to.have.members([4, 5])
+          .and.have.length(2)
+      })
+
+      it('lists no kind range, and leaves one in the settings alone', async () => {
+        saveSettings({
+          ...loadDefaults(),
+          limits: { event: { kind: { whitelist: [[100, 200], 1], blacklist: [[300, 400]] } } },
+        } as any)
+
+        await call('disallowkind', [4])
+
+        expect((await call('listallowedkinds')).data.result).to.deep.equal([1])
+        expect((await call('listdisallowedkinds')).data.result).to.deep.equal([4])
+        expect(readAdminModerationLimits().kind).to.deep.equal({
+          whitelist: [[100, 200], 1],
+          blacklist: [[300, 400], 4],
+        })
+      })
+
+      it('answers an error, not a change, for a kind that is not a whole number from 0 to 65535', async () => {
+        for (const params of [[], ['4'], [4.5], [-1], [65536], [null], [4, 5], [{}]]) {
+          const response = await call('disallowkind', params)
+
+          expect(response.status).to.equal(200)
+          expect(response.data.error, JSON.stringify(params)).to.be.a('string')
+        }
+
+        expect((await call('listdisallowedkinds')).data.result).to.deep.equal([])
+      })
+    })
+
+    describe('relay information', () => {
+      const saved = () => readAdminModerationLimits() && loadMergedSettings().info
+
+      it('changes the name, description and icon', async () => {
+        expect((await call('changerelayname', ['My relay'])).data).to.deep.equal({ result: true })
+        expect((await call('changerelaydescription', ['Notes for friends'])).data).to.deep.equal({ result: true })
+        expect((await call('changerelayicon', ['https://example.com/icon.png'])).data).to.deep.equal({ result: true })
+
+        expect(saved()).to.include({
+          name: 'My relay',
+          description: 'Notes for friends',
+          icon: 'https://example.com/icon.png',
+        })
+      })
+
+      it('keeps the other settings of the section, and trims the value', async () => {
+        await call('changerelayname', ['  Padded  '])
+
+        expect(saved()).to.include({ name: 'Padded' })
+        expect(saved().relay_url).to.equal(loadDefaults().info.relay_url)
+      })
+
+      it('takes the description and the icon off with an empty string', async () => {
+        await call('changerelaydescription', ['text'])
+        await call('changerelayicon', ['https://example.com/icon.png'])
+        await call('changerelaydescription', [''])
+        await call('changerelayicon', ['  '])
+
+        expect(saved()).to.include({ description: '', icon: '' })
+      })
+
+      it('answers an error, and changes nothing, for a bad value', async () => {
+        const before = saved()
+        const cases: Array<[string, unknown[]]> = [
+          ['changerelayname', ['']],
+          ['changerelayname', ['x'.repeat(257)]],
+          ['changerelayname', [5]],
+          ['changerelayname', []],
+          ['changerelayname', ['a', 'b']],
+          ['changerelaydescription', ['x'.repeat(4097)]],
+          ['changerelayicon', ['javascript:alert(1)']],
+          ['changerelayicon', ['data:image/png;base64,AAAA']],
+          ['changerelayicon', ['not a url']],
+          ['changerelayicon', ['https://example.com/' + 'x'.repeat(2048)]],
+        ]
+
+        for (const [method, params] of cases) {
+          const response = await call(method, params)
+
+          expect(response.status).to.equal(200)
+          expect(response.data.error, `${method} ${JSON.stringify(params)}`).to.be.a('string')
+        }
+
+        expect(saved()).to.deep.equal(before)
+      })
     })
 
     it('answers an error for a method it does not support', async () => {

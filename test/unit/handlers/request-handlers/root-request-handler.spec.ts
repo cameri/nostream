@@ -53,14 +53,15 @@ describe('hasExplicitNostrJsonAcceptHeader', () => {
   })
 
   it('returns false for typical browser Accept header', () => {
-    const browserAcceptHeader =
-      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8'
+    const browserAcceptHeader = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8'
 
     expect(hasExplicitNostrJsonAcceptHeader({ headers: { accept: browserAcceptHeader } } as any)).to.equal(false)
   })
 
   it('returns false when q=0 for application/nostr+json', () => {
-    expect(hasExplicitNostrJsonAcceptHeader({ headers: { accept: 'application/nostr+json;q=0' } } as any)).to.equal(false)
+    expect(hasExplicitNostrJsonAcceptHeader({ headers: { accept: 'application/nostr+json;q=0' } } as any)).to.equal(
+      false,
+    )
   })
 })
 
@@ -155,7 +156,6 @@ describe('rootRequestHandler', () => {
       expect(doc.payments_url).to.equal('https://relay.example.com/nostream/invoices')
     })
 
-    
     it('includes optional NIP-11 fields when configured', () => {
       createSettingsStub.returns({
         ...baseSettings,
@@ -391,6 +391,39 @@ describe('rootRequestHandler', () => {
       })
     })
 
+    describe('supported_nips and NIP-86', () => {
+      const advertised = (settings: any) => {
+        createSettingsStub.returns(settings)
+        rootRequestHandler(req, res, next)
+        return res.send.lastCall.args[0].supported_nips
+      }
+      const admin = (nip98: Record<string, unknown>, enabled = true) => ({
+        ...baseSettings,
+        admin: { enabled, nip98 },
+      })
+
+      it('advertises 86 when the admin API and NIP-98 are on and a pubkey may use them', () => {
+        expect(advertised(admin({ enabled: true, allowedPubkeys: ['a'.repeat(64)] }))).to.include(86)
+      })
+
+      it('does not advertise 86 by default', () => {
+        expect(advertised(baseSettings)).to.not.include(86)
+      })
+
+      it('does not advertise 86 while the admin API is off', () => {
+        expect(advertised(admin({ enabled: true, allowedPubkeys: ['a'.repeat(64)] }, false))).to.not.include(86)
+      })
+
+      it('does not advertise 86 while NIP-98 is off', () => {
+        expect(advertised(admin({ enabled: false, allowedPubkeys: ['a'.repeat(64)] }))).to.not.include(86)
+      })
+
+      it('does not advertise 86 when no pubkey may use it', () => {
+        expect(advertised(admin({ enabled: true, allowedPubkeys: [] }))).to.not.include(86)
+        expect(advertised(admin({ enabled: true }))).to.not.include(86)
+      })
+    })
+
     it('sets limitation.search_supported to false when NIP-50 is disabled', () => {
       rootRequestHandler(req, res, next)
 
@@ -506,7 +539,13 @@ describe('rootRequestHandler', () => {
       ]
       const withPlans = (payments: Record<string, unknown> = {}) => ({
         ...baseSettings,
-        payments: { enabled: true, processor: 'lnbits', feeSchedules: { admission: [] }, subscriptionPlans: plans, ...payments },
+        payments: {
+          enabled: true,
+          processor: 'lnbits',
+          feeSchedules: { admission: [] },
+          subscriptionPlans: plans,
+          ...payments,
+        },
       })
 
       it('lists the plans under fees.subscription with the price in msats and the period in seconds', () => {

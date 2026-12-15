@@ -323,8 +323,8 @@ The settings below are listed in alphabetical order by name. Please keep this ta
 
 ## Relay management API (NIP-86)
 
-A [NIP-86](https://github.com/nostr-protocol/nips/blob/master/86.md) client can manage the pubkey lists of the relay
-over HTTP. It `POST`s to the relay URL with `Content-Type: application/nostr+json+rpc` and a body of
+A [NIP-86](https://github.com/nostr-protocol/nips/blob/master/86.md) client can manage the pubkey and kind lists and
+the name, description and icon of the relay over HTTP. It `POST`s to the relay URL with `Content-Type: application/nostr+json+rpc` and a body of
 `{"method": "<name>", "params": [...]}`, and gets `{"result": ...}` or `{"error": "..."}` back. Any other `POST` to the
 relay URL is not served.
 
@@ -350,14 +350,28 @@ params gets `200` with an `error`.
 | `unallowpubkey` | Takes the pubkey off the whitelist. It is not added to the blacklist. |
 | `listbannedpubkeys` | `[{"pubkey": "<hex>"}, ...]` from the blacklist. |
 | `listallowedpubkeys` | `[{"pubkey": "<hex>"}, ...]` from the whitelist. |
+| `allowkind` | Adds the kind to `limits.event.kind.whitelist` and takes it off `limits.event.kind.blacklist`. |
+| `disallowkind` | Adds the kind to `limits.event.kind.blacklist` and takes it off the whitelist. |
+| `listallowedkinds` | `[<kind>, ...]` from the kind whitelist. |
+| `listdisallowedkinds` | `[<kind>, ...]` from the kind blacklist. |
+| `changerelayname` | Sets `info.name`. It is required, so an empty one is refused. 256 characters at most. |
+| `changerelaydescription` | Sets `info.description`. An empty string clears it. 4096 characters at most. |
+| `changerelayicon` | Sets `info.icon`, an `http` or `https` URL of 2048 characters at most. An empty string clears it. |
 
 A pubkey is 64 hex characters. The optional reason of the ban and allow methods is accepted and not stored, and the
 lists do not return one. Changes are written to the settings file like the admin console's, take effect without a
 restart, and are recorded in the admin audit log.
 
+A kind is a whole number from 0 to 65535. The kind lists can also hold `[min, max]` ranges set in the settings file;
+the kind methods leave those as they are and the list methods do not return them, so a kind allowed with `allowkind`
+can still be refused by a range in the blacklist.
+
 **A non-empty whitelist means only those pubkeys can publish.** The first `allowpubkey` on a relay with an empty
 whitelist therefore turns an open relay into an allowlist-only one. That is what `limits.event.pubkey.whitelist` does
-everywhere else too.
+everywhere else too. A non-empty kind whitelist likewise means only those kinds are accepted.
+
+The relay lists 86 in `supported_nips` of its relay information document only while the API can be used, that is
+while `admin.enabled`, `admin.nip98.enabled` and a non-empty `admin.nip98.allowedPubkeys` are all set.
 
 ## Payment processors
 
