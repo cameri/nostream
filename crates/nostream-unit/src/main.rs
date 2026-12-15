@@ -1,6 +1,6 @@
 //! `unit-check` — the command over [`nostream_unit`].
 //!
-//! `check` exits 0 when the declaration and its three outputs agree, 1 when a
+//! `check` exits 0 when the declaration and its four outputs agree, 1 when a
 //! comparison fails, and 2 when a declaration or an input file cannot be used.
 
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ use nostream_unit::{Failure, check, load_unit, preview_fragment, read_test_list}
 #[command(
     name = "unit-check",
     version,
-    about = "Check a *.unit.toml declaration against its tests, its imports and its preview fragment"
+    about = "Check a *.unit.toml declaration against its tests, its imports, its forbidden paths and its preview fragment"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -23,7 +23,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the three checks over one unit, stopping at the first failure.
+    /// Run the four checks over one unit, stopping at the first failure.
     Check {
         /// The `*.unit.toml` file.
         unit: PathBuf,

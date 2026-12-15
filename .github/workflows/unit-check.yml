@@ -34,6 +34,14 @@ on:
       - 'crates/nostream-services/tests/membership_list.rs'
       - 'crates/nostream-services/tests/payments_service.rs'
       - 'crates/nostream-mcp/tests/store_families.rs'
+      # The admin settings doors: the declaration, its preview and the six tests. The
+      # restore gate needs no entry of its own: `crates/nostream-config/src/**` above
+      # already watches `store.rs`.
+      - 'crates/nostream-admin/spec/admin-settings-validate.unit.toml'
+      - 'crates/nostream-admin/spec/admin-settings-validate.preview.yml'
+      - 'crates/nostream-admin/src/**'
+      - 'crates/nostream-admin/tests/settings_routes.rs'
+      - 'crates/nostream-admin/tests/typed_schema_doors.rs'
       - '.github/workflows/unit-check.yml'
 
 jobs:
@@ -101,6 +109,18 @@ jobs:
           | grep -E '^(a_sidecar_revoke_is_republished_by_the_relay_reconcile): test$'
           > "$RUNNER_TEMP/membership-list-sidecar.txt"
 
+      # The admin doors' two settings-route stories; the target holds more, so the list is
+      # filtered to the claimed names as settings-bound's are.
+      - name: List the admin settings-route tests
+        run: >-
+          cargo test -p nostream-admin --test settings_routes -- --list
+          | grep -E '^(a_settings_patch_is_refused_when_the_value_does_not_fit_the_typed_schema|a_restore_is_refused_when_the_backup_does_not_fit_the_typed_schema): test$'
+          > "$RUNNER_TEMP/admin-settings-validate-settings_routes.txt"
+
+      # Every test in this target is a story here, so the raw list is supplied.
+      - name: List the admin typed-schema door tests
+        run: cargo test -p nostream-admin --test typed_schema_doors -- --list > "$RUNNER_TEMP/admin-settings-validate-typed_schema_doors.txt"
+
       - name: Check the NIP-05 decision unit
         run: >-
           cargo run -p nostream-unit -- check crates/nostream-core/spec/nip05.unit.toml
@@ -134,3 +154,11 @@ jobs:
           --test-list store_families="$RUNNER_TEMP/membership-list-sidecar.txt"
           --source crates/nostream-relay/src/nip43_membership.rs
           --preview crates/nostream-relay/spec/nip43-membership.preview.yml
+
+      - name: Check the admin settings unit
+        run: >-
+          cargo run -p nostream-unit -- check crates/nostream-admin/spec/admin-settings-validate.unit.toml
+          --test-list settings_routes="$RUNNER_TEMP/admin-settings-validate-settings_routes.txt"
+          --test-list typed_schema_doors="$RUNNER_TEMP/admin-settings-validate-typed_schema_doors.txt"
+          --source crates/nostream-admin/src
+          --preview crates/nostream-admin/spec/admin-settings-validate.preview.yml

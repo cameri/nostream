@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
 use crate::error::ConfigError;
+use crate::load::validate_document_and_fit;
 use crate::paths::SettingsPaths;
-use crate::validate::validate_document;
 use crate::value::is_plain_object;
 
 /// The backup file pattern (`^settings\.\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.yaml$`).
@@ -308,7 +308,7 @@ pub fn restore_backup(
     }
 
     let merged = crate::load::merge(defaults, &document);
-    let issues = validate_document(&merged, defaults);
+    let issues = validate_document_and_fit(&merged, defaults);
     if !issues.is_empty() {
         let paths: Vec<String> = issues.iter().map(|issue| issue.path.clone()).collect();
         return Err(ConfigError::BackupInvalid {

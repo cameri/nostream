@@ -71,6 +71,23 @@ fn the_binary_exits_one_for_a_hand_edited_preview() {
 }
 
 #[test]
+fn the_binary_exits_one_for_a_forbidden_path_call() {
+    let output = check("forbidden_call");
+    let stderr = stderr(&output);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr.contains("forbidden path \"nostream_config::validate_document\""),
+        "{stderr}"
+    );
+    assert!(stderr.contains("m.rs:2"), "{stderr}");
+    assert!(
+        stderr.contains("use nostream_config::validate_document_and_fit"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn the_binary_exits_zero_and_prints_the_green_line() {
     let output = check("green");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();

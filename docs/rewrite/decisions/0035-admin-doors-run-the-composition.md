@@ -1,0 +1,180 @@
+# ADR 0035: The admin doors run the composition, and the gate sees a call as well as an import
+
+- **Status:** accepted (job 080, issue #1487)
+- **Deciders:** the rewrite team, on this job's spec; the issue named the five call sites and
+  the spec chose the sixth door, the log-only sites, the `#[cfg(test)]` caller and the deny
+  rule's shape
+- **Date:** 2026-12-12
+
+## Context
+
+ADR 0032 D38 made `validate_document_and_fit` the only composition and left the admin API on
+the document walk alone, recording that gap as a follow-up issue. This is that issue.
+
+Five call sites graded the merged document with `nostream_config::validate_document` alone, and
+three of them are write paths that gate `save_user_settings` on that verdict:
+`patch_settings.rs:178` (save at `:189`), `patch_notifications.rs:83` (save at `:88`) and
+`utils/moderation.rs:412`, shared by both moderation routes (save at `post_moderation_actions.rs:54`).
+A sixth door, `POST /admin/settings/restore`, was gated by `crates/nostream-config/src/store.rs:311`
+and then wrote the backup's document at `:319`. A document whose only fault is in the typed
+schema was therefore accepted by every one of them, persisted, and discarded by the daemon on
+its next load, which then ran the shipped defaults. Two log-only sites
+(`crates/nostream-admin/src/state.rs:1114`, reached by `log_validation` and by `settings()`)
+reported the walk alone, and one `#[cfg(test)]` caller (`controllers/request_context.rs:169`)
+did the same.
+
+The gate that was supposed to keep this honest could not see it. `unit-check`'s capability
+check reads `use` statements only, and four of the six doors call the function fully qualified
+with no import line at all; the one import, at `utils/moderation.rs:15`, is the only thing a
+declaration could ever see. Rewriting the doors to import the composition would not help
+either: a regression that restores a fully-qualified call stays invisible.
+
+## Decisions
+
+| id | record | what |
+|---|---|---|
+| D51 | this ADR | the six doors and the two log sites run `nostream_config::validate_document_and_fit`, superseding ADR 0032 D38's "the admin API is not converted" clause |
+| D52 | this ADR | `nostream-unit` gains a `[[deny]]` rule that fails on a path expression as well as on an expanded `use` path, naming `file:line` and the declared message |
+| D53 | this ADR | `crates/nostream-admin/spec/admin-settings-validate.unit.toml` enumerates the crate's real imports — eleven `nostream_config` and four `nostream_storage` — and carries two deny entries; its preview is generated |
+| D54 | this ADR | the two log-only sites and the `#[cfg(test)]` caller are in scope with no per-file exemption, because the scan is crate-wide and cfg-blind |
+
+### D51 — The composition at every door, and no door left on the walk
+
+`post_settings_validate.rs:21` composes the merged document with the defaults; the response
+stays `200 {"valid","issues"}`. `state.rs`'s `validate_merged` composes and `log_validation`
+logs its findings, so the request-context log site grades the document the way the doors answer
+it. `settings()` logs the walk's findings and leaves the operator's typed finding to
+`log_fit_issue`'s once-per-rendering line (upstream #1473's `admin_issue_logging` test); both
+keep their signatures, and the composition is the only walk entry the crate may call (D52).
+`patch_settings.rs:178` composes the merged document with the defaults before
+the save at `:189`; that document is now *derived* from the one the save writes
+(`next_merged = merge(defaults, &next_user)`, `:70-74`) rather than the old merged document with
+each change poked into it, because the poke form drops the defaults' keys a container write
+restores and so refuses a document the save would make valid — `write_path`'s container-write
+test caught that, and no door is graded more loosely than before (`apply_changes:52-77`).
+`patch_notifications.rs:83` composes `merged_next` before the save at `:88`.
+`utils/moderation.rs:412` composes `merged` with `defaults`, unqualified behind an import that
+now names the composition, and both moderation routes reach it through
+`persist`. `store.rs:311` composes the merged backup with the defaults, so a restore whose
+backup does not fit is refused with `ConfigError::BackupInvalid { paths }` and writes nothing.
+
+The behaviour change is intended and one-directional: a document the walk approves but the
+typed schema cannot represent (a fractional `limits.event.pow.periodMs`, a `u32` overflow) is
+no longer written by the admin API. A document written before this change stays readable — the
+daemon already discarded it — while a *write* to it now fails. `POST /admin/settings/validate`
+still never refuses and still answers `200`; the gate 404s that route while such a document is
+stored, and that is unchanged (a product decision, out of scope here).
+
+### D52 — A deny rule over path expressions, too
+
+`Unit` gains `#[serde(default)] pub deny: Vec<Deny>`; `Deny` is `#[serde(deny_unknown_fields)]`
+with exactly `path` and `message`, both non-empty after `trim`, `path` without whitespace and
+not declared twice. An absent `[[deny]]` table is legal, so every existing declaration loads
+unchanged and no entry is required to match — a deny is a prohibition, not a demand.
+
+A forbidden path fails the check when it is a prefix of an expanded `use` path (compared
+segment by segment, so `use nostream_config::{merge, validate_document};` fails while
+`…::validate_document_and_fit` does not), or when it occurs as a path expression anywhere in
+the same blanked source the import scan uses. Every expanded path takes part in the first
+comparison, including one rooted at `crate`, `self`, `super`, `std`, `core` or `alloc`: the
+capability comparison drops those roots because a capability names a crate the surface
+consumes, while a denial is over a path expression wherever it is rooted, so
+`use std::{fs::write};` fails an entry for `std::fs::write`. A `use` whose keyword is separated
+from its tree by any whitespace — a newline or tab included, and behind a visibility such as
+`pub(in path) use`, whose own parts may be separated the same way — is one statement: the reader
+finds the keyword anywhere in the blanked source, walks back over the visibility to the
+statement's first character however many lines it spans, and reads forward to the `;`, so `use`
+then `nostream_config::{validate_document};` imports the path the joined form does. A keyword with
+no tree after it — `noop! { use }` — starts no statement: the scan requires an identifier, `::`,
+`{` or `*` after the keyword, and advances one character otherwise, so the import that follows is
+still read. The scan reads a macro token tree as code: a `use` inside a `macro_rules!` body is
+read as a statement, and over-acceptance there is preferred to a missed import. `check` reads and
+blanks every file under `--source` once (`load_sources`) and hands that text to the import
+scan and to every entry, so the tree is traversed once and each file is read and blanked once per
+check — a new `[[deny]]` entry adds one in-memory scan per file, no I/O and no second blanking.
+The expression scan allows whitespace — a newline included — around each `::`, and requires the
+character before the match and the character after it to be outside the identifier class
+(`char::is_alphanumeric` or `_`). The rule is the path, not the call:
+`let walk = nostream_config::validate_document;` is an occurrence, a turbofish after it does not
+end the match, and a longer identifier (`validate_documents`, `validate_document_and_fit`) is
+not a match. Comments and string literals are blanked, so a mention there neither fails nor
+satisfies anything. One entry covers one path, by segment prefix, so the walk's
+module-qualified spelling is a second entry rather than a wider first one (D53).
+
+The failure is `Failure::Check` (exit 1) carrying the forbidden path, `file:line`, the trimmed
+source line and the declared message; the first occurrence wins, ordered by file path then
+line, so one tree always reports the same one. The deny check runs after capability ↔ code and
+before capability ↔ preview, so a tree that both calls a forbidden path and carries a stale
+preview reports the deny. `Report` gains `denials`, and `ok_line` prints
+`{c} capabilities; {d} forbidden path{s}; {preview} matches`.
+
+Residual gaps, stated rather than closed: code reached only through `include!` from outside
+`--source`, a macro defined in another crate that expands to the forbidden path, and the
+identifier class — `char::is_alphanumeric` or `_` rather than the XID_Start/XID_Continue tables,
+because the workspace adds no crate for them. Every letter and digit in every script counts, so
+`crate::foo::targeté` is not `crate::foo::target`; a combining mark or a letterlike symbol that
+is XID_Continue but not alphanumeric is read as a boundary, which can report a distinct
+identifier as the denied path, and the import scan can stop at the same character. An alias
+or glob import is not one — `use nostream_config as nc;` and `use nostream_config::*;` both
+expand to the bare `nostream_config` path, which no entry of the enumerated `config` list
+covers, so capability ↔ code fails first. The enumeration's teeth are import-shaped for every
+path except the denied ones: a fully-qualified call to a *different* undeclared
+`nostream_config` item is invisible to both checks, so a deny entry protects the one name it
+spells and nothing beside it.
+
+### D53 — An enumerated declaration, fifteen capabilities wide and two deny entries deep
+
+`crates/nostream-admin/spec/admin-settings-validate.unit.toml` declares `--source` the crate's
+whole `src/` and enumerates its real imports at item granularity:
+`[capabilities].config` as the eleven `nostream_config` prefixes the crate uses
+(`ConfigError`, `Issue`, `Settings`, `SettingsPaths`, `fit`, `load_defaults`,
+`load_user_settings`, `merge`, `notifications`, `redaction`, `validate_document_and_fit`), and
+`[capabilities].db` as the four `nostream_storage` items it uses (`StorageError`,
+`error::EscapedStr`, `repositories::EventPurgeCounts`, `repositories::Nip05Verification`).
+`db = []` cannot pass: `unit-check` classifies `nostream_storage` as the db layer, so every one
+of those five `use` lines fails capability ↔ code — measured at `error.rs:11`, `capability "db"
+is used but not declared, exit 1`. The item granularity is the same choice `config` makes; a
+bare `nostream_storage` would cover everything the layer can reach. The ok line therefore
+reports **15 capabilities**, and the spec's quoted `11` counts `config` alone.
+
+Two `[[deny]]` entries, because one entry covers one path by segment prefix: `nostream_config::validate_document`
+(the function, named directly or imported) and `nostream_config::validate` (the module the walk
+is defined in). The second closes a bypass the first cannot see — `nostream_config::validate::validate_document`
+differs at the segment after the crate — and was measured passing the check before it existed
+(exit 0 on a planted module-qualified call) and failing after (exit 1, naming `state.rs` and
+the module path). No bare `nostream_config` entry: it would cover everything and remove the
+enumeration's teeth. Six stories bind the six behavioural tests across the two targets
+(`settings_routes`, `typed_schema_doors`), and the preview is generated, never written.
+
+`.github/workflows/unit-check.yml` runs the unit: the declaration, its preview, the crate's
+`src/`, the two test files and the workflow itself are `paths:` entries, two `--list` steps
+produce the two targets' lists (the settings-route one filtered to the two claimed names, as
+the settings-bound unit's are), and one `check` step runs with both lists. The restore gate
+needs no path entry of its own: the existing `crates/nostream-config/src/**` entry watches it.
+
+### D54 — No per-file exemption
+
+The scan is crate-wide and `#[cfg(test)]`-blind, so the `#[cfg(test)]` caller at
+`controllers/request_context.rs:169` composes (`use nostream_config::{load_defaults, merge};`
+plus a fully-qualified call) and its assertion — the shipped defaults report no issue — stays.
+The two log-only sites are in scope the same way and neither calls the walk: `log_validation`
+logs the composition, and `settings()` logs the walk's findings from the composition with the
+typed finding dropped, because `log_fit_issue` names the operator's finding once per rendering
+(D51). A per-file `--source` was rejected: the stories and the lists are unit-global, so a second
+source would need a second declaration and leave the rest of the crate unwatched.
+
+## Consequences
+
+- Every admin write path refuses a document whose only fault is typed, before the save; the
+  six behavioural tests assert the file's bytes (and, for four of them, that the outbox queued
+  nothing) so a refusal computed after the save cannot pass.
+- `settings()` pays one extra typed parse per admin request: it composes to log, then fits
+  again to return the value. The document is small and in page cache, the path is authenticated
+  admin traffic, and the alternative — a second public composition returning
+  `Result<Settings, Vec<Issue>>` — is new API nobody asked for.
+- A deleted door, or a new one written with the walk alone, fails `unit-check` on the same
+  commit, in a `#[cfg(test)]` module too.
+- The gate's own tests pin the rule from both sides: a call, a bare reference, a split call, a
+  plain import and a grouped import all fail; a comment, a string, the composition and a longer
+  identifier stay green; a denied call reports before a stale preview; and a call through the
+  walk's own module fails only when the module entry is declared, which is why both entries ship.

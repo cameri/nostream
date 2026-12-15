@@ -12,7 +12,7 @@
 use std::net::IpAddr;
 use std::str::FromStr;
 
-use nostream_config::{Issue, validate_document};
+use nostream_config::{Issue, validate_document_and_fit};
 use nostream_storage::error::EscapedStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -409,7 +409,7 @@ pub fn normalize(limits: &ModerationLimits) -> Result<ModerationLimits, Moderati
 
 /// The merged document's validation issues (`Validation failed`'s `issues`).
 pub fn validation_issues(merged: &serde_yaml::Value, defaults: &serde_yaml::Value) -> Vec<Issue> {
-    validate_document(merged, defaults)
+    validate_document_and_fit(merged, defaults)
 }
 
 #[cfg(test)]

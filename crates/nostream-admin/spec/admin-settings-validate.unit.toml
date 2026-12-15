@@ -1,0 +1,99 @@
+# The admin settings doors: every place the admin surface grades the merged document, and the
+# one composition they all use (ADR 0035, D51).
+#
+# `unit-check` scans the crate's whole `src/` (`--source crates/nostream-admin/src`), so the
+# deny rule below reaches the six doors and the `#[cfg(test)]` caller alike, and every
+# `nostream_config` import the crate has is enumerated: a bare `nostream_config` entry would
+# cover all of them and remove the list's teeth. `db` is enumerated at the same item
+# granularity for the four `nostream_storage` imports the crate has — `db = []` cannot pass,
+# because the capability check classifies every one of them as the db layer.
+[surface]
+name = "admin-settings-validate"
+crate = "nostream-admin"
+module = "controllers"
+symbol = "post_settings_validate::handle"
+
+[capabilities]
+egress = []
+db = [
+  "nostream_storage::StorageError",
+  "nostream_storage::error::EscapedStr",
+  "nostream_storage::repositories::EventPurgeCounts",
+  "nostream_storage::repositories::Nip05Verification",
+]
+config = [
+  "nostream_config::ConfigError",
+  "nostream_config::Issue",
+  "nostream_config::Settings",
+  "nostream_config::SettingsPaths",
+  "nostream_config::fit",
+  "nostream_config::load_defaults",
+  "nostream_config::load_user_settings",
+  "nostream_config::merge",
+  "nostream_config::notifications",
+  "nostream_config::redaction",
+  "nostream_config::validate_document_and_fit",
+]
+
+[[deny]]
+path = "nostream_config::validate_document"
+message = "call nostream_config::validate_document_and_fit instead: every admin door grades the typed schema beside the walk (ADR 0035, D51)"
+
+# The walk has two names, and a deny entry covers one path: the function itself, and the
+# module it is defined in (the bypass a prefix entry cannot catch, because the segments differ
+# at `validate`). Both forms are what a door can regress to.
+[[deny]]
+path = "nostream_config::validate"
+message = "the validate module is the document walk: import nostream_config::validate_document_and_fit from the crate root instead (ADR 0035, D51)"
+
+[[story]]
+name = "a_settings_patch_is_refused_when_the_value_does_not_fit_the_typed_schema"
+target = "settings_routes"
+test = "a_settings_patch_is_refused_when_the_value_does_not_fit_the_typed_schema"
+given = "a stored document that fits the typed schema, and a patch setting limits.event.pow.periodMs to 1000.5"
+when = "PATCH /admin/settings runs"
+then = "it answers 400 with the typed issue and settings.yaml is byte-equal to the snapshot"
+
+[[story]]
+name = "a_restore_is_refused_when_the_backup_does_not_fit_the_typed_schema"
+target = "settings_routes"
+test = "a_restore_is_refused_when_the_backup_does_not_fit_the_typed_schema"
+given = "a backup file holding a fractional limits.event.pow.periodMs"
+when = "POST /admin/settings/restore names it"
+then = "it answers 400 Backup failed validation, settings.yaml is unchanged and no backup was copied"
+
+[[story]]
+name = "post_settings_validate_reports_a_typed_fault"
+target = "typed_schema_doors"
+test = "post_settings_validate_reports_a_typed_fault"
+given = "a stored document whose only fault is a fractional limits.event.pow.periodMs"
+when = "POST /admin/settings/validate runs"
+then = "it answers 200 valid:false with the typed path and message"
+
+[[story]]
+name = "a_notifications_patch_is_refused_when_the_document_does_not_fit_the_typed_schema"
+target = "typed_schema_doors"
+test = "a_notifications_patch_is_refused_when_the_document_does_not_fit_the_typed_schema"
+given = "a stored document whose only fault is a fractional limits.event.pow.periodMs"
+when = "PATCH /admin/notifications applies a patch the schema accepts"
+then = "it answers 400 with the typed issue, settings.yaml is unchanged and no settings.changed row is queued"
+
+[[story]]
+name = "a_moderation_action_is_refused_when_the_document_does_not_fit_the_typed_schema"
+target = "typed_schema_doors"
+test = "a_moderation_action_is_refused_when_the_document_does_not_fit_the_typed_schema"
+given = "a stored document whose only fault is a fractional limits.event.pow.periodMs"
+when = "POST /admin/moderation/actions bans a pubkey"
+then = "it answers 400 with the typed issue, settings.yaml is unchanged and no settings.changed row is queued"
+
+[[story]]
+name = "a_limits_patch_is_refused_when_the_document_does_not_fit_the_typed_schema"
+target = "typed_schema_doors"
+test = "a_limits_patch_is_refused_when_the_document_does_not_fit_the_typed_schema"
+given = "a stored document whose only fault is a fractional limits.event.pow.periodMs"
+when = "PATCH /admin/moderation/limits blacklists a pubkey"
+then = "it answers 400 with the typed issue, settings.yaml is unchanged and no settings.changed row is queued"
+
+[proof]
+command = "cargo test --workspace --all-features"
+expect = "test result: ok."
