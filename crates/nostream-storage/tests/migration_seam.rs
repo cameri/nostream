@@ -10,7 +10,9 @@
 use chrono::{DateTime, TimeZone, Utc};
 use nostream_core::{Event, EventId, Kind, Pubkey, Signature};
 use nostream_storage::migration::MigrationRow;
-use nostream_storage::repositories::{EventRecord, Report, ReportType};
+use nostream_storage::repositories::{
+    EventRecord, Invoice, InvoicePurpose, InvoiceStatus, InvoiceUnit, Report, ReportType,
+};
 
 fn instant(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
@@ -41,6 +43,56 @@ fn record(row_id: Option<&str>, content: &str, first_seen: DateTime<Utc>) -> Eve
 
 fn canonical(row: &MigrationRow) -> Vec<u8> {
     row.canonical().expect("a row serialises")
+}
+
+#[test]
+fn an_admission_invoice_keeps_its_pre_peering_canonical_bytes() {
+    let epoch = instant("2020-01-01T00:00:00Z");
+    let invoice = Invoice {
+        id: "invoice-1".to_owned(),
+        pubkey: Pubkey::from_byte_array([0; 32]),
+        bolt11: "lnbc1".to_owned(),
+        amount_requested: 1_000,
+        amount_paid: None,
+        unit: InvoiceUnit::Msats,
+        status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
+        description: "admission".to_owned(),
+        confirmed_at: None,
+        expires_at: None,
+        updated_at: epoch,
+        created_at: epoch,
+        verify_url: None,
+    };
+    let zeros = "0".repeat(64);
+    let expected = format!(
+        concat!(
+            "{{\"Invoice\":{{\"id\":\"invoice-1\",\"pubkey\":\"{}\",\"bolt11\":\"lnbc1\",",
+            "\"amount_requested\":1000,\"amount_paid\":null,\"unit\":\"msats\",",
+            "\"status\":\"pending\",\"description\":\"admission\",\"confirmed_at\":null,",
+            "\"expires_at\":null,\"updated_at\":\"2020-01-01T00:00:00Z\",",
+            "\"created_at\":\"2020-01-01T00:00:00Z\",\"verify_url\":null}}}}"
+        ),
+        zeros
+    );
+    assert_eq!(
+        String::from_utf8(canonical(&MigrationRow::Invoice(invoice.clone()))).expect("utf-8"),
+        expected
+    );
+
+    // A peering invoice is new data and carries the new fields.
+    let peering = Invoice {
+        purpose: InvoicePurpose::Peering,
+        term_amount_msats: Some(21_000),
+        term_period_seconds: Some(2_592_000),
+        ..invoice
+    };
+    let bytes = String::from_utf8(canonical(&MigrationRow::Invoice(peering))).expect("utf-8");
+    assert!(bytes.contains("\"purpose\":\"peering\""));
+    assert!(bytes.contains("\"term_amount_msats\":21000"));
+    assert!(bytes.contains("\"term_period_seconds\":2592000"));
 }
 
 #[test]

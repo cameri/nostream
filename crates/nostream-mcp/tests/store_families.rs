@@ -49,9 +49,9 @@ use nostream_relay::nip43_membership::MembershipListPublisher;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::workers::membership_list::MembershipListWorker;
 use nostream_storage::repositories::{
-    EventRecord, EventRepository, FieldUpdate, Invoice, InvoiceRepository, InvoiceStatus,
-    InvoiceUnit, NewReport, ReconciliationItem, Report, ReportRepository, ReportType, User,
-    UserPatch, UserRepository,
+    EventRecord, EventRepository, FieldUpdate, Invoice, InvoicePurpose, InvoiceRepository,
+    InvoiceStatus, InvoiceUnit, NewReport, ReconciliationItem, Report, ReportRepository,
+    ReportType, User, UserPatch, UserRepository,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -109,6 +109,9 @@ fn invoice(id: &str, pubkey: &Pubkey, status: InvoiceStatus, created_at: DateTim
         amount_paid: None,
         unit: InvoiceUnit::Sats,
         status,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
         description: format!("invoice {id}"),
         confirmed_at: None,
         expires_at: None,
@@ -793,7 +796,7 @@ async fn invoices_get_answers_the_row_and_a_miss_is_null() {
     let row = answer["invoice"].as_object().expect("one invoice row");
     assert_eq!(
         row.len(),
-        13,
+        14,
         "the struct's own field count: {}",
         row.keys().cloned().collect::<Vec<_>>().join(", ")
     );
@@ -805,6 +808,7 @@ async fn invoices_get_answers_the_row_and_a_miss_is_null() {
         "amount_paid",
         "unit",
         "status",
+        "purpose",
         "description",
         "confirmed_at",
         "expires_at",
@@ -814,11 +818,12 @@ async fn invoices_get_answers_the_row_and_a_miss_is_null() {
     ] {
         assert!(
             row.contains_key(field),
-            "{field} is one of the thirteen: {answer}"
+            "{field} is one of the fourteen: {answer}"
         );
     }
     assert_eq!(answer["invoice"]["unit"], "sats", "{answer}");
     assert_eq!(answer["invoice"]["status"], "pending", "{answer}");
+    assert_eq!(answer["invoice"]["purpose"], "admission", "{answer}");
     for field in ["amount_paid", "confirmed_at", "expires_at", "verify_url"] {
         assert!(answer["invoice"][field].is_null(), "{field}: {answer}");
     }

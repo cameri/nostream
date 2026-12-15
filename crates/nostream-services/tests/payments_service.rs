@@ -23,7 +23,8 @@ use nostream_services::services::payments_service::PaymentsService;
 use nostream_services::testing;
 use nostream_services::unavailable::ServiceStores;
 use nostream_storage::repositories::{
-    Invoice, InvoiceStatus, InvoiceUnit, StorageFuture, User, UserPatch, UserRepository,
+    Invoice, InvoicePurpose, InvoiceStatus, InvoiceUnit, StorageFuture, User, UserPatch,
+    UserRepository,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -150,6 +151,9 @@ fn invoice(unit: InvoiceUnit, amount_paid: Option<i64>) -> Invoice {
         amount_paid,
         unit,
         status: InvoiceStatus::Completed,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
         description: "admission".to_owned(),
         confirmed_at: Some(DateTime::from_timestamp(1_700_000_000, 0).expect("a date")),
         expires_at: Some(DateTime::from_timestamp(1_700_100_000, 0).expect("a date")),

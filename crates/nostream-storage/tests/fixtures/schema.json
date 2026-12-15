@@ -634,6 +634,45 @@
       null
     ],
     [
+      "invoices",
+      "purpose",
+      14,
+      "text",
+      "text",
+      "NO",
+      "'admission'::text",
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      "invoices",
+      "term_amount_msats",
+      15,
+      "bigint",
+      "int8",
+      "YES",
+      null,
+      null,
+      64,
+      0,
+      null
+    ],
+    [
+      "invoices",
+      "term_period_seconds",
+      16,
+      "integer",
+      "int4",
+      "YES",
+      null,
+      null,
+      32,
+      0,
+      null
+    ],
+    [
       "nip05_verifications",
       "pubkey",
       1,
@@ -1319,6 +1358,11 @@
     ],
     [
       "invoices",
+      "idx_invoices_purpose_status",
+      "CREATE INDEX idx_invoices_purpose_status ON public.invoices USING btree (purpose, status)"
+    ],
+    [
+      "invoices",
       "invoices_pending_created_at_idx",
       "CREATE INDEX invoices_pending_created_at_idx ON public.invoices USING btree (created_at) WHERE (status = 'pending'::text)"
     ],
@@ -1471,6 +1515,11 @@
     ],
     [
       "invoices",
+      "invoices_purpose_check",
+      "CHECK ((purpose = ANY (ARRAY['admission'::text, 'subscription'::text, 'peering'::text])))"
+    ],
+    [
+      "invoices",
       "invoices_status_check",
       "CHECK ((status = ANY (ARRAY['pending'::text, 'completed'::text, 'expired'::text])))"
     ],
@@ -1549,7 +1598,7 @@
     [
       "confirm_invoice",
       "invoice_id text, amount_received bigint, confirmation_date timestamp without time zone",
-      "CREATE OR REPLACE FUNCTION public.confirm_invoice(invoice_id text, amount_received bigint, confirmation_date timestamp without time zone)\n RETURNS integer\n LANGUAGE plpgsql\nAS $function$\nDECLARE\n  payee BYTEA;\n  confirmed_date TIMESTAMP WITHOUT TIME ZONE;\n  invoice_unit TEXT;\nBEGIN\n  PERFORM ASSERT_SERIALIZED();\n\n  SELECT \"pubkey\", \"confirmed_at\", \"unit\" INTO payee, confirmed_date, invoice_unit FROM \"invoices\" WHERE id = invoice_id;\n  IF confirmed_date IS NULL THEN\n      UPDATE invoices\n      SET\n        \"confirmed_at\" = confirmation_date,\n        \"amount_paid\" = amount_received,\n        \"updated_at\" = now_utc()\n      WHERE id = invoice_id;\n      IF invoice_unit = 'sats' THEN\n        UPDATE users SET balance = balance + amount_received * 1000 WHERE \"pubkey\" = payee;\n      ELSIF invoice_unit = 'msats' THEN\n        UPDATE users SET balance = balance + amount_received WHERE \"pubkey\" = payee;\n      ELSIF invoice_unit = 'btc' THEN\n        UPDATE users SET balance = balance + amount_received * 100000000 * 1000 WHERE \"pubkey\" = payee;\n      END IF;\n  END IF;\n  RETURN 0;\nEND;\n$function$\n"
+      "CREATE OR REPLACE FUNCTION public.confirm_invoice(invoice_id text, amount_received bigint, confirmation_date timestamp without time zone)\n RETURNS integer\n LANGUAGE plpgsql\nAS $function$\nDECLARE\n  payee BYTEA;\n  confirmed_date TIMESTAMP WITHOUT TIME ZONE;\n  invoice_unit TEXT;\n  invoice_purpose TEXT;\nBEGIN\n  PERFORM ASSERT_SERIALIZED();\n\n  SELECT \"pubkey\", \"confirmed_at\", \"unit\", \"purpose\"\n    INTO payee, confirmed_date, invoice_unit, invoice_purpose\n    FROM \"invoices\"\n    WHERE id = invoice_id;\n\n  IF confirmed_date IS NULL THEN\n      UPDATE invoices\n      SET\n        \"confirmed_at\" = confirmation_date,\n        \"amount_paid\" = amount_received,\n        \"updated_at\" = now_utc()\n      WHERE id = invoice_id;\n\n      IF invoice_purpose <> 'peering' THEN\n        IF invoice_unit = 'sats' THEN\n          UPDATE users SET balance = balance + amount_received * 1000 WHERE \"pubkey\" = payee;\n        ELSIF invoice_unit = 'msats' THEN\n          UPDATE users SET balance = balance + amount_received WHERE \"pubkey\" = payee;\n        ELSIF invoice_unit = 'btc' THEN\n          UPDATE users SET balance = balance + amount_received * 100000000 * 1000 WHERE \"pubkey\" = payee;\n        END IF;\n      END IF;\n  END IF;\n  RETURN 0;\nEND;\n$function$\n"
     ],
     [
       "now_utc",

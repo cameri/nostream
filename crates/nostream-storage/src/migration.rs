@@ -24,8 +24,8 @@ use chrono::{DateTime, Utc};
 
 use crate::error::StorageError;
 use crate::repositories::{
-    DeliveryLogEntry, DvmJob, EventRecord, InviteCode, Invoice, Nip05Verification, OutboxMessage,
-    Report, StorageFuture, User,
+    DeliveryLogEntry, DvmJob, EventRecord, InviteCode, Invoice, InvoicePurpose, InvoiceStatus,
+    InvoiceUnit, Nip05Verification, OutboxMessage, Report, StorageFuture, User,
 };
 
 /// One table the migration moves, in the order the copy walks them.
@@ -127,6 +127,31 @@ pub enum MigrationRow {
     User(MigratedUser),
 }
 
+/// The pre-peering invoice projection: the fields a format-2 manifest written before the
+/// peering columns existed checksummed. It exists only so an admission invoice with no terms
+/// keeps exactly its old canonical bytes and an existing manifest still verifies.
+#[derive(serde::Serialize)]
+enum LegacyMigrationRow<'a> {
+    Invoice(LegacyInvoice<'a>),
+}
+
+#[derive(serde::Serialize)]
+struct LegacyInvoice<'a> {
+    id: &'a str,
+    pubkey: &'a nostream_core::Pubkey,
+    bolt11: &'a str,
+    amount_requested: i64,
+    amount_paid: Option<i64>,
+    unit: InvoiceUnit,
+    status: InvoiceStatus,
+    description: &'a str,
+    confirmed_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+    created_at: DateTime<Utc>,
+    verify_url: &'a Option<String>,
+}
+
 impl MigrationRow {
     /// The table this row belongs to.
     pub const fn table(&self) -> MigratedTable {
@@ -166,8 +191,41 @@ impl MigrationRow {
     /// [`EventRecord::row_id`] is set to `None` — it is the one column that is not stored
     /// (`crate::lmdb::rows` sets it to `None` on every read) — and every instant is truncated
     /// to the microsecond precision a PostgreSQL `timestamp` column has.
+    ///
+    /// An invoice's projection is also frozen at the format-2 shape: one that is admission and
+    /// carries no terms serialises without the peering columns, so a manifest written before
+    /// those columns existed still checksums the same bytes (ADR 0013 D4/D7).
     pub fn canonical(&self) -> Result<Vec<u8>, StorageError> {
-        serde_json::to_vec(&self.normalised()).map_err(|error| StorageError::InvalidRow {
+        let row = self.normalised();
+        let bytes = match &row {
+            // A format-2 manifest written before the peering columns existed checksums the
+            // pre-peering invoice projection. An admission invoice with no terms is byte-for-byte
+            // the old row, so an existing manifest still verifies after the upgrade (ADR 0013
+            // D4/D7). Peering or subscription rows are new data and carry the new fields.
+            Self::Invoice(invoice)
+                if invoice.purpose == InvoicePurpose::Admission
+                    && invoice.term_amount_msats.is_none()
+                    && invoice.term_period_seconds.is_none() =>
+            {
+                serde_json::to_vec(&LegacyMigrationRow::Invoice(LegacyInvoice {
+                    id: &invoice.id,
+                    pubkey: &invoice.pubkey,
+                    bolt11: &invoice.bolt11,
+                    amount_requested: invoice.amount_requested,
+                    amount_paid: invoice.amount_paid,
+                    unit: invoice.unit,
+                    status: invoice.status,
+                    description: &invoice.description,
+                    confirmed_at: invoice.confirmed_at,
+                    expires_at: invoice.expires_at,
+                    updated_at: invoice.updated_at,
+                    created_at: invoice.created_at,
+                    verify_url: &invoice.verify_url,
+                }))
+            }
+            _ => serde_json::to_vec(&row),
+        };
+        bytes.map_err(|error| StorageError::InvalidRow {
             table: self.table().name(),
             column: "value",
             value: error.to_string(),

@@ -14,7 +14,7 @@ use nostream_services::payments::InvoiceUpdate;
 use nostream_services::services::payments_service::PaymentsService;
 use nostream_services::testing;
 use nostream_services::unavailable::ServiceStores;
-use nostream_storage::repositories::{Invoice, InvoiceStatus, InvoiceUnit};
+use nostream_storage::repositories::{Invoice, InvoicePurpose, InvoiceStatus, InvoiceUnit};
 use tokio::sync::broadcast;
 
 const NOW_MS: u64 = 1_700_000_000_000;
@@ -89,6 +89,9 @@ fn invoice(id: &str, status: InvoiceStatus, expires_at: Option<i64>) -> Invoice 
         amount_paid: None,
         unit: InvoiceUnit::Msats,
         status,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
         description: "admission".to_owned(),
         confirmed_at: None,
         expires_at: expires_at.and_then(|seconds| DateTime::from_timestamp(seconds, 0)),

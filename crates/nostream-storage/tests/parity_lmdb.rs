@@ -28,11 +28,11 @@ use nostream_storage::StorageError;
 use nostream_storage::lmdb::{SEARCH_INDEX_DB, SEARCH_INDEX_MARKER, SEARCH_INDEX_VERSION};
 use nostream_storage::repositories::{
     CreateInviteCodeOptions, DeliveryLogFilters, DvmJobStatus, EventRecord, EventRepository,
-    EventRetentionOptions, FieldUpdate, InviteCodeRepository, Invoice, InvoiceRepository,
-    InvoiceStatus, InvoiceUnit, NewDeliveryLogEntry, NewReport, Nip05Verification,
-    NotificationDeliveryLogRepository, NotificationDeliveryStatus, NotificationOutboxRepository,
-    NotificationTargetType, ReconciliationItem, ReportType, SearchRule, UserRepository,
-    collect_records,
+    EventRetentionOptions, FieldUpdate, InviteCodeRepository, Invoice, InvoicePurpose,
+    InvoiceRepository, InvoiceStatus, InvoiceUnit, NewDeliveryLogEntry, NewReport,
+    Nip05Verification, NotificationDeliveryLogRepository, NotificationDeliveryStatus,
+    NotificationOutboxRepository, NotificationTargetType, ReconciliationItem, ReportType,
+    SearchRule, UserRepository, collect_records,
 };
 
 mod common;
@@ -468,6 +468,9 @@ async fn confirm_invoice_scales_by_unit_and_rejects_an_overflow() {
         amount_paid: None,
         unit: InvoiceUnit::Sats,
         status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
         description: "test".to_owned(),
         confirmed_at: None,
         expires_at: None,
@@ -510,6 +513,49 @@ async fn confirm_invoice_scales_by_unit_and_rejects_an_overflow() {
     assert_eq!(
         backend.get_balance_by_pubkey(&btc_payee).await.unwrap(),
         100_000_000_000
+    );
+
+    // A peering invoice is paid by another relay: confirm it, but do not credit the payee.
+    let peering_payee = Pubkey::from_byte_array([11; 32]);
+    backend.admit_user(&peering_payee, now).await.unwrap();
+    let peering_invoice = Invoice {
+        id: "invoice-peering".to_owned(),
+        pubkey: peering_payee,
+        bolt11: "lnbc1".to_owned(),
+        amount_requested: 1_000,
+        amount_paid: None,
+        unit: InvoiceUnit::Msats,
+        status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Peering,
+        term_amount_msats: Some(21_000),
+        term_period_seconds: Some(2_592_000),
+        description: "peering".to_owned(),
+        confirmed_at: None,
+        expires_at: None,
+        updated_at: now,
+        created_at: now,
+        verify_url: None,
+    };
+    InvoiceRepository::upsert(&backend, &peering_invoice)
+        .await
+        .unwrap();
+    backend
+        .confirm_invoice("invoice-peering", 1_000, now)
+        .await
+        .unwrap();
+    let stored = backend
+        .find_by_id("invoice-peering")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.purpose, InvoicePurpose::Peering);
+    assert_eq!(stored.term_amount_msats, Some(21_000));
+    assert_eq!(stored.term_period_seconds, Some(2_592_000));
+    assert_eq!(stored.amount_paid, Some(1_000));
+    assert_eq!(
+        backend.get_balance_by_pubkey(&peering_payee).await.unwrap(),
+        0,
+        "a peering invoice must not credit a user balance"
     );
 
     // An `int8` overflow is an error, not a wrap, and nothing is written (V19).
@@ -568,6 +614,9 @@ async fn a_nanosecond_instant_reads_back_at_microsecond_precision() {
         amount_paid: None,
         unit: InvoiceUnit::Sats,
         status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
         description: "test".to_owned(),
         confirmed_at: None,
         expires_at: Some(instant),

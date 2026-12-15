@@ -70,6 +70,9 @@ pub(crate) fn invoice(row: &PgRow) -> Result<Invoice, StorageError> {
         amount_paid: row.try_get::<Option<i64>, _>("amount_paid")?,
         unit: enum_column(row, "unit")?,
         status: enum_column(row, "status")?,
+        purpose: enum_column(row, "purpose")?,
+        term_amount_msats: row.try_get::<Option<i64>, _>("term_amount_msats")?,
+        term_period_seconds: row.try_get::<Option<i32>, _>("term_period_seconds")?,
         description: row
             .try_get::<Option<String>, _>("description")?
             .unwrap_or_default(),

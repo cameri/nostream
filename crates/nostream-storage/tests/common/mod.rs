@@ -566,6 +566,17 @@ pub async fn run_op(
                     .expect("a status")
                     .parse()
                     .expect("a status"),
+                purpose: value
+                    .get("purpose")
+                    .and_then(Value::as_str)
+                    .unwrap_or("admission")
+                    .parse()
+                    .expect("a purpose"),
+                term_amount_msats: value.get("term_amount_msats").and_then(Value::as_i64),
+                term_period_seconds: value
+                    .get("term_period_seconds")
+                    .and_then(Value::as_i64)
+                    .map(|seconds| i32::try_from(seconds).expect("a period")),
                 description: text(value, "description"),
                 confirmed_at: value
                     .get("confirmed_at")
