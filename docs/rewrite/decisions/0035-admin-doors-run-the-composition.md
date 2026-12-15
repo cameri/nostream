@@ -41,9 +41,12 @@ either: a regression that restores a fully-qualified call stays invisible.
 ### D51 — The composition at every door, and no door left on the walk
 
 `post_settings_validate.rs:21` composes the merged document with the defaults; the response
-stays `200 {"valid","issues"}`. `state.rs`'s `validate_merged` composes, so `log_validation`
-and `settings()` (its two callers) log the same findings the doors answer with, and both keep
-their signatures. `patch_settings.rs:178` composes the merged document with the defaults before
+stays `200 {"valid","issues"}`. `state.rs`'s `validate_merged` composes and `log_validation`
+logs its findings, so the request-context log site grades the document the way the doors answer
+it. `settings()` logs the walk's findings and leaves the operator's typed finding to
+`log_fit_issue`'s once-per-rendering line (upstream #1473's `admin_issue_logging` test); both
+keep their signatures, and the composition is the only walk entry the crate may call (D52).
+`patch_settings.rs:178` composes the merged document with the defaults before
 the save at `:189`; that document is now *derived* from the one the save writes
 (`next_merged = merge(defaults, &next_user)`, `:70-74`) rather than the old merged document with
 each change poked into it, because the poke form drops the defaults' keys a container write
@@ -81,8 +84,12 @@ from its tree by any whitespace — a newline or tab included, and behind a visi
 `pub(in path) use`, whose own parts may be separated the same way — is one statement: the reader
 finds the keyword anywhere in the blanked source, walks back over the visibility to the
 statement's first character however many lines it spans, and reads forward to the `;`, so `use`
-then `nostream_config::{validate_document};` imports the path the joined form does. `check` reads
-and blanks every file under `--source` once (`load_sources`) and hands that text to the import
+then `nostream_config::{validate_document};` imports the path the joined form does. A keyword with
+no tree after it — `noop! { use }` — starts no statement: the scan requires an identifier, `::`,
+`{` or `*` after the keyword, and advances one character otherwise, so the import that follows is
+still read. The scan reads a macro token tree as code: a `use` inside a `macro_rules!` body is
+read as a statement, and over-acceptance there is preferred to a missed import. `check` reads and
+blanks every file under `--source` once (`load_sources`) and hands that text to the import
 scan and to every entry, so the tree is traversed once and each file is read and blanked once per
 check — a new `[[deny]]` entry adds one in-memory scan per file, no I/O and no second blanking.
 The expression scan allows whitespace — a newline included — around each `::`, and requires the
@@ -150,7 +157,10 @@ needs no path entry of its own: the existing `crates/nostream-config/src/**` ent
 The scan is crate-wide and `#[cfg(test)]`-blind, so the `#[cfg(test)]` caller at
 `controllers/request_context.rs:169` composes (`use nostream_config::{load_defaults, merge};`
 plus a fully-qualified call) and its assertion — the shipped defaults report no issue — stays.
-A per-file `--source` was rejected: the stories and the lists are unit-global, so a second
+The two log-only sites are in scope the same way and neither calls the walk: `log_validation`
+logs the composition, and `settings()` logs the walk's findings from the composition with the
+typed finding dropped, because `log_fit_issue` names the operator's finding once per rendering
+(D51). A per-file `--source` was rejected: the stories and the lists are unit-global, so a second
 source would need a second declaration and leave the rest of the crate unwatched.
 
 ## Consequences
