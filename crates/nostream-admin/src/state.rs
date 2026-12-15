@@ -501,8 +501,17 @@ impl AdminState {
         let defaults = self.defaults_document()?;
         let user = self.user_document()?;
         let merged = merge(&defaults, &user);
-        log_issues(&validate_merged(&merged, &defaults));
-        match fit(&merged, &defaults) {
+        let fitted = fit(&merged, &defaults);
+        // The walk's findings only: a document that does not fit logs its typed finding once
+        // per rendering through `log_fit_issue` below, not again as a walk finding. The crate
+        // may not call `validate_document` itself (D51), so the composition's copy of the
+        // typed finding is dropped here.
+        let mut issues = validate_merged(&merged, &defaults);
+        if let Err(typed) = &fitted {
+            issues.retain(|issue| issue != typed);
+        }
+        log_issues(&issues);
+        match fitted {
             Ok(settings) => Ok(settings),
             Err(issue) => {
                 log_fit_issue(&self.runtime, &issue);
