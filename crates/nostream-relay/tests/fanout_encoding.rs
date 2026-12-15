@@ -102,9 +102,7 @@ async fn a_subscription_id_with_json_specials_is_quoted_not_escaped_into_the_wra
 
     let server = start(Fixture::new(settings())).await;
     let (mut reader, _challenge) = server.connect().await;
-    reader
-        .send(&format!(r#"["REQ",{quoted_id},{{}}]"#))
-        .await;
+    reader.send(&format!(r#"["REQ",{quoted_id},{{}}]"#)).await;
     assert_eq!(
         reader.expect_frame().await,
         format!(r#"["EOSE",{quoted_id}]"#)
