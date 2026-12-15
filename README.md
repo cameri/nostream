@@ -68,6 +68,28 @@ Start with the guide for what you want to do; the README stays short on purpose.
 
 ## Features
 
+### Run it your way
+
+Public, paid, or private: the same relay, no fork. Admission fees settle over Lightning ([ZEBEDEE, Nodeless, OpenNode, LNbits, LNURL or NWC](docs/PAYMENTS.md)), invite-only groups run on NIP-43 invite codes, and the relay can be reached as a Tor or I2P hidden service by adding a flag to `nostream start`.
+
+### It defends itself
+
+Rate limits (EWMA or sliding window) on events, messages and admission checks, adaptive proof-of-work, and limits on event size and `created_at`. Spam is stopped at the relay's door. See [Configuration](CONFIGURATION.md) for every limit.
+
+### It tells you when it's wrong
+
+Network health probes (NIP-66) measure what the outside world actually sees of the relay. The settings editor in the admin console validates a change and keeps a backup it can restore.
+
+### Peering
+
+Relays advertise peering terms in their NIP-11 document, authenticate each other with NIP-42, and sync with NIP-77 and a live feed, so a community relay can hold its own scope and fetch the rest from peers instead of ingesting everything. On-demand requests, owner-attested peering and paid peering with Lightning settlement and budgeted auto-pay are covered in [Peering](docs/PEERING.md).
+
+### Operator console
+
+A login-protected web console at `/admin` shows live metrics, network health and peering status, and has a validated settings editor with a restore button and operator notifications with a delivery history. No SSH needed. See [Configuration](CONFIGURATION.md) for how to enable it.
+
+### Protocol support
+
 NIPs and MIPs with a relay-specific implementation are listed here.
 
 - [x] NIP-01: Basic protocol flow description
