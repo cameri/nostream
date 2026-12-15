@@ -876,6 +876,18 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
                 continue;
             }
 
+            // A keyword with no tree after it — `noop! { use }` — is a token, not a
+            // statement: reading to the next `;` from it would swallow the import after it.
+            let tree = characters[index + 3..]
+                .iter()
+                .position(|character| !character.is_whitespace())
+                .map(|offset| index + 3 + offset);
+
+            if !tree.is_some_and(|tree| starts_use_tree(characters[tree])) {
+                index += 1;
+                continue;
+            }
+
             let statement_line = line_of(&line_starts, statement_start(&characters, index));
             let end = characters[index..]
                 .iter()
@@ -907,12 +919,24 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
 
 /// Whether the `use` keyword starts at `index`: the whole word, with an
 /// identifier character neither before it nor after it.
+///
+/// shortcut: the keyword must be followed by whitespace, so the tight
+/// `use::nostream_config::{…}` spelling is not read as a statement (rustc accepts
+/// `use::std::fmt;`); upgrade when a declared surface spells a grouped import that
+/// way.
 fn starts_use_keyword(characters: &[char], index: usize) -> bool {
     characters[index..].starts_with(&['u', 's', 'e'])
         && (index == 0 || !imports::is_identifier_character(characters[index - 1]))
         && characters
             .get(index + 3)
             .is_none_or(|character| character.is_whitespace())
+}
+
+/// Whether `character` can begin a `use` tree: a path segment, an absolute
+/// path's `::`, a group's `{` or a glob's `*`. A closing brace or a `;` after
+/// the keyword means the keyword starts no statement.
+fn starts_use_tree(character: char) -> bool {
+    matches!(character, ':' | '{' | '*') || imports::is_identifier_character(character)
 }
 
 /// Where the statement whose `use` keyword is at `keyword` begins: the keyword

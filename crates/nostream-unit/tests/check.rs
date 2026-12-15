@@ -373,7 +373,8 @@ fn a_split_use_behind_a_visibility_is_still_one_statement() {
 /// next line: an optional `pub`, an optional parenthesised restriction, any
 /// whitespace between the parts including a newline inside the restriction, then
 /// `use`. Each row is run twice — the denied path and a permitted neighbour — so a
-/// rule that widens into matching anything fails its own pair.
+/// rule that widens into matching anything fails its own pair. The three
+/// placements below put the statement off the file's first token.
 const STATEMENT_FORMS: [(&str, &str); 24] = [
     ("use_below", "use\n"),
     ("use_tab", "use\t"),
@@ -401,6 +402,29 @@ const STATEMENT_FORMS: [(&str, &str); 24] = [
     ("pub_in_span_below", "pub(in\ncrate::m) use\n"),
 ];
 
+/// Statements placed off the file's first token: after a program item, so the
+/// `pub` boundary conjunct is evaluated instead of short-circuited at index 0;
+/// behind an attribute; and inside a block, which the line-start scan missed.
+/// Each row is `(label, before, spelling, after, line)` where `line` is the line
+/// the visibility starts on.
+const STATEMENT_PLACEMENTS: [(&str, &str, &str, &str, usize); 3] = [
+    (
+        "after_statement",
+        "pub(crate) struct S;\n",
+        "pub\n(crate) use ",
+        "\n\npub fn s() {}\n",
+        2,
+    ),
+    (
+        "attribute_inline",
+        "",
+        "#[allow(unused_imports)] use ",
+        "\n\npub fn s() {}\n",
+        1,
+    ),
+    ("block_scoped", "pub fn s() { ", "use ", " }\n", 1),
+];
+
 #[test]
 fn every_visibility_spelling_is_read_in_both_tree_positions() {
     // The fixture's declaration is fixed; only the source varies, written under
@@ -411,26 +435,100 @@ fn every_visibility_spelling_is_read_in_both_tree_positions() {
     let mut failures = Vec::new();
 
     for (label, opening) in STATEMENT_FORMS {
-        for (side, item) in [("denied", "validate_document"), ("permitted", "merge")] {
-            let source = scratch.join(label).join(side).join("m.rs");
-            std::fs::create_dir_all(source.parent().expect("a scratch parent"))
-                .expect("a scratch directory");
-            std::fs::write(
-                &source,
-                format!("{opening}nostream_config::{{{item}}};\n\npub fn s() {{}}\n"),
-            )
-            .expect("the scratch source");
+        check_statement_row(
+            &scratch,
+            label,
+            "",
+            opening,
+            "\n\npub fn s() {}\n",
+            1,
+            &mut failures,
+        );
+    }
 
-            match (run_with_source("statement_forms", &source), side) {
-                (Err(Failure::Check(message)), "denied")
-                    if message
-                        .contains("forbidden path \"nostream_config::validate_document\"")
-                        && message.contains("m.rs:1") => {}
-                (Ok(report), "permitted") if report.denials == 1 && report.warnings.is_empty() => {}
-                (other, _) => failures.push(format!("{label} {side}: {other:?}")),
-            }
-        }
+    for (label, before, spelling, after, line) in STATEMENT_PLACEMENTS {
+        check_statement_row(
+            &scratch,
+            label,
+            before,
+            spelling,
+            after,
+            line,
+            &mut failures,
+        );
     }
 
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Runs one `(denied, permitted)` pair of a matrix row and records each side that
+/// does not answer as the grammar says: the denied path fails naming `m.rs:{line}`,
+/// the permitted neighbour passes with one deny entry and no warning.
+fn check_statement_row(
+    scratch: &Path,
+    label: &str,
+    before: &str,
+    spelling: &str,
+    after: &str,
+    line: usize,
+    failures: &mut Vec<String>,
+) {
+    for (side, item) in [("denied", "validate_document"), ("permitted", "merge")] {
+        let source = scratch.join(label).join(side).join("m.rs");
+        std::fs::create_dir_all(source.parent().expect("a scratch parent"))
+            .expect("a scratch directory");
+        std::fs::write(
+            &source,
+            format!("{before}{spelling}nostream_config::{{{item}}};{after}"),
+        )
+        .expect("the scratch source");
+
+        match (run_with_source("statement_forms", &source), side) {
+            (Err(Failure::Check(message)), "denied")
+                if message.contains("forbidden path \"nostream_config::validate_document\"")
+                    && message.contains(&format!("m.rs:{line}")) => {}
+            (Ok(report), "permitted") if report.denials == 1 && report.warnings.is_empty() => {}
+            (other, _) => failures.push(format!("{label} {side}: {other:?}")),
+        }
+    }
+}
+
+#[test]
+fn an_inert_use_token_does_not_swallow_the_next_statement() {
+    // `noop! { use }` is one token tree, not an import: reading to the next `;` from it
+    // swallowed the grouped import after it and the deny rule went silent.
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("swallow");
+
+    let source = scratch.join("denied/m.rs");
+    std::fs::create_dir_all(source.parent().expect("a scratch parent"))
+        .expect("a scratch directory");
+    std::fs::write(
+        &source,
+        "macro_rules! noop { () => {} }\n\nnoop! { use }\n\nuse nostream_config::{validate_document};\n",
+    )
+    .expect("the scratch source");
+
+    let message = match run_with_source("statement_forms", &source) {
+        Err(Failure::Check(message)) => message,
+        other => panic!("expected a check failure, got {other:?}"),
+    };
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:5"), "{message}");
+
+    let permitted = scratch.join("permitted/m.rs");
+    std::fs::create_dir_all(permitted.parent().expect("a scratch parent"))
+        .expect("a scratch directory");
+    std::fs::write(
+        &permitted,
+        "macro_rules! noop { () => {} }\n\nnoop! { use }\n\nuse nostream_config::{merge};\n",
+    )
+    .expect("the scratch source");
+
+    let report = run_with_source("statement_forms", &permitted)
+        .expect("a permitted import after an inert token is not the walk");
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
