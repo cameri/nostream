@@ -196,7 +196,7 @@ the encode, and `send_frame` takes an already-built string. `send` now checks th
 latch and then hands `message.to_text()` to the same admission accounting `send_frame` uses, so
 a refused stored read still pays no encoding.
 
-`event_frame` is unchanged and keeps writing the tuple straight into the frame buffer with one
+`event_frame` keeps writing the tuple straight into the frame buffer with one
 `serde_json::to_writer`; the stored path never materialises a body `String`. The fan-out copies
 the shared body into each frame because `Message::Text` takes one contiguous buffer — what the
 body shares is the encode, not the buffer. A core unit test pins the two writers to the same
@@ -206,13 +206,18 @@ event with escaping in `content` and non-empty `tags`.
 
 ### D50 — A counting encoder is the oracle
 
-`nostream_core::messages` gains `EncodedEventBody` (one `serde_json` pass into one `Arc<str>`,
+`nostream_core::messages` gains `EncodedEventBody` (one `serde_json` pass into a presized `String`,
 `as_str()`, and `frame(&str) -> String`) and, behind
 `#[cfg(any(test, feature = "testing"))]`, a process-wide counter incremented by the one
 `encode` and read back by `encoded_event_bodies()`. The counter lives in core and moves in one
 place — `EncodedEventBody::encode` — so it counts bodies encoded, whichever path asks for one:
 not publishes dispatched and not allocations. `nostream_relay::testing` re-exports the accessor
 (behind relay's feature, which forwards core's) for the integration tests.
+
+The live encoder and `event_frame` use the same capacity estimate (#1516). The live body owns
+the writer's buffer. The hub already shares it through `Arc<PublishedEvent>`, so converting the
+JSON into a second `Arc<str>` would allocate and copy it again. If short tags leave more than
+half of the buffer unused, the encoder asks the allocator to release that spare capacity.
 
 Two tests hold it:
 
