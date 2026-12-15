@@ -76,6 +76,10 @@ out of every schedule, or the paid amount is below the sum — publishes nothing
 call sits inside the same predicate that gates the admission. The call is fire-and-forget, as
 `join_request.rs:122` treats it: the publisher never fails and the confirm still returns `Ok`.
 
+**Amended by #1510** (ADR 0036, D55–D58): the order is reversed — `confirm_invoice` enqueues the
+paid notification before it publishes the membership list. The publish still follows the admission
+it performs, inside the same predicate, and nothing else in D41 moves.
+
 ### D42 — One interval-first reconcile worker, and the sidecar does not sign
 
 `MembershipListWorker` (`crates/nostream-services/src/workers/membership_list.rs`) holds one
@@ -114,6 +118,11 @@ it at relay level.
 D35 of ADR 0031 is discharged by this record: the MCP path is covered by the reconcile loop and
 the payments path by D41. ADR 0031's text is left as it was, because D35 is its own record of
 what that change did not do.
+
+**Amended by #1510** (ADR 0036, D56): the repair described here covers the stored membership list,
+not the paid notification. A confirm's notification is enqueued before its publish begins, so the
+window this record's guard repairs is the list's; a notification whose own write is lost is not
+repaired by the reconcile tick, and that window is #1206.
 
 ### D44 — The rejected alternatives
 

@@ -5,12 +5,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Datelike, Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 use nostream_config::settings::{FeeSchedule, FeeScheduleWhitelists, FeeSchedules, Payments};
 use nostream_core::clock::{Clock, TestClock};
-use nostream_core::{Kind, SettingsPubkey};
+use nostream_core::{Kind, Pubkey, SettingsPubkey};
 use nostream_relay::PublishedEvent;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::invoice::{
@@ -21,8 +22,10 @@ use nostream_services::payments::ProcessorInvoice;
 use nostream_services::services::payments_service::PaymentsService;
 use nostream_services::testing;
 use nostream_services::unavailable::ServiceStores;
-use nostream_storage::repositories::{Invoice, InvoiceStatus, InvoiceUnit};
-use tokio::sync::broadcast;
+use nostream_storage::repositories::{
+    Invoice, InvoiceStatus, InvoiceUnit, StorageFuture, User, UserPatch, UserRepository,
+};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 const NOW_MS: u64 = 1_700_000_000_000;
 
@@ -40,6 +43,23 @@ struct Fixture {
 
 fn build(settings: nostream_config::Settings, with_key: bool) -> Fixture {
     let users = testing::InMemoryUserRepository::new();
+
+    build_over(
+        settings,
+        with_key,
+        Arc::clone(&users) as Arc<dyn UserRepository>,
+        users,
+    )
+}
+
+/// `build` over any user repository, so a test can hold one call inside the publish while the
+/// fixture still records the admissions it asserts on.
+fn build_over(
+    settings: nostream_config::Settings,
+    with_key: bool,
+    repository: Arc<dyn UserRepository>,
+    users: Arc<testing::InMemoryUserRepository>,
+) -> Fixture {
     let invoices = testing::InMemoryInvoiceRepository::new();
     let outbox = testing::InMemoryOutboxRepository::new();
     let events = testing::InMemoryEventRepository::new();
@@ -53,7 +73,7 @@ fn build(settings: nostream_config::Settings, with_key: bool) -> Fixture {
 
     let stores = Arc::new(ServiceStores {
         events: Arc::clone(&events) as Arc<dyn nostream_storage::repositories::EventRepository>,
-        users: Arc::clone(&users) as Arc<dyn nostream_storage::repositories::UserRepository>,
+        users: repository,
         invoices: Arc::clone(&invoices)
             as Arc<dyn nostream_storage::repositories::InvoiceRepository>,
         nip05: testing::InMemoryNip05Repository::new(),
@@ -502,6 +522,271 @@ async fn a_confirm_below_the_admission_fee_publishes_nothing() {
         hub.try_recv(),
         Err(broadcast::error::TryRecvError::Empty)
     ));
+}
+
+/// An admitting confirm writes one paid row and publishes one list, both from the one call.
+#[tokio::test]
+async fn an_admitting_confirm_enqueues_the_paid_row_and_publishes_the_list() {
+    let fixture = build(
+        publishing_settings(vec![fee(1_000, true, Vec::new())]),
+        true,
+    );
+    let payer = testing::pubkey(1);
+    let mut hub = fixture.hub.subscribe();
+
+    fixture
+        .service
+        .confirm_invoice(&invoice(InvoiceUnit::Sats, Some(2)))
+        .await
+        .expect("confirmed");
+
+    assert_eq!(fixture.users.admitted().len(), 1, "the admission happened");
+    assert_eq!(
+        fixture.outbox.enqueued(),
+        vec![(
+            "admission.invoice.paid".to_owned(),
+            serde_json::json!({
+                "invoiceId": "invoice-1",
+                "pubkey": payer,
+                "amountPaid": "2",
+                "unit": "sats",
+                "confirmedAt": "2023-11-14T22:13:20.000Z",
+            }),
+        )],
+        "one paid row, in the capture's shape"
+    );
+    assert_eq!(
+        fixture.trace.entries(),
+        vec!["user.admit".to_owned(), "outbox.enqueue".to_owned()],
+        "the admission precedes the enqueue, and the enqueue happens once"
+    );
+
+    let rows = membership_rows(&fixture);
+    assert_eq!(rows.len(), 1, "exactly one stored list");
+    assert_eq!(
+        rows[0].tags,
+        vec![
+            vec!["-".to_owned()],
+            vec!["member".to_owned(), payer.to_string()]
+        ]
+    );
+    assert_eq!(
+        rows[0].created_at,
+        fixture.clock.now_secs(),
+        "an absent slot publishes at the clock reading"
+    );
+
+    let frame = hub.try_recv().expect("the frame");
+    assert_eq!(frame.event().id, rows[0].id);
+    assert!(matches!(
+        hub.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+/// A confirm that admits nobody — below the fee, or whitelisted out of it — publishes nothing and
+/// still writes its paid row, because the enqueue sits outside the admission predicate.
+#[tokio::test]
+async fn a_confirm_that_admits_nobody_still_enqueues_the_paid_row() {
+    let below = build(
+        publishing_settings(vec![fee(10_000, true, Vec::new())]),
+        true,
+    );
+    let mut hub = below.hub.subscribe();
+
+    below
+        .service
+        .confirm_invoice(&invoice(InvoiceUnit::Sats, Some(2)))
+        .await
+        .expect("confirmed");
+
+    assert!(
+        below.users.admitted().is_empty(),
+        "no admission below the fee"
+    );
+    assert!(membership_rows(&below).is_empty(), "nothing was published");
+    assert!(matches!(
+        hub.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    let enqueued = below.outbox.enqueued();
+    assert_eq!(enqueued.len(), 1, "one paid row below the fee");
+    assert_eq!(enqueued[0].0, "admission.invoice.paid");
+    assert_eq!(
+        enqueued[0].1["pubkey"],
+        serde_json::json!(testing::pubkey(1)),
+        "the row names the payer"
+    );
+
+    // The enqueue sits below the three guards: a guard's refusal writes no row.
+    let mut pending = invoice(InvoiceUnit::Sats, Some(2));
+    pending.status = InvoiceStatus::Pending;
+    below
+        .service
+        .confirm_invoice(&pending)
+        .await
+        .expect_err("not complete");
+    assert_eq!(
+        below.outbox.enqueued().len(),
+        1,
+        "the guard wrote no second row"
+    );
+
+    // The only fee whitelists the payer, so the owed sum is zero and the confirm admits nobody.
+    let payer = testing::pubkey(1);
+    let whitelisted = build(
+        publishing_settings(vec![fee(
+            9_000,
+            true,
+            vec![SettingsPubkey(payer.to_string())],
+        )]),
+        true,
+    );
+    let mut hub = whitelisted.hub.subscribe();
+
+    whitelisted
+        .service
+        .confirm_invoice(&invoice(InvoiceUnit::Sats, Some(2)))
+        .await
+        .expect("confirmed");
+
+    assert!(
+        whitelisted.users.admitted().is_empty(),
+        "a whitelisted payer owes nothing"
+    );
+    assert!(membership_rows(&whitelisted).is_empty());
+    assert!(matches!(
+        hub.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    let enqueued = whitelisted.outbox.enqueued();
+    assert_eq!(enqueued.len(), 1, "one paid row for the whitelisted payer");
+    assert_eq!(enqueued[0].0, "admission.invoice.paid");
+}
+
+/// A user repository whose first admitted-set scan signals and then parks until the release, so a
+/// test can drop the confirm future inside the publish — the `LatchingUsers` shape
+/// (`crates/nostream-relay/tests/nip43_membership.rs`) over this crate's double.
+struct LatchingUsers {
+    inner: Arc<testing::InMemoryUserRepository>,
+    entries: mpsc::UnboundedSender<()>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+    calls: AtomicUsize,
+}
+
+impl LatchingUsers {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl UserRepository for LatchingUsers {
+    fn find_by_pubkey<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<User>> {
+        self.inner.find_by_pubkey(pubkey)
+    }
+
+    fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
+        self.inner.upsert(user)
+    }
+
+    fn get_balance_by_pubkey<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, i64> {
+        self.inner.get_balance_by_pubkey(pubkey)
+    }
+
+    fn is_vanished<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, bool> {
+        self.inner.is_vanished(pubkey)
+    }
+
+    fn set_vanished<'a>(&'a self, pubkey: &'a Pubkey, vanished: bool) -> StorageFuture<'a, u64> {
+        self.inner.set_vanished(pubkey, vanished)
+    }
+
+    fn admit_user<'a>(
+        &'a self,
+        pubkey: &'a Pubkey,
+        admitted_at: DateTime<Utc>,
+    ) -> StorageFuture<'a, ()> {
+        self.inner.admit_user(pubkey, admitted_at)
+    }
+
+    fn revoke_admission<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, u64> {
+        self.inner.revoke_admission(pubkey)
+    }
+
+    /// The first scan signals and parks; every later one delegates.
+    fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        Box::pin(async move {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ = self.entries.send(());
+
+            if call == 0 {
+                let receiver = self
+                    .release
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    .expect("the release is armed");
+                let _ = receiver.await;
+            }
+
+            self.inner.find_admitted_pubkeys(limit).await
+        })
+    }
+}
+
+/// The crash window: the future is dropped where the publish starts its scan. The paid row has to
+/// exist at that instant — a process or task that stops there never reaches the rest of the
+/// confirm, and nothing returns to a confirmed invoice.
+#[tokio::test]
+async fn a_confirm_dropped_inside_the_publish_has_already_enqueued_the_paid_row() {
+    let (entry_tx, mut entry_rx) = mpsc::unbounded_channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let users = Arc::new(LatchingUsers {
+        inner: testing::InMemoryUserRepository::new(),
+        entries: entry_tx,
+        release: Mutex::new(Some(release_rx)),
+        calls: AtomicUsize::new(0),
+    });
+    let fixture = build_over(
+        publishing_settings(vec![fee(1_000, true, Vec::new())]),
+        true,
+        Arc::clone(&users) as Arc<dyn UserRepository>,
+        Arc::clone(&users.inner),
+    );
+    let payer = testing::pubkey(1);
+    let paid = invoice(InvoiceUnit::Sats, Some(2));
+
+    // shortcut: one of the publish's five awaits carries this test — the scan, the first that
+    // cannot be skipped once the gate passes; upgrade when a publish path can write before it.
+    // The select drops the confirm future when the publish reaches its scan: the supervisor's
+    // `abort_all` by other means.
+    tokio::select! {
+        result = fixture.service.confirm_invoice(&paid) => {
+            panic!("the publish never reached find_admitted_pubkeys: {result:?}");
+        }
+        entry = entry_rx.recv() => assert_eq!(entry, Some(())),
+    }
+    assert_eq!(users.calls(), 1, "the publish stopped at its first scan");
+
+    let admitted = fixture.users.admitted();
+    assert_eq!(
+        admitted.len(),
+        1,
+        "the admission was written before the drop"
+    );
+    assert_eq!(admitted[0].0, payer);
+
+    let enqueued = fixture.outbox.enqueued();
+    assert_eq!(
+        enqueued.len(),
+        1,
+        "the paid row was enqueued before the drop"
+    );
+    assert_eq!(enqueued[0].0, "admission.invoice.paid");
+    assert_eq!(enqueued[0].1["pubkey"], serde_json::json!(payer));
+
+    // Held to here, so the parked await cannot resolve mid-assertion.
+    drop(release_tx);
 }
 
 #[tokio::test]
