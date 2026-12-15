@@ -57,7 +57,6 @@ pub fn unavailable_snapshot(now_ms: u64, health: &HealthSnapshot) -> Value {
         "metrics": empty_metrics(),
         "health": {
             "database": health.database,
-            "redis": health.redis,
         },
         "prometheus": {
             "available": false,
@@ -86,14 +85,13 @@ mod tests {
     #[test]
     fn the_snapshot_carries_the_seven_keys_and_the_real_health() {
         let health = HealthSnapshot {
-            status: "degraded",
+            status: "ok",
             uptime_seconds: 3,
             worker: WorkerIdentity {
                 r#type: "primary".to_owned(),
                 index: None,
             },
             database: DependencyHealth { ok: true },
-            redis: DependencyHealth { ok: false },
         };
         let snapshot = unavailable_snapshot(1_700_000_000_000, &health);
         assert_eq!(snapshot["timestamp"], json!(1_700_000_000_000u64));
@@ -111,7 +109,7 @@ mod tests {
         }
         assert_eq!(snapshot["metrics"].as_object().unwrap().len(), 7);
         assert_eq!(snapshot["health"]["database"]["ok"], json!(true));
-        assert_eq!(snapshot["health"]["redis"]["ok"], json!(false));
+        assert!(snapshot["health"].get("redis").is_none());
         assert_eq!(snapshot["prometheus"]["available"], json!(false));
         assert!(snapshot["prometheus"]["error"].is_string());
     }
