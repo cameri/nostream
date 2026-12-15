@@ -32,7 +32,6 @@ use nostream_storage::repositories::EventRecord;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::relay::PublishedEvent;
 use crate::strategies::default::DefaultStrategy;
 
 /// One strategy's outcome (`IEventStrategy.execute`).
@@ -182,11 +181,12 @@ fn event_record(event: &Arc<Event>, context: &HandlerContext) -> EventRecord {
 /// Hands the handler's shared event to the live fan-out — the one place an arm sends on the
 /// hub. The hub carries [`PublishedEvent`], so a publish costs one reference count, not a
 /// clone of the event, and the body is encoded once per publish by the receiver (ADR 0034).
+/// The send itself is [`HandlerContext::publish`], so the hub field stays private to the
+/// handlers module (#1513 architecture F6).
 ///
 /// A closed hub means no connection is listening; the event is still stored.
 pub(crate) fn broadcast_event(event: &Arc<Event>, context: &HandlerContext) {
-    let published = Arc::new(PublishedEvent::new(Arc::clone(event)));
-    let _ = context.broadcast.send(published);
+    context.publish(event);
 }
 
 /// Whether a tag value is exactly 32 bytes of lowercase hex — the `group` arm's rule for its
@@ -229,7 +229,7 @@ mod tests {
     /// so `mod.rs`'s own literals, including the needles below, are never scanned.
     ///
     /// shortcut: the needles are literal substrings, so a chain rustfmt wraps across lines
-    /// (`context` / `.broadcast` / `.send`) is not seen; upgrade when an arm's hub send wraps,
+    /// (`context` / `.publish` / `(...)`) is not seen; upgrade when an arm's hub send wraps,
     /// by scanning joined tokens instead.
     #[test]
     fn no_arm_encodes_its_own_frame() {

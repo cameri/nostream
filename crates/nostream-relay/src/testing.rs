@@ -1999,23 +1999,23 @@ impl Fixture {
     ) -> HandlerContext {
         let wot = self.wot_graph();
 
-        HandlerContext {
-            settings: Arc::clone(&self.settings),
-            clock: Arc::clone(&clock),
-            random: Arc::new(nostream_core::random::SeededRandom::new(0)),
+        HandlerContext::new(
+            Arc::clone(&self.settings),
+            Arc::clone(&clock),
+            Arc::new(nostream_core::random::SeededRandom::new(0)),
             sink,
             connection,
-            stores: Arc::clone(&self.stores),
+            Arc::clone(&self.stores),
             wot,
             limits,
-            hidden: Arc::clone(&self.hidden),
-            keys: Arc::new(keys),
-            broadcast: self.hub.clone(),
-            pow: Arc::new(Mutex::new(
+            Arc::clone(&self.hidden),
+            Arc::new(keys),
+            self.hub.clone(),
+            Arc::new(Mutex::new(
                 nostream_core::adaptive_pow::AdaptivePowState::default(),
             )),
-            metrics: Arc::clone(&self.metrics),
-        }
+            Arc::clone(&self.metrics),
+        )
     }
 
     /// A context whose sink drops everything and whose socket has authenticated as `pubkey`.

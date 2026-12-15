@@ -209,7 +209,7 @@ pub async fn publish_membership_list(context: &HandlerContext) {
         Arc::clone(&context.stores.events),
         Arc::clone(&context.stores.users),
         Arc::clone(&context.keys),
-        context.broadcast.clone(),
+        context.broadcast_sender(),
     )
     .publish()
     .await;
