@@ -187,9 +187,24 @@ matching subscription until the connection task closes it.
 
 **The ring retains one encoded body per buffered publish.** The hub's `Arc<PublishedEvent>` keeps
 its body in a `OnceLock` once a receiver has encoded it, so every publish still in the ring holds
-its event JSON as well as its event — measured at +1 430 B per buffered publish, bounded by the
-1 024-slot ring (≤1.5 MB). That figure is outside this ADR's frame budget and is named rather than
-added to it (ADR 0034, D49).
+its event JSON as well as its event — measured at **+1 430 B per buffered publish** on the
+workload that measurement was taken on (a ~1 430 B event JSON across the 1 024-slot ring), which
+makes ≤1.5 MB a **measured workload figure, not a bound**: the retained body is the event's own
+JSON, and the shipped content limits cap event content at 102 400 characters per event
+(`resources/default-settings.yaml`, `event.content[].maxLength`), so a body is as large as that
+ceiling allows. The size-dependent ceiling is
+
+    ring_slots × max_buffered_body_bytes
+    = 1 024 × (the largest event body the shipped settings admit, ≈100 KiB encoded)
+    ≈ 100 MiB
+
+for the shipped `maxLength` of 102 400 — a reader with a non-default limit computes its own
+ceiling by the same product, using its largest admitted encoded body in place of 100 KiB. What a
+slow receiver costs when publishes buffer: every publish that arrives while the ring still holds
+a body no receiver has encoded adds its own body size to the retained set, so a receiver parked
+in a write for the full 30 s `write_timeout` lets the ring accumulate toward that product — the
+case the ≤1.5 MB figure invites an operator to miss. The retained bodies sit outside this ADR's
+frame budget and are named rather than added to it (ADR 0034, D49).
 
 The read does not finish there: it waits on the read's cancellation watch and then calls `end_read`.
 **On the refusal path that wait is never resolved.** Every exit of the connection loop is a `break`,
