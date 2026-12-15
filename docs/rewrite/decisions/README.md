@@ -23,3 +23,4 @@ commit.
 | 0033 | job 077 | `0033-membership-list-republish-after-a-keyless-revoke` |
 | 0034 | job 078 | `0034-test-support-and-live-fanout` |
 | 0035 | job 080 | `0035-admin-doors-run-the-composition` |
+| 0036 | job 082 | `0036-enqueue-the-paid-notification-before-the-publish` |
