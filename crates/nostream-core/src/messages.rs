@@ -296,14 +296,17 @@ impl From<NoticeMessage> for RelayMessage {
     }
 }
 
+// Allow for the fixed fields, the content and one typical tag element per entry.
+// Escaping and longer tags can still grow the buffer.
+fn event_buffer(event: &Event) -> Vec<u8> {
+    Vec::with_capacity(512 + event.content.len() + 96 * event.tags.len())
+}
+
 /// `["EVENT", <id>, <event>]` in one pass: the tuple serializes straight into the frame's
 /// buffer, so the event's JSON is written once instead of into a `String` and then copied
 /// into the frame.
 fn event_frame(message: &OutgoingEventMessage) -> String {
-    // Sized for one write: the fixed fields and both hex halves, the content as it stands
-    // (escaping can grow it, and then the buffer grows once), and about one tag element.
-    let mut buffer: Vec<u8> =
-        Vec::with_capacity(512 + message.event.content.len() + 96 * message.event.tags.len());
+    let mut buffer = event_buffer(&message.event);
 
     let written = serde_json::to_writer(
         &mut buffer,
@@ -339,7 +342,8 @@ pub fn encoded_event_bodies() -> u64 {
 /// `event_frame`'s single pass (ADR 0008).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedEventBody {
-    body: std::sync::Arc<str>,
+    // PublishedEvent already shares this body. Keep the writer's allocation.
+    body: String,
 }
 
 impl EncodedEventBody {
@@ -348,11 +352,18 @@ impl EncodedEventBody {
         #[cfg(any(test, feature = "testing"))]
         ENCODED_EVENT_BODIES.fetch_add(1, Ordering::Relaxed);
 
-        Self {
-            body: serde_json::to_string(event)
-                .map(std::sync::Arc::from)
-                .unwrap_or_else(|_| std::sync::Arc::from("null")),
+        let mut buffer = event_buffer(event);
+        let mut body = serde_json::to_writer(&mut buffer, event)
+            .ok()
+            .and_then(|()| String::from_utf8(buffer).ok())
+            .unwrap_or_else(|| "null".to_owned());
+
+        // The hub keeps the buffer. Many short tags can leave most of the estimate unused.
+        if body.capacity() > 2 * body.len() {
+            body.shrink_to_fit();
         }
+
+        Self { body }
     }
 
     /// The event's JSON, as [`event_frame`] would write it.
@@ -830,6 +841,29 @@ mod tests {
                 sig: Signature::from_byte_array([0; 64]),
             }),
         }
+    }
+
+    #[test]
+    fn a_note_with_several_tags_fits_the_initial_buffer() {
+        let mut event = (*outgoing().event).clone();
+        event.content = "a".repeat(1024);
+        event.tags = vec![event.tags[0].clone(); 4];
+
+        let body = EncodedEventBody::encode(&event);
+        assert_eq!(body.body.capacity(), event_buffer(&event).capacity());
+        assert_eq!(
+            body.as_str(),
+            serde_json::to_string(&event).expect("event JSON")
+        );
+    }
+
+    #[test]
+    fn many_short_tags_do_not_keep_a_mostly_empty_buffer() {
+        let mut event = (*outgoing().event).clone();
+        event.tags = vec![vec!["-".to_owned()]; 100];
+
+        let body = EncodedEventBody::encode(&event);
+        assert!(body.body.capacity() <= 2 * body.as_str().len());
     }
 
     #[test]
