@@ -271,21 +271,21 @@ impl Relay {
 
     /// The context one socket's handlers run in.
     fn handler_context(&self, connection: Arc<Connection>, sink: FrameSink) -> HandlerContext {
-        HandlerContext {
-            settings: Arc::clone(&self.settings),
-            clock: Arc::clone(&self.clock),
-            random: Arc::clone(&self.random),
+        HandlerContext::new(
+            Arc::clone(&self.settings),
+            Arc::clone(&self.clock),
+            Arc::clone(&self.random),
             sink,
             connection,
-            stores: Arc::clone(&self.stores),
-            wot: Arc::clone(&self.wot),
-            limits: Arc::clone(&self.limits),
-            hidden: Arc::clone(&self.hidden),
-            keys: Arc::clone(&self.keys),
-            broadcast: self.hub.clone(),
-            pow: Arc::clone(&self.pow),
-            metrics: Arc::clone(&self.metrics),
-        }
+            Arc::clone(&self.stores),
+            Arc::clone(&self.wot),
+            Arc::clone(&self.limits),
+            Arc::clone(&self.hidden),
+            Arc::clone(&self.keys),
+            self.hub.clone(),
+            Arc::clone(&self.pow),
+            Arc::clone(&self.metrics),
+        )
     }
 
     /// Accepts sockets until `shutdown` fires, then drains.
