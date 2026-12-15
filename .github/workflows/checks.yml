@@ -342,24 +342,49 @@ jobs:
       - name: Storage builds without the Postgres driver
         run: cargo check --locked -p nostream-storage --no-default-features --all-targets
       # A `--all-features` build would compile the `testing` doubles, so the shipping property
-      # has to be asserted on a default-feature release build: the two rlibs carry no fake
-      # symbol, and the daemon's normal and build edges enable no `testing` feature — the edge
-      # set below excludes dev edges, which is the only place the feature is legitimately on
-      # (ADR 0034, D47).
+      # has to be asserted on a default-feature release build of every shipping package (the
+      # eight runtime crates the release image ships): no rlib carries a fake symbol, and no
+      # package's normal and build edges enable a `testing` feature — the edge set below
+      # excludes dev edges, which is the only place the feature is legitimately on (ADR 0034,
+      # D47). The guard builds into its own target dir so the evidence it measures survives the
+      # workspace `--all-features` release build that follows into `target/release` (#1517).
       - name: Release build carries no test doubles
         run: |
           set -eu
-          cargo build --locked --release -p nostream-relay -p nostream-services
-          for rlib in libnostream_relay.rlib libnostream_services.rlib; do
-            count=$(nm -C "target/release/$rlib" | grep -c InMemoryEventRepository || true)
+          guard_target=target/guard-default
+          binaries="nostreamd nostream-cli"
+          rlib_packages="nostream-relay nostream-services nostream-config nostream-storage nostream-core nostream-admin"
+          packages="$binaries $rlib_packages"
+          cargo build --locked --release --target-dir "$guard_target" $packages
+          for binary in $binaries; do
+            binary_path="$guard_target/release/$binary"
+            test -f "$binary_path" || { echo "the guard build produced no $binary_path" >&2; exit 1; }
+            count=$(nm -C "$binary_path" | grep -c InMemoryEventRepository || true)
+            echo "$binary: $count InMemoryEventRepository symbols in $binary_path"
+            if [ "$count" -ne 0 ]; then
+              echo "$binary_path carries $count InMemoryEventRepository symbols" >&2
+              exit 1
+            fi
+          done
+          for package in $rlib_packages; do
+            rlib="$guard_target/release/lib$(printf '%s' "$package" | tr '-' '_').rlib"
+            test -f "$rlib" || { echo "the guard build produced no $rlib" >&2; exit 1; }
+            count=$(nm -C "$rlib" | grep -c InMemoryEventRepository || true)
+            echo "$package: $count InMemoryEventRepository symbols in $rlib"
             if [ "$count" -ne 0 ]; then
               echo "$rlib carries $count InMemoryEventRepository symbols" >&2
               exit 1
             fi
           done
-          edges=$(cargo tree -p nostreamd -e normal,build,features | grep -c 'feature "testing"' || true)
+          edges=0
+          for package in $packages; do
+            count=$(cargo tree --locked -p "$package" -e normal,build,features | grep -c 'feature "testing"' || true)
+            echo "$package: $count testing edges"
+            edges=$((edges + count))
+          done
+          echo "total testing edges across the shipping set: $edges"
           if [ "$edges" -ne 0 ]; then
-            echo "the release dependency tree enables a testing feature ($edges edges)" >&2
+            echo "the release dependency trees enable a testing feature ($edges edges)" >&2
             exit 1
           fi
       - name: Release build
