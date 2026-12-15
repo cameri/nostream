@@ -355,7 +355,9 @@ jobs:
           binaries="nostreamd nostream-cli"
           rlib_packages="nostream-relay nostream-services nostream-config nostream-storage nostream-core nostream-admin"
           packages="$binaries $rlib_packages"
-          cargo build --locked --release --target-dir "$guard_target" $packages
+          pkg_flags=""
+          for package in $packages; do pkg_flags="$pkg_flags -p $package"; done
+          cargo build --locked --release --target-dir "$guard_target" $pkg_flags
           for binary in $binaries; do
             binary_path="$guard_target/release/$binary"
             test -f "$binary_path" || { echo "the guard build produced no $binary_path" >&2; exit 1; }
