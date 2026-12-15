@@ -78,7 +78,7 @@ Rate limits (EWMA or sliding window) on events, messages and admission checks, a
 
 ### It tells you when it's wrong
 
-Network health probes (NIP-66) check DNS, TLS, WebSocket response time and the NIP-11 document from the relay host, so you notice drift in your own setup. They cannot see a firewall that only blocks outside clients. The settings editor in the admin console validates a change and keeps a backup it can restore.
+Network health probes (NIP-66, off by default; set `nip66.enabled: true` to turn them on) check DNS, TLS, WebSocket response time and the NIP-11 document from the relay host, so you notice drift in your own setup. They cannot see a firewall that only blocks outside clients. The settings editor in the admin console validates a change and keeps a backup it can restore.
 
 ### Peering
 
