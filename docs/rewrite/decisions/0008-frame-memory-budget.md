@@ -190,21 +190,27 @@ its body in a `OnceLock` once a receiver has encoded it, so every publish still 
 its event JSON as well as its event — measured at **+1 430 B per buffered publish** on the
 workload that measurement was taken on (a ~1 430 B event JSON across the 1 024-slot ring), which
 makes ≤1.5 MB a **measured workload figure, not a bound**: the retained body is the event's own
-JSON, and the shipped content limits cap event content at 102 400 characters per event
-(`resources/default-settings.yaml`, `event.content[].maxLength`), so a body is as large as that
-ceiling allows. The size-dependent ceiling is
+JSON, and it is as large as the largest encoded event the relay admits. The size-dependent
+ceiling is
 
     ring_slots × max_buffered_body_bytes
-    = 1 024 × (the largest event body the shipped settings admit, ≈100 KiB encoded)
-    ≈ 100 MiB
+    = 1 024 × (the largest admitted event's encoded JSON)
+    ≈ 1 024 × 524 288 B ≈ 512 MiB
 
-for the shipped `maxLength` of 102 400 — a reader with a non-default limit computes its own
-ceiling by the same product, using its largest admitted encoded body in place of 100 KiB. What a
-slow receiver costs when publishes buffer: every publish that arrives while the ring still holds
-a body no receiver has encoded adds its own body size to the retained set, so a receiver parked
-in a write for the full 30 s `write_timeout` lets the ring accumulate toward that product — the
-case the ≤1.5 MB figure invites an operator to miss. The retained bodies sit outside this ADR's
-frame budget and are named rather than added to it (ADR 0034, D49).
+for the shipped limits — `content`'s length is counted in UTF-16 code units
+(`crates/nostream-relay/src/handlers/event.rs:321-323`), not encoded bytes, so 102 400
+`maxLength` characters of multi-byte text can pass that check while the whole event JSON reaches
+the websocket payload limit, 524 288 bytes (`network.maxPayloadSize`,
+`resources/default-settings.yaml:219`, enforced at
+`crates/nostream-relay/src/transport.rs:50-57`); 524 288 bytes is therefore the worst case an
+admitted event can carry. A reader with a non-default limit computes its own ceiling by the same
+product, using its largest admitted event's encoded JSON in place of 524 288 B. What a slow
+receiver costs when publishes buffer: a buffered publish only holds a body once **a receiver
+with a matching subscription encodes it** (`PublishedEvent::body()` runs on first use, ADR 0034
+D49) — so the accumulating case is one receiver parked in a write for the 30 s `write_timeout`
+while a second receiver keeps matching and encoding the publishes the ring retains; publishes
+nobody matches stay unencoded and add no body. The retained bodies sit outside this ADR's frame
+budget and are named rather than added to it (ADR 0034, D49).
 
 The read does not finish there: it waits on the read's cancellation watch and then calls `end_read`.
 **On the refusal path that wait is never resolved.** Every exit of the connection loop is a `break`,
