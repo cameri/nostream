@@ -78,7 +78,7 @@ Rate limits (EWMA or sliding window) on events, messages and admission checks, a
 
 ### It tells you when it's wrong
 
-Network health probes (NIP-66) measure what the outside world actually sees of the relay. The settings editor in the admin console validates a change and keeps a backup it can restore.
+Network health probes (NIP-66) check DNS, TLS, WebSocket response time and the NIP-11 document from the relay host, so you notice drift in your own setup. They cannot see a firewall that only blocks outside clients. The settings editor in the admin console validates a change and keeps a backup it can restore.
 
 ### Peering
 
@@ -86,7 +86,9 @@ Relays advertise peering terms in their NIP-11 document, authenticate each other
 
 ### Operator console
 
-A login-protected web console at `/admin` shows live metrics, network health and peering status, and has a validated settings editor with a restore button and operator notifications with a delivery history. No SSH needed. See [Configuration](CONFIGURATION.md) for how to enable it.
+A login-protected web console at `/admin` shows live metrics, network health and peering status, and has a validated settings editor with a restore button and operator notifications with a delivery history. No SSH needed.
+
+It is off by default. To turn it on, set `admin.enabled: true` in `.nostr/settings.yaml` and put a login password in `.env` as `ADMIN_PASSWORD` (or set `admin.passwordHash` in the settings), then restart the relay and open `/admin`. See [Configuration](CONFIGURATION.md) for the other `admin.*` settings.
 
 ### Protocol support
 
