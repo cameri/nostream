@@ -112,7 +112,9 @@ and whitespace, no expression tokens or unmatched brace — so a macro input lik
 `ignore! { use harmless }` cannot read through to a later call's `;` and hide
 `std::fs::write` or an undeclared capability from the expression scan, while a fixed path
 inside a macro definition such as `use std::fs::{write as $name};` still expands and reaches
-the deny rule. Deny keeps every root and resolves only a crate-root
+the deny rule — the parser consumes the whole `$name` alias, so `use nostream_config::{merge as $name};`
+exports only `nostream_config::merge` and not a second `nostream_config::name` item. Deny
+keeps every root and resolves only a crate-root
 `extern crate nostream_config as nc;` binding so `nc::validate_document` is the denied path:
 only crate-root `extern crate` items join the extern prelude, so a nested module's alias
 cannot erase an outer direct match or leak into its children; capability keeps only layer
