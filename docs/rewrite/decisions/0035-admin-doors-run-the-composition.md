@@ -87,9 +87,11 @@ anywhere in the blanked source, walks back over the visibility to the statement'
 character however many lines it spans, and reads forward to the `;`, so `use` then
 `nostream_config::{validate_document};` imports the path the joined form does, and the
 reported statement text is the slice from its first character to its terminator rather than
-the whole line. A keyword with no tree after it — `noop! { use }` — starts no statement: the
-scan requires an identifier, `::`, `{` or `*` after the keyword, and advances one character
-otherwise, so the import that follows is still read. The scan reads a use-tree-shaped `use`
+the whole line. The keyword itself is not the tail of a raw identifier — `r#use` is an
+identifier, not the `use` keyword, even when followed by a `*` that starts a use-like tree.
+A keyword with no tree after it — `noop! { use }` — starts no statement: the scan requires
+an identifier, `::`, `{` or `*` after the keyword, and advances one character otherwise, so
+the import that follows is still read. The scan reads a use-tree-shaped `use`
 inside a `macro_rules!` body as a statement, and over-acceptance there is preferred to a
 missed import; a bare `use` token inside macro input is not allowed to claim a later
 statement's `;`. `check` reads and blanks every file under `--source` once
@@ -105,12 +107,15 @@ paths are already classified by the import scan: `use nostream_config::settings:
 is covered by the item entry `nostream_config::settings::Worker` rather than failing as the
 bare group prefix `nostream_config::settings`, while an undeclared grouped item still fails
 the import scan. A `use` token is only a statement when the span from its tree to the `;` is
-use-tree-shaped — identifiers, `::`, balanced `{}`, `,`, `*` and whitespace, no expression
-tokens or unmatched brace — so a macro input like `ignore! { use harmless }` cannot read
-through to a later call's `;` and hide `std::fs::write` or an undeclared capability from the
-expression scan. Deny keeps every root and resolves an `extern crate nostream_config as nc;`
-binding so `nc::validate_document` is the denied path, scoped to the enclosing brace block
-so a nested module's alias cannot erase a direct outer match; capability keeps only layer
+use-tree-shaped — identifiers, `::`, balanced `{}`, `,`, `*`, `$` for macro metavariables
+and whitespace, no expression tokens or unmatched brace — so a macro input like
+`ignore! { use harmless }` cannot read through to a later call's `;` and hide
+`std::fs::write` or an undeclared capability from the expression scan, while a fixed path
+inside a macro definition such as `use std::fs::{write as $name};` still expands and reaches
+the deny rule. Deny keeps every root and resolves only a crate-root
+`extern crate nostream_config as nc;` binding so `nc::validate_document` is the denied path:
+only crate-root `extern crate` items join the extern prelude, so a nested module's alias
+cannot erase an outer direct match or leak into its children; capability keeps only layer
 roots and pairs the expression scan with the expanded-import scan, so a fully-qualified
 `nostream_storage::…` call with no `use` line is classified like an import. Line text is
 looked up only when a failure or match is reported, never per identifier, so the crate-wide
@@ -130,15 +135,21 @@ preview reports the deny. `Report` gains `denials`, and `ok_line` prints
 
 Residual gaps, stated rather than closed: code reached only through `include!` from outside
 `--source`, and a macro defined in another crate that expands to the forbidden path — neither
-is text under `--source`, so no scan of that tree can see it. The identifier class remains a
-stated ceiling from job 080: `char::is_alphanumeric` or `_` rather than the XID_Start/XID_Continue
+is text under `--source`, so no scan of that tree can see it. A nested-module
+`extern crate name as alias;` is not resolved (only crate-root aliases join the extern
+prelude), so a denied path spelled through a nested alias inside its own module is not
+matched; a nested alias can never rewrite or erase an outer direct path. The identifier
+class remains a stated ceiling from job 080: `char::is_alphanumeric` or `_` rather than the
+XID_Start/XID_Continue
 tables, because the workspace adds no crate for them. Every letter and digit in every script
 counts, so `crate::foo::targeté` is not `crate::foo::target`; a combining mark or a letterlike
 symbol that is XID_Continue but not alphanumeric is read as a boundary, which can report a
 distinct identifier as the denied path, and the import scan can stop at the same character.
 The four bypasses job 087 measured are closed: a `use` in statement position or after another
 statement on its line, an `extern crate` alias, raw-identifier spellings, and a grouped import
-under a filtered root are all read by the shared scan. A `use` alias or glob still expands to
+under a filtered root are all read by the shared scan. Those four bypass measurements were
+taken at base `30865f15` (the earlier recorded measurement commit in #1513 was `6f30277f`,
+an ancestor of that base). A `use` alias or glob still expands to
 the bare root (`use nostream_config as nc;`), which an enumerated declaration does not cover,
 so capability ↔ code fails first there; the expression scan also closes the old
 import-shaped-teeth gap for every fully-qualified path.
