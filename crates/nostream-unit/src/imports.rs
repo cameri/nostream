@@ -336,6 +336,7 @@ impl Parser {
             if boundary {
                 self.position += 2;
                 self.skip_space();
+                self.eat('$');
                 self.identifier();
             }
         }
@@ -421,6 +422,15 @@ mod tests {
             paths("nostream_config::r#validate::validate_document"),
             ["nostream_config::validate::validate_document"]
         );
+    }
+
+    #[test]
+    fn a_macro_alias_is_consumed_not_a_second_item() {
+        assert_eq!(
+            paths("nostream_config::{merge as $name}"),
+            ["nostream_config::merge"]
+        );
+        assert_eq!(paths("std::fs::{write as $name}"), ["std::fs::write"]);
     }
 
     #[test]

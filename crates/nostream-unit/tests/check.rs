@@ -799,3 +799,11 @@ fn a_nested_module_extern_alias_does_not_rewrite_inner_paths() {
         "{message}"
     );
 }
+
+#[test]
+fn a_macro_alias_in_a_grouped_import_does_not_invent_an_item() {
+    let report = run("macro_alias_item").expect("a macro alias exports only the path it aliases");
+    assert_eq!(report.capabilities, 1);
+    assert_eq!(report.denials, 0);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
