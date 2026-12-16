@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use nostream_unit::{Failure, Report, check, load_unit, read_test_list};
 
@@ -657,4 +658,77 @@ fn a_grouped_import_under_a_filtered_root_still_fails_the_deny_rule() {
         .expect("a grouped import under a filtered root still permits a neighbour");
     assert_eq!(report.denials, 1);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_grouped_import_under_an_item_level_capability_passes_without_widening() {
+    let report = run("grouped_item_import")
+        .expect("a grouped import covered by its item entry is a capability use");
+    assert_eq!(report.capabilities, 1);
+    assert_eq!(report.denials, 0);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    let message = reason("grouped_item_import_undeclared");
+    assert!(
+        message.contains("capability \"config\" is used but not declared"),
+        "{message}"
+    );
+    assert!(
+        message.contains("nostream_config::settings::Nip05Mode"),
+        "{message}"
+    );
+    assert!(message.contains("imports"), "{message}");
+}
+
+#[test]
+fn a_nested_extern_crate_alias_stays_in_its_scope() {
+    let message = reason("nested_extern_alias");
+    assert!(
+        message.contains("forbidden path \"std::fs::write\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:6"), "{message}");
+    assert!(
+        message.contains("write through the store, not a file"),
+        "{message}"
+    );
+
+    let message = reason("nested_extern_alias_shadow");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:8"), "{message}");
+    assert!(
+        message.contains("use nostream_config::validate_document_and_fit"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_large_source_scans_linearly() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("performance_scan");
+    let source = scratch.join("m.rs");
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+
+    let mut text = String::new();
+
+    for index in 0..4000 {
+        text.push_str(&format!(
+            "pub fn f{index}() {{ let value{index} = {index}; }}\n"
+        ));
+    }
+
+    std::fs::write(&source, text).expect("the scratch source");
+
+    let started = Instant::now();
+    let report =
+        run_with_source("performance_scan", &source).expect("a large source is still valid");
+    let elapsed = started.elapsed();
+
+    assert_eq!(report.denials, 0);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "scanning a large source took {elapsed:?}"
+    );
 }
