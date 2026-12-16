@@ -39,11 +39,15 @@ export const saveModerationLimitsFromRequest = async (
   }
 
   const changes = MODERATION_SETTINGS_PATHS.map((path) => ({ path, reload: 'hot-reload' as const }))
-  appendSettingsAuditLog({
-    action: 'settings.updated',
-    changes,
-    remoteAddress: request.ip,
-  })
+  try {
+    appendSettingsAuditLog({
+      action: 'settings.updated',
+      changes,
+      remoteAddress: request.ip,
+    })
+  } catch (error) {
+    logger.error('Unable to append moderation settings change to the audit log', error)
+  }
   await recordAdminAuditFromRequest(auditAction, request, auditDetail)
 
   try {

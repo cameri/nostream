@@ -63,4 +63,20 @@ describe('saveModerationLimitsFromRequest', () => {
 
     expect(adminModeration.updateAdminModerationLimits).to.have.been.calledOnce
   })
+
+  it('still completes when the settings audit log write fails', async () => {
+    ;(settingsConfig.appendSettingsAuditLog as Sinon.SinonStub).throws(new Error('disk full'))
+    const enqueue = sandbox.stub().resolves()
+
+    await adminModerationPersist.saveModerationLimitsFromRequest(
+      () => limits,
+      { ip: '127.0.0.1' } as any,
+      { enqueue } as any,
+      'moderation.limits.updated',
+    )
+
+    expect(adminModeration.updateAdminModerationLimits).to.have.been.calledOnce
+    expect(recordAdminAudit.recordAdminAuditFromRequest).to.have.been.calledOnce
+    expect(enqueue).to.have.been.calledOnce
+  })
 })
