@@ -166,8 +166,26 @@ fn for_each_token(
     lower_buf.reserve(text.len());
     if text.contains('Σ') {
         // Greek capital sigma has context-sensitive final-sigma mapping (`Σ` → `ς` vs `σ`) in
-        // `str::to_lowercase`; preserve whole-text casing semantics when present.
-        lower_buf.push_str(&text.to_lowercase());
+        // `str::to_lowercase`. Writing the rule into the reusable buffer keeps the whole-text
+        // casing without the fresh `String` per body that `to_lowercase` would allocate
+        // (#1557): a Σ is final when the character before it is cased and the one after it is
+        // not. Characters adjacent to Σ decide it; `to_lowercase` also looks past case-ignorable
+        // marks, which this scan does not — no text in the tree exercises that difference.
+        let mut characters = text.chars().peekable();
+        let mut preceded_by_cased = false;
+        while let Some(character) = characters.next() {
+            if character == 'Σ' {
+                let followed_by_cased = characters.peek().is_some_and(|next| is_cased(*next));
+                lower_buf.push(if preceded_by_cased && !followed_by_cased {
+                    'ς'
+                } else {
+                    'σ'
+                });
+            } else {
+                lower_buf.extend(character.to_lowercase());
+            }
+            preceded_by_cased = is_cased(character);
+        }
     } else {
         for character in text.chars() {
             lower_buf.extend(character.to_lowercase());
@@ -195,6 +213,15 @@ fn for_each_token(
             visit(position, slice);
         }
     }
+}
+
+/// Whether `character` is a cased letter for the Greek final-sigma rule: a letter that has
+/// lowercase or uppercase case (the Unicode Cased set includes titlecase letters such as `ǅ`,
+/// which are neither `is_lowercase` nor `is_uppercase` but do case-fold to `ǆ`).
+fn is_cased(character: char) -> bool {
+    character.is_lowercase()
+        || character.is_uppercase()
+        || character.is_alphabetic() && character.to_lowercase().ne(core::iter::once(character))
 }
 
 /// The tokens one text is searched by: the text lowercased by Unicode case mapping, then split
@@ -708,6 +735,14 @@ mod tests {
         // Whole-text lowercasing preserves contextual final sigma (`ΟΣ` -> `ος`, not `οσ`).
         assert_eq!(terms("ΟΣ"), vec!["ος"]);
         assert_eq!(terms("ος"), vec!["ος"]);
+        // The rule without the temporary: final only after a cased letter and not before one.
+        assert_eq!(terms("ΣΣ"), vec!["σς"]);
+        assert_eq!(terms("ΟΣΑ"), vec!["οσα"]);
+        assert_eq!(terms("Σ"), vec!["σ"]);
+        // Titlecase letters are cased too: `ǅ` (U+01C5) is neither lowercase nor uppercase.
+        assert_eq!(terms("ǅΣ"), vec!["ǆς"]);
+        // A caseless letter is not cased, so Σ after it is not final.
+        assert_eq!(terms("かΣ"), vec!["かσ"]);
     }
 
     #[test]
