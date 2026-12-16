@@ -757,3 +757,45 @@ fn a_use_inside_macro_input_does_not_hide_later_code() {
         "{message}"
     );
 }
+
+#[test]
+fn a_raw_use_identifier_is_not_the_use_keyword() {
+    let message = reason("raw_use_identifier");
+    assert!(
+        message.contains("forbidden path \"std::mem::size_of\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("call size_of through the typed layout seam"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_macro_use_tree_alias_still_expands_the_fixed_path() {
+    let message = reason("macro_alias_use");
+    assert!(
+        message.contains("forbidden path \"std::fs::write\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:1"), "{message}");
+    assert!(
+        message.contains("use std::fs::{write as $name}"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_nested_module_extern_alias_does_not_rewrite_inner_paths() {
+    let message = reason("nested_module_extern_alias");
+    assert!(
+        message.contains("forbidden path \"std::fs::read\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:6"), "{message}");
+    assert!(
+        message.contains("read through the store, not a file"),
+        "{message}"
+    );
+}

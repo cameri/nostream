@@ -552,7 +552,7 @@ fn check_denials(
     // capability names a crate the surface consumes, while a deny entry prohibits a path
     // expression wherever it is rooted.
     let imports = scan_imports(sources, true);
-    let externs: BTreeMap<&Path, Vec<ExternBinding>> = sources
+    let externs: BTreeMap<&Path, BTreeMap<String, String>> = sources
         .iter()
         .map(|source| (source.path.as_path(), extern_crate_bindings(&source.code)))
         .collect();
@@ -563,7 +563,7 @@ fn check_denials(
             let resolved = externs
                 .get(import.file.as_path())
                 .map_or(Cow::Borrowed(import.path.as_slice()), |bindings| {
-                    resolve_extern_path(&import.path, bindings, import.position)
+                    resolve_extern_path(&import.path, bindings)
                 });
 
             if path_starts_with(&resolved, &deny.path) {
@@ -581,7 +581,7 @@ fn check_denials(
             let resolved = externs
                 .get(expression.file.as_path())
                 .map_or(Cow::Borrowed(expression.path.as_slice()), |bindings| {
-                    resolve_extern_path(&expression.path, bindings, expression.position)
+                    resolve_extern_path(&expression.path, bindings)
                 });
 
             if path_starts_with(&resolved, &deny.path) {
@@ -727,7 +727,6 @@ pub struct Import {
     pub text: String,
     pub path: Vec<String>,
     pub layer: Option<&'static str>,
-    pub position: usize,
 }
 
 struct Layer {
@@ -840,7 +839,6 @@ fn source_line_text(sources: &[SourceFile], file: &Path, line: usize) -> String 
 struct PathExpression {
     file: PathBuf,
     line: usize,
-    position: usize,
     path: Vec<String>,
 }
 
@@ -883,7 +881,6 @@ fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
             found.push(PathExpression {
                 file: source.path.clone(),
                 line: line_of(&line_starts, index),
-                position: index,
                 path,
             });
             index = end.max(index + 1);
@@ -956,49 +953,38 @@ fn skip_whitespace(characters: &[char], mut index: usize) -> usize {
     index
 }
 
-/// One `extern crate name as alias;` binding, scoped to the brace block that contains it.
-struct ExternBinding {
-    alias: String,
-    krate: String,
-    scope_start: usize,
-    scope_end: usize,
-}
-
-/// The innermost enclosing `{` for each character position, and the matching `}` for
-/// each `{`. Unmatched braces stay `usize::MAX` and are treated as end-of-file.
-fn brace_scopes(characters: &[char]) -> (Vec<usize>, Vec<usize>) {
-    let mut enclosing = vec![usize::MAX; characters.len()];
-    let mut closing = vec![usize::MAX; characters.len()];
-    let mut stack = Vec::new();
+/// The brace depth before each character. Only a crate-root `extern crate` joins the
+/// crate's extern prelude; a nested module's binding is not inherited by its children.
+fn brace_depths(characters: &[char]) -> Vec<usize> {
+    let mut depths = vec![0; characters.len()];
+    let mut depth = 0usize;
 
     for (index, character) in characters.iter().enumerate() {
-        enclosing[index] = stack.last().copied().unwrap_or(usize::MAX);
+        depths[index] = depth;
 
         match character {
-            '{' => stack.push(index),
-            '}' => {
-                if let Some(open) = stack.pop() {
-                    closing[open] = index;
-                }
-            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
 
-    (enclosing, closing)
+    depths
 }
 
-/// `extern crate name as alias;` bindings in one blanked source, each kept inside the
-/// module/block braces that declare it. Only `extern crate` items are read; an
-/// `extern "C"` block has no `crate` keyword after it, so it binds nothing.
-fn extern_crate_bindings(code: &str) -> Vec<ExternBinding> {
+/// Crate-root `extern crate name as alias;` bindings in one blanked source: `alias` to
+/// `name`. A nested-module alias is ignored: it cannot rewrite an outer direct path or
+/// leak into a nested module, since only crate-root items join the extern prelude. Only
+/// `extern crate` items are read; an `extern "C"` block has no `crate` keyword after it,
+/// so it binds nothing.
+fn extern_crate_bindings(code: &str) -> BTreeMap<String, String> {
     let characters: Vec<char> = code.chars().collect();
-    let (enclosing, closing) = brace_scopes(&characters);
-    let mut bindings = Vec::new();
+    let depths = brace_depths(&characters);
+    let mut bindings = BTreeMap::new();
     let mut index = 0;
 
     while index < characters.len() {
-        if !keyword_at(&characters, index, "extern") {
+        if !keyword_at(&characters, index, "extern") || depths[index] != 0 {
             index += 1;
             continue;
         }
@@ -1031,27 +1017,7 @@ fn extern_crate_bindings(code: &str) -> Vec<ExternBinding> {
 
         if characters.get(cursor) == Some(&';') {
             if binding != name {
-                let open = enclosing[index];
-                let (scope_start, scope_end) = if open == usize::MAX {
-                    (0, characters.len())
-                } else {
-                    let close = closing[open];
-                    (
-                        open,
-                        if close == usize::MAX {
-                            characters.len()
-                        } else {
-                            close
-                        },
-                    )
-                };
-
-                bindings.push(ExternBinding {
-                    alias: binding,
-                    krate: name,
-                    scope_start,
-                    scope_end,
-                });
+                bindings.insert(binding, name);
             }
 
             index = cursor + 1;
@@ -1075,32 +1041,21 @@ fn keyword_at(characters: &[char], index: usize, keyword: &str) -> bool {
             .is_some_and(|character| imports::is_identifier_character(*character))
 }
 
-/// A path with the innermost `extern crate` alias enclosing `position` resolved at its
-/// first segment. A nested module's alias never applies to a path outside its braces,
-/// so it cannot shadow or erase a direct match in an outer scope.
+/// A path with its crate-root `extern crate` alias resolved at its first segment.
 fn resolve_extern_path<'a>(
     path: &'a [String],
-    bindings: &[ExternBinding],
-    position: usize,
+    bindings: &BTreeMap<String, String>,
 ) -> Cow<'a, [String]> {
     let Some(first) = path.first() else {
         return Cow::Borrowed(path);
     };
 
-    let Some(binding) = bindings
-        .iter()
-        .filter(|binding| {
-            binding.alias.as_str() == first.as_str()
-                && binding.scope_start <= position
-                && position <= binding.scope_end
-        })
-        .max_by_key(|binding| binding.scope_start)
-    else {
+    let Some(krate) = bindings.get(first) else {
         return Cow::Borrowed(path);
     };
 
     let mut resolved = Vec::with_capacity(path.len());
-    resolved.push(binding.krate.clone());
+    resolved.push(krate.clone());
     resolved.extend(path[1..].iter().cloned());
     Cow::Owned(resolved)
 }
@@ -1212,9 +1167,11 @@ fn scan_use_statements(source: &SourceFile) -> Vec<UseStatement> {
 }
 
 /// Whether `characters` is the body of a `use` tree: identifiers (raw ones included),
-/// `::`, `{}` balanced, `,`, `*` and whitespace, with no expression token or unmatched
-/// brace. A macro's closing delimiter after `use harmless` leaves an unmatched `}` and a
-/// later call brings `(`/`=`, so neither is mistaken for an import ending at the call's `;`.
+/// `::`, `{}` balanced, `,`, `*`, `$` for macro metavariables, and whitespace, with no
+/// expression token or unmatched brace. A macro's closing delimiter after `use harmless`
+/// leaves an unmatched `}` and a later call brings `(`/`=`, so neither is mistaken for an
+/// import ending at the call's `;`, while `use std::fs::{write as $name}` inside a
+/// `macro_rules!` body still expands its fixed path.
 fn is_use_tree_shaped(characters: &[char]) -> bool {
     let mut depth = 0usize;
     let mut index = 0;
@@ -1228,7 +1185,7 @@ fn is_use_tree_shaped(characters: &[char]) -> bool {
         }
 
         match character {
-            ':' | ',' | '*' => index += 1,
+            ':' | ',' | '*' | '$' => index += 1,
             '{' => {
                 depth += 1;
                 index += 1;
@@ -1275,7 +1232,6 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
                     text: statement.text.clone(),
                     layer: layer_of(&path[0]),
                     path,
-                    position: statement.start,
                 });
             }
         }
@@ -1285,7 +1241,8 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
 }
 
 /// Whether the `use` keyword starts at `index`: the whole word, with an
-/// identifier character neither before it nor after it.
+/// identifier character neither before it nor after it, and not the tail of a raw
+/// identifier (`r#use` is an identifier, not the keyword).
 ///
 /// shortcut: the keyword must be followed by whitespace, so the tight
 /// `use::nostream_config::{…}` spelling is not read as a statement (rustc accepts
@@ -1294,6 +1251,7 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
 fn starts_use_keyword(characters: &[char], index: usize) -> bool {
     characters[index..].starts_with(&['u', 's', 'e'])
         && (index == 0 || !imports::is_identifier_character(characters[index - 1]))
+        && !(index >= 2 && characters[index - 2] == 'r' && characters[index - 1] == '#')
         && characters
             .get(index + 3)
             .is_none_or(|character| character.is_whitespace())
