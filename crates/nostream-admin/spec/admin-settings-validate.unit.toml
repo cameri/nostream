@@ -18,6 +18,7 @@ symbol = "post_settings_validate::handle"
 egress = []
 db = [
   "nostream_storage::StorageError",
+  "nostream_storage::error::EscapedPath",
   "nostream_storage::error::EscapedStr",
   "nostream_storage::repositories::DeliveryLogFilters",
   "nostream_storage::repositories::EventPurgeCounts",

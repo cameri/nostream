@@ -162,3 +162,169 @@ impl fmt::Display for EscapedConfigError<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use serde::de::Error as _;
+
+    use super::*;
+
+    const RAW: &str = "back\n\u{1b}\u{202e}lit\\slash";
+    const ESCAPED: &str = r"back\n\u{1b}\u{202e}lit\\slash";
+
+    fn raw_path() -> PathBuf {
+        PathBuf::from(RAW)
+    }
+
+    fn io_source() -> std::io::Error {
+        std::io::Error::other(RAW)
+    }
+
+    fn yaml_source() -> serde_yaml::Error {
+        serde_yaml::Error::custom(RAW)
+    }
+
+    fn json_source() -> serde_json::Error {
+        serde_json::Error::custom(RAW)
+    }
+
+    #[test]
+    fn every_escaped_admin_error_branch_escapes_operator_text_once() {
+        let mut cases: Vec<(AdminError, String)> = vec![
+            (
+                AdminError::Unauthorised(RAW.to_owned()),
+                format!("admin request is unauthorised: {ESCAPED}"),
+            ),
+            (
+                AdminError::Invalid(RAW.to_owned()),
+                format!("admin request is invalid: {ESCAPED}"),
+            ),
+            (AdminError::Internal(RAW.to_owned()), ESCAPED.to_owned()),
+            (
+                AdminError::Io {
+                    path: raw_path(),
+                    source: io_source(),
+                },
+                format!("failed to access {ESCAPED}: {ESCAPED}"),
+            ),
+            (
+                AdminError::Config(ConfigError::Read {
+                    path: raw_path(),
+                    source: io_source(),
+                }),
+                format!("failed to read {ESCAPED}: {ESCAPED}"),
+            ),
+            (
+                AdminError::Config(ConfigError::Parse {
+                    path: raw_path(),
+                    source: yaml_source(),
+                }),
+                format!("failed to parse {ESCAPED}: {ESCAPED}"),
+            ),
+            (
+                AdminError::Config(ConfigError::ParseJson {
+                    path: raw_path(),
+                    source: json_source(),
+                }),
+                format!("failed to parse {ESCAPED}: {ESCAPED}"),
+            ),
+            (
+                AdminError::Config(ConfigError::Typed(yaml_source())),
+                format!("settings do not fit the typed schema: {ESCAPED}"),
+            ),
+            (
+                AdminError::Config(ConfigError::RedactionDroppedSubtree),
+                "redaction dropped the notifications subtree".to_owned(),
+            ),
+            (
+                AdminError::Config(ConfigError::NotADirectory { path: raw_path() }),
+                format!("settings path {ESCAPED} exists but is not a directory"),
+            ),
+            (
+                AdminError::Config(ConfigError::NotAFile { path: raw_path() }),
+                format!("settings file {ESCAPED} exists but is not a regular file"),
+            ),
+            (
+                AdminError::Config(ConfigError::StatSettingsPath {
+                    path: raw_path(),
+                    source: io_source(),
+                }),
+                format!("settings path {ESCAPED} could not be inspected: {ESCAPED}"),
+            ),
+            (
+                AdminError::Config(ConfigError::NotAMapping { path: raw_path() }),
+                format!("{ESCAPED} does not contain a settings mapping"),
+            ),
+            (
+                AdminError::Config(ConfigError::Write {
+                    path: raw_path(),
+                    source: io_source(),
+                }),
+                format!("failed to write {ESCAPED}: {ESCAPED}"),
+            ),
+            (
+                AdminError::Config(ConfigError::InvalidBackupFilename),
+                "Invalid backup filename".to_owned(),
+            ),
+            (
+                AdminError::Config(ConfigError::BackupNotFound),
+                "Backup not found".to_owned(),
+            ),
+            (
+                AdminError::Config(ConfigError::BackupInvalid {
+                    paths: RAW.to_owned(),
+                }),
+                format!("Backup failed validation: {ESCAPED}"),
+            ),
+        ];
+        cases.push((
+            AdminError::NotImplemented { module: "m" },
+            "not implemented in Phase 1 (job 005): m".to_owned(),
+        ));
+
+        for (error, expected) in cases {
+            let rendered = EscapedAdminError(&error).to_string();
+            assert_eq!(rendered, expected, "one escape for {error:?}: {rendered:?}");
+            assert_eq!(rendered.lines().count(), 1, "one line: {rendered:?}");
+            assert!(
+                !rendered.chars().any(char::is_control),
+                "no raw control: {rendered:?}"
+            );
+            assert!(
+                !rendered.contains('\u{202e}'),
+                "no raw bidi override: {rendered:?}"
+            );
+            if rendered.contains(ESCAPED) {
+                assert!(rendered.contains(r"\n"), "newline escaped: {rendered:?}");
+                assert!(
+                    !rendered.contains(r"\\n"),
+                    "newline escape not doubled: {rendered:?}"
+                );
+                assert!(rendered.contains(r"\u{1b}"), "ESC escaped: {rendered:?}");
+                assert!(
+                    !rendered.contains(r"\\u{1b}"),
+                    "ESC escape not doubled: {rendered:?}"
+                );
+                assert!(rendered.contains(r"\u{202e}"), "bidi escaped: {rendered:?}");
+                assert!(
+                    !rendered.contains(r"\\u{202e}"),
+                    "bidi escape not doubled: {rendered:?}"
+                );
+                assert!(
+                    rendered.contains(r"\\slash"),
+                    "literal backslash doubled once: {rendered:?}"
+                );
+                assert!(
+                    !rendered.contains(r"\\\\slash"),
+                    "literal backslash not doubled twice: {rendered:?}"
+                );
+                assert!(
+                    error.to_string().contains(RAW),
+                    "the raw error carries the operator text: {error:?}"
+                );
+            }
+        }
+    }
+}
