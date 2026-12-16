@@ -1185,6 +1185,16 @@ fn scan_use_statements(source: &SourceFile) -> Vec<UseStatement> {
             .iter()
             .position(|character| *character == ';')
             .map_or(characters.len(), |offset| index + offset);
+
+        // A `use` token inside a macro's input (or any other non-item context) can sit
+        // before a later statement's semicolon; reading to that `;` would skip the code
+        // between them. Only a span whose tree looks like a `use` tree — balanced braces
+        // and no expression tokens — is a statement.
+        if !is_use_tree_shaped(&characters[index + 3..end]) {
+            index += 1;
+            continue;
+        }
+
         let body: String = characters[index + 3..end].iter().collect();
         let text = statement_text(&original, start, end);
 
@@ -1199,6 +1209,51 @@ fn scan_use_statements(source: &SourceFile) -> Vec<UseStatement> {
     }
 
     found
+}
+
+/// Whether `characters` is the body of a `use` tree: identifiers (raw ones included),
+/// `::`, `{}` balanced, `,`, `*` and whitespace, with no expression token or unmatched
+/// brace. A macro's closing delimiter after `use harmless` leaves an unmatched `}` and a
+/// later call brings `(`/`=`, so neither is mistaken for an import ending at the call's `;`.
+fn is_use_tree_shaped(characters: &[char]) -> bool {
+    let mut depth = 0usize;
+    let mut index = 0;
+
+    while index < characters.len() {
+        let character = characters[index];
+
+        if character.is_whitespace() || imports::is_identifier_character(character) {
+            index += 1;
+            continue;
+        }
+
+        match character {
+            ':' | ',' | '*' => index += 1,
+            '{' => {
+                depth += 1;
+                index += 1;
+            }
+            '}' => {
+                if depth == 0 {
+                    return false;
+                }
+
+                depth -= 1;
+                index += 1;
+            }
+            '#' if index > 0
+                && characters[index - 1] == 'r'
+                && characters
+                    .get(index + 1)
+                    .is_some_and(|next| imports::is_identifier_character(*next)) =>
+            {
+                index += 1;
+            }
+            _ => return false,
+        }
+    }
+
+    depth == 0
 }
 
 /// Every expanded `use` path in the tree. A path rooted at `crate`, `self`, `super`, `std`,

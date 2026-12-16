@@ -732,3 +732,28 @@ fn a_large_source_scans_linearly() {
         "scanning a large source took {elapsed:?}"
     );
 }
+
+#[test]
+fn a_use_inside_macro_input_does_not_hide_later_code() {
+    let message = reason("macro_input_use");
+    assert!(
+        message.contains("forbidden path \"std::fs::write\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:6"), "{message}");
+    assert!(
+        message.contains("write through the store, not a file"),
+        "{message}"
+    );
+
+    let message = reason("macro_input_use_capability");
+    assert!(
+        message.contains("capability \"db\" is used but not declared"),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:6"), "{message}");
+    assert!(
+        message.contains("nostream_storage::repositories::DeliveryLogFilters::default"),
+        "{message}"
+    );
+}
