@@ -89,9 +89,10 @@ character however many lines it spans, and reads forward to the `;`, so `use` th
 reported statement text is the slice from its first character to its terminator rather than
 the whole line. A keyword with no tree after it — `noop! { use }` — starts no statement: the
 scan requires an identifier, `::`, `{` or `*` after the keyword, and advances one character
-otherwise, so the import that follows is still read. The scan reads a macro token tree as
-code: a `use` inside a `macro_rules!` body is read as a statement, and over-acceptance there is
-preferred to a missed import. `check` reads and blanks every file under `--source` once
+otherwise, so the import that follows is still read. The scan reads a use-tree-shaped `use`
+inside a `macro_rules!` body as a statement, and over-acceptance there is preferred to a
+missed import; a bare `use` token inside macro input is not allowed to claim a later
+statement's `;`. `check` reads and blanks every file under `--source` once
 (`load_sources`) and hands that text to the import scan and to every entry, so the tree is
 traversed once and each file is read and blanked once per check — a new `[[deny]]` entry adds
 one in-memory scan per file, no I/O and no second blanking. The deny and capability arms share
@@ -103,7 +104,11 @@ and the same identifier class (`char::is_alphanumeric` or `_`) bounding every se
 paths are already classified by the import scan: `use nostream_config::settings::{Worker};`
 is covered by the item entry `nostream_config::settings::Worker` rather than failing as the
 bare group prefix `nostream_config::settings`, while an undeclared grouped item still fails
-the import scan. Deny keeps every root and resolves an `extern crate nostream_config as nc;`
+the import scan. A `use` token is only a statement when the span from its tree to the `;` is
+use-tree-shaped — identifiers, `::`, balanced `{}`, `,`, `*` and whitespace, no expression
+tokens or unmatched brace — so a macro input like `ignore! { use harmless }` cannot read
+through to a later call's `;` and hide `std::fs::write` or an undeclared capability from the
+expression scan. Deny keeps every root and resolves an `extern crate nostream_config as nc;`
 binding so `nc::validate_document` is the denied path, scoped to the enclosing brace block
 so a nested module's alias cannot erase a direct outer match; capability keeps only layer
 roots and pairs the expression scan with the expanded-import scan, so a fully-qualified
