@@ -3,10 +3,11 @@
 #
 # `unit-check` scans the crate's whole `src/` (`--source crates/nostream-admin/src`), so the
 # deny rule below reaches the six doors and the `#[cfg(test)]` caller alike, and every
-# `nostream_config` import the crate has is enumerated: a bare `nostream_config` entry would
-# cover all of them and remove the list's teeth. `db` is enumerated at the same item
-# granularity for the four `nostream_storage` imports the crate has — `db = []` cannot pass,
-# because the capability check classifies every one of them as the db layer.
+# `nostream_config` import and path expression the crate has is enumerated: a bare
+# `nostream_config` entry would cover all of them and remove the list's teeth. `db` is
+# enumerated at the same item granularity for the `nostream_storage` imports and paths the
+# crate uses — `db = []` cannot pass, because the capability check classifies every one of
+# them as the db layer.
 [surface]
 name = "admin-settings-validate"
 crate = "nostream-admin"
@@ -18,8 +19,10 @@ egress = []
 db = [
   "nostream_storage::StorageError",
   "nostream_storage::error::EscapedStr",
+  "nostream_storage::repositories::DeliveryLogFilters",
   "nostream_storage::repositories::EventPurgeCounts",
   "nostream_storage::repositories::Nip05Verification",
+  "nostream_storage::repositories::NotificationDeliveryStatus",
 ]
 config = [
   "nostream_config::ConfigError",
@@ -27,11 +30,16 @@ config = [
   "nostream_config::Settings",
   "nostream_config::SettingsPaths",
   "nostream_config::fit",
+  "nostream_config::guided",
   "nostream_config::load_defaults",
   "nostream_config::load_user_settings",
   "nostream_config::merge",
   "nostream_config::notifications",
+  "nostream_config::path",
   "nostream_config::redaction",
+  "nostream_config::settings::Nip05Mode",
+  "nostream_config::settings::Worker",
+  "nostream_config::store",
   "nostream_config::validate_document_and_fit",
 ]
 

@@ -7,9 +7,9 @@
 //!
 //! 1. story ↔ test — every `[[story]]` names a test in the list for its `target`,
 //!    and every test in every supplied list is named by a story;
-//! 2. capability ↔ code — the surface's `use` lines are classified into the egress,
-//!    db and config layers, and an import of a layer the declaration does not cover
-//!    fails (a declared capability that no import uses warns);
+//! 2. capability ↔ code — the surface's imports and path expressions are classified
+//!    into the egress, db and config layers, and a use of a layer the declaration does
+//!    not cover fails (a declared capability that nothing uses warns);
 //! 3. deny ↔ code — a `[[deny]]` path fails when the source imports it or names it
 //!    as a path expression, so a call, an import and a bare reference are one rule;
 //! 4. capability ↔ preview — the compose fragment is generated from
@@ -18,6 +18,7 @@
 //! Nothing here reads the network, shells out, or needs a running crate: the test
 //! list is a file the caller produced with `cargo test -- --list`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -357,8 +358,9 @@ pub fn check(
 ) -> Result<Report, Failure> {
     let tests = check_stories(unit, test_lists)?;
     let sources = load_sources(source)?;
-    let (capabilities, warnings) = check_capabilities(unit, &sources, source)?;
-    let denials = check_denials(unit, &sources)?;
+    let expressions = scan_path_expressions(&sources);
+    let (capabilities, warnings) = check_capabilities(unit, &sources, &expressions, source)?;
+    let denials = check_denials(unit, &sources, &expressions)?;
     check_preview(unit, unit_path, preview)?;
 
     Ok(Report {
@@ -425,6 +427,7 @@ fn check_stories(
 fn check_capabilities(
     unit: &Unit,
     sources: &[SourceFile],
+    expressions: &[PathExpression],
     source: &Path,
 ) -> Result<(usize, Vec<String>), Failure> {
     let imports = scan_imports(sources, false);
@@ -434,11 +437,16 @@ fn check_capabilities(
         for entry in entries {
             let used = imports
                 .iter()
-                .any(|import| import.layer == Some(layer) && path_starts_with(&import.path, entry));
+                .any(|import| import.layer == Some(layer) && path_starts_with(&import.path, entry))
+                || expressions.iter().any(|expression| {
+                    expression.path.len() > 1
+                        && expression.path.first().and_then(|root| layer_of(root)) == Some(layer)
+                        && path_starts_with(&expression.path, entry)
+                });
 
             if !used {
                 warnings.push(format!(
-                    "[capabilities].{layer} declares \"{entry}\", which no import in {} uses (warning)",
+                    "[capabilities].{layer} declares \"{entry}\", which no import or path expression in {} uses (warning)",
                     source.display()
                 ));
             }
@@ -473,6 +481,40 @@ fn check_capabilities(
         }
     }
 
+    for expression in expressions {
+        if expression.path.len() < 2 {
+            continue;
+        }
+
+        let Some(root) = expression.path.first() else {
+            continue;
+        };
+        let Some(layer) = layer_of(root) else {
+            continue;
+        };
+
+        let Some((_, entries)) = layers_of(&unit.capabilities)
+            .into_iter()
+            .find(|(name, _)| *name == layer)
+        else {
+            continue;
+        };
+
+        let covered = entries
+            .iter()
+            .any(|entry| path_starts_with(&expression.path, entry));
+
+        if !covered {
+            let text = source_line_text(sources, &expression.file, expression.line);
+            return Err(Failure::Check(format!(
+                "capability \"{layer}\" is used but not declared: {}:{} uses {} (`{text}`); declare \"{root}\" under [capabilities].{layer}",
+                expression.file.display(),
+                expression.line,
+                expression.path.join("::"),
+            )));
+        }
+    }
+
     Ok((
         layers_of(&unit.capabilities)
             .into_iter()
@@ -497,7 +539,11 @@ struct Denial {
 /// shortcut: the scan reads the files under `--source` only, so a module pulled in by
 /// `include!` from outside it, or a macro in another crate that expands to the path, is not
 /// seen; upgrade when either form appears in a declared surface's tree.
-fn check_denials(unit: &Unit, sources: &[SourceFile]) -> Result<usize, Failure> {
+fn check_denials(
+    unit: &Unit,
+    sources: &[SourceFile],
+    expressions: &[PathExpression],
+) -> Result<usize, Failure> {
     if unit.deny.is_empty() {
         return Ok(0);
     }
@@ -506,11 +552,21 @@ fn check_denials(unit: &Unit, sources: &[SourceFile]) -> Result<usize, Failure> 
     // capability names a crate the surface consumes, while a deny entry prohibits a path
     // expression wherever it is rooted.
     let imports = scan_imports(sources, true);
+    let externs: BTreeMap<&Path, BTreeMap<String, String>> = sources
+        .iter()
+        .map(|source| (source.path.as_path(), extern_crate_bindings(&source.code)))
+        .collect();
     let mut found = Vec::new();
 
     for deny in &unit.deny {
         for import in &imports {
-            if path_starts_with(&import.path, &deny.path) {
+            let resolved = externs
+                .get(import.file.as_path())
+                .map_or(Cow::Borrowed(import.path.as_slice()), |bindings| {
+                    resolve_extern_path(&import.path, bindings)
+                });
+
+            if path_starts_with(&resolved, &deny.path) {
                 found.push(Denial {
                     file: import.file.clone(),
                     line: import.line,
@@ -521,13 +577,18 @@ fn check_denials(unit: &Unit, sources: &[SourceFile]) -> Result<usize, Failure> 
             }
         }
 
-        for source in sources {
-            if let Some(line) = find_path(&source.code, &deny.path) {
-                let original = source.text.lines().nth(line - 1).unwrap_or_default();
+        for expression in expressions {
+            let resolved = externs
+                .get(expression.file.as_path())
+                .map_or(Cow::Borrowed(expression.path.as_slice()), |bindings| {
+                    resolve_extern_path(&expression.path, bindings)
+                });
+
+            if path_starts_with(&resolved, &deny.path) {
                 found.push(Denial {
-                    file: source.path.clone(),
-                    line,
-                    text: original.trim().to_owned(),
+                    file: expression.file.clone(),
+                    line: expression.line,
+                    text: source_line_text(sources, &expression.file, expression.line),
                     path: deny.path.clone(),
                     message: deny.message.clone(),
                 });
@@ -724,7 +785,10 @@ fn path_starts_with(path: &[String], entry: &str) -> bool {
         return false;
     };
 
-    if path.first().map(String::as_str) != Some(first) {
+    if path
+        .first()
+        .is_none_or(|actual| !identifiers_equal(actual, first))
+    {
         return false;
     }
 
@@ -732,7 +796,7 @@ fn path_starts_with(path: &[String], entry: &str) -> bool {
 
     for segment in segments {
         match path.get(index) {
-            Some(actual) if actual == segment => index += 1,
+            Some(actual) if identifiers_equal(actual, segment) => index += 1,
             _ => return false,
         }
     }
@@ -740,62 +804,142 @@ fn path_starts_with(path: &[String], entry: &str) -> bool {
     true
 }
 
-/// The first line of `code` on which `path` occurs as a path expression.
-///
-/// Whitespace, a newline included, is allowed around each `::`, so a path split across
-/// two lines is one occurrence. The match is bounded on both sides by the identifier
-/// class rather than by a character list, so `validate_documents`, `validate_document_and_fit`
-/// and a name whose tail continues the identifier are not matches, while a turbofish
-/// after the path is.
-fn find_path(code: &str, path: &str) -> Option<usize> {
-    let characters: Vec<char> = code.chars().collect();
-    let segments: Vec<Vec<char>> = path
-        .split("::")
-        .map(|segment| segment.chars().collect())
-        .collect();
-    let first = segments.first()?;
-
-    if first.is_empty() {
-        return None;
-    }
-
-    let mut index = 0;
-
-    while index + first.len() <= characters.len() {
-        if characters[index..index + first.len()] == first[..]
-            && !identifier_before(&characters, index)
-            && let Some(end) = match_segments(&characters, index + first.len(), &segments[1..])
-            && !identifier_at(&characters, end)
-        {
-            return Some(characters[..index].iter().filter(|c| **c == '\n').count() + 1);
-        }
-
-        index += 1;
-    }
-
-    None
+fn strip_raw(identifier: &str) -> &str {
+    identifier.strip_prefix("r#").unwrap_or(identifier)
 }
 
-/// Consumes one `::` and one segment per element, allowing whitespace around each `::`.
-fn match_segments(characters: &[char], mut index: usize, segments: &[Vec<char>]) -> Option<usize> {
-    for segment in segments {
-        index = skip_whitespace(characters, index);
+fn identifiers_equal(left: &str, right: &str) -> bool {
+    strip_raw(left) == strip_raw(right)
+}
 
-        if characters.get(index) != Some(&':') || characters.get(index + 1) != Some(&':') {
-            return None;
+fn source_line_text(sources: &[SourceFile], file: &Path, line: usize) -> String {
+    sources
+        .iter()
+        .find(|source| source.path.as_path() == file)
+        .and_then(|source| source.text.lines().nth(line - 1))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// One path expression in the blanked source: every `::`-joined segment of a maximal
+/// identifier chain, on the line the first segment starts. A `use` statement is not a
+/// path expression here: the expanded-import scan already classifies every path it
+/// imports, at item granularity, so skipping its span keeps `use` trees from failing as
+/// their bare group prefix. Deny coverage of `use` statements is likewise carried by the
+/// expanded-import scan, which reads the same statement anywhere in the source.
+///
+/// The deny check and the capability check share this one scan. Both compare a
+/// declaration entry against a path prefix, so reading the text once keeps the two arms
+/// from disagreeing about `::` whitespace, identifier boundaries, raw identifiers or the
+/// line a split path starts on. Each arm applies its own root rule afterwards: deny keeps
+/// every root, while capability classifies only a layer root and ignores a single-segment
+/// path. The line text is looked up only when a match is reported, so a large file does
+/// not pay a line scan per identifier.
+struct PathExpression {
+    file: PathBuf,
+    line: usize,
+    path: Vec<String>,
+}
+
+/// Every path expression outside `use` statements in the tree, in file and character
+/// order. Comments and string contents are already blanked in `source.code`; a raw
+/// identifier is normalised by [`parse_segment`] before it reaches any comparison.
+fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
+    let mut found = Vec::new();
+
+    for source in sources {
+        let characters: Vec<char> = source.code.chars().collect();
+        let line_starts = line_starts(&characters);
+        let statements = scan_use_statements(source);
+        let mut statement_index = 0;
+        let mut index = 0;
+
+        while index < characters.len() {
+            while statement_index < statements.len() && statements[statement_index].end < index {
+                statement_index += 1;
+            }
+
+            if let Some(statement) = statements.get(statement_index)
+                && statement.start <= index
+                && index <= statement.end
+            {
+                index = statement.end.saturating_add(1);
+                continue;
+            }
+
+            if index > 0 && imports::is_identifier_character(characters[index - 1]) {
+                index += 1;
+                continue;
+            }
+
+            let Some((path, end)) = parse_path(&characters, index) else {
+                index += 1;
+                continue;
+            };
+
+            found.push(PathExpression {
+                file: source.path.clone(),
+                line: line_of(&line_starts, index),
+                path,
+            });
+            index = end.max(index + 1);
         }
-
-        index = skip_whitespace(characters, index + 2);
-        let end = index + segment.len();
-
-        if end > characters.len() || characters[index..end] != segment[..] {
-            return None;
-        }
-
-        index = end;
     }
 
-    Some(index)
+    found
+}
+
+/// One identifier-led path at `index`: its first segment and every `::`-joined segment
+/// after it, allowing whitespace around each `::`.
+fn parse_path(characters: &[char], index: usize) -> Option<(Vec<String>, usize)> {
+    let (first, mut end) = parse_segment(characters, index)?;
+    let mut path = vec![first];
+
+    loop {
+        let separator = skip_whitespace(characters, end);
+
+        if characters.get(separator) != Some(&':') || characters.get(separator + 1) != Some(&':') {
+            break;
+        }
+
+        let next = skip_whitespace(characters, separator + 2);
+
+        let Some((segment, segment_end)) = parse_segment(characters, next) else {
+            break;
+        };
+
+        path.push(segment);
+        end = segment_end;
+    }
+
+    Some((path, end))
+}
+
+/// One identifier segment, with a leading `r#` stripped so `r#validate_document` compares
+/// as `validate_document`.
+fn parse_segment(characters: &[char], index: usize) -> Option<(String, usize)> {
+    let mut position = index;
+
+    if characters.get(position) == Some(&'r')
+        && characters.get(position + 1) == Some(&'#')
+        && characters
+            .get(position + 2)
+            .is_some_and(|character| imports::is_identifier_character(*character))
+    {
+        position += 2;
+    }
+
+    let start = position;
+
+    while characters
+        .get(position)
+        .is_some_and(|character| imports::is_identifier_character(*character))
+    {
+        position += 1;
+    }
+
+    (position > start).then(|| (characters[start..position].iter().collect(), position))
 }
 
 fn skip_whitespace(characters: &[char], mut index: usize) -> usize {
@@ -809,14 +953,111 @@ fn skip_whitespace(characters: &[char], mut index: usize) -> usize {
     index
 }
 
-fn identifier_before(characters: &[char], index: usize) -> bool {
-    index > 0 && imports::is_identifier_character(characters[index - 1])
+/// The brace depth before each character. Only a crate-root `extern crate` joins the
+/// crate's extern prelude; a nested module's binding is not inherited by its children.
+fn brace_depths(characters: &[char]) -> Vec<usize> {
+    let mut depths = vec![0; characters.len()];
+    let mut depth = 0usize;
+
+    for (index, character) in characters.iter().enumerate() {
+        depths[index] = depth;
+
+        match character {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    depths
 }
 
-fn identifier_at(characters: &[char], index: usize) -> bool {
-    characters
-        .get(index)
-        .is_some_and(|character| imports::is_identifier_character(*character))
+/// Crate-root `extern crate name as alias;` bindings in one blanked source: `alias` to
+/// `name`. A nested-module alias is ignored: it cannot rewrite an outer direct path or
+/// leak into a nested module, since only crate-root items join the extern prelude. Only
+/// `extern crate` items are read; an `extern "C"` block has no `crate` keyword after it,
+/// so it binds nothing.
+fn extern_crate_bindings(code: &str) -> BTreeMap<String, String> {
+    let characters: Vec<char> = code.chars().collect();
+    let depths = brace_depths(&characters);
+    let mut bindings = BTreeMap::new();
+    let mut index = 0;
+
+    while index < characters.len() {
+        if !keyword_at(&characters, index, "extern") || depths[index] != 0 {
+            index += 1;
+            continue;
+        }
+
+        let after_extern = skip_whitespace(&characters, index + "extern".len());
+
+        if !keyword_at(&characters, after_extern, "crate") {
+            index += 1;
+            continue;
+        }
+
+        let name_start = skip_whitespace(&characters, after_extern + "crate".len());
+
+        let Some((name, name_end)) = parse_segment(&characters, name_start) else {
+            index += 1;
+            continue;
+        };
+
+        let mut cursor = skip_whitespace(&characters, name_end);
+        let mut binding = name.clone();
+
+        if keyword_at(&characters, cursor, "as") {
+            let alias_start = skip_whitespace(&characters, cursor + "as".len());
+
+            if let Some((alias, alias_end)) = parse_segment(&characters, alias_start) {
+                binding = alias;
+                cursor = skip_whitespace(&characters, alias_end);
+            }
+        }
+
+        if characters.get(cursor) == Some(&';') {
+            if binding != name {
+                bindings.insert(binding, name);
+            }
+
+            index = cursor + 1;
+        } else {
+            index += 1;
+        }
+    }
+
+    bindings
+}
+
+fn keyword_at(characters: &[char], index: usize, keyword: &str) -> bool {
+    let length = keyword.chars().count();
+    let end = index + length;
+
+    end <= characters.len()
+        && characters[index..end].iter().copied().eq(keyword.chars())
+        && (index == 0 || !imports::is_identifier_character(characters[index - 1]))
+        && !characters
+            .get(end)
+            .is_some_and(|character| imports::is_identifier_character(*character))
+}
+
+/// A path with its crate-root `extern crate` alias resolved at its first segment.
+fn resolve_extern_path<'a>(
+    path: &'a [String],
+    bindings: &BTreeMap<String, String>,
+) -> Cow<'a, [String]> {
+    let Some(first) = path.first() else {
+        return Cow::Borrowed(path);
+    };
+
+    let Some(krate) = bindings.get(first) else {
+        return Cow::Borrowed(path);
+    };
+
+    let mut resolved = Vec::with_capacity(path.len());
+    resolved.push(krate.clone());
+    resolved.extend(path[1..].iter().cloned());
+    Cow::Owned(resolved)
 }
 
 /// One source file, read once: its text and the text with comments and string contents
@@ -854,59 +1095,141 @@ fn load_sources(source: &Path) -> Result<Vec<SourceFile>, Failure> {
         .collect()
 }
 
+/// One `use` statement's characters, line, source text and tree body. The character span
+/// is used by the expression scan to skip the whole statement: its tree paths are
+/// classified by the expanded-import scan instead.
+struct UseStatement {
+    start: usize,
+    end: usize,
+    line: usize,
+    text: String,
+    body: String,
+}
+
+/// Every `use` statement in one source, in character order. A statement is found by its
+/// `use` keyword rather than by the line it starts on, so the visibility in front of the
+/// keyword may span lines like any other whitespace, and the statement ends at the next
+/// `;` wherever that lands.
+fn scan_use_statements(source: &SourceFile) -> Vec<UseStatement> {
+    let characters: Vec<char> = source.code.chars().collect();
+    let original: Vec<char> = source.text.chars().collect();
+    let line_starts = line_starts(&characters);
+    let mut found = Vec::new();
+    let mut index = 0;
+
+    while index < characters.len() {
+        if !starts_use_keyword(&characters, index) {
+            index += 1;
+            continue;
+        }
+
+        // A keyword with no tree after it — `noop! { use }` — is a token, not a
+        // statement: reading to the next `;` from it would swallow the import after it.
+        let tree = characters[index + 3..]
+            .iter()
+            .position(|character| !character.is_whitespace())
+            .map(|offset| index + 3 + offset);
+
+        if !tree.is_some_and(|tree| starts_use_tree(characters[tree])) {
+            index += 1;
+            continue;
+        }
+
+        let start = statement_start(&characters, index);
+        let end = characters[index..]
+            .iter()
+            .position(|character| *character == ';')
+            .map_or(characters.len(), |offset| index + offset);
+
+        // A `use` token inside a macro's input (or any other non-item context) can sit
+        // before a later statement's semicolon; reading to that `;` would skip the code
+        // between them. Only a span whose tree looks like a `use` tree — balanced braces
+        // and no expression tokens — is a statement.
+        if !is_use_tree_shaped(&characters[index + 3..end]) {
+            index += 1;
+            continue;
+        }
+
+        let body: String = characters[index + 3..end].iter().collect();
+        let text = statement_text(&original, start, end);
+
+        found.push(UseStatement {
+            start,
+            end,
+            line: line_of(&line_starts, start),
+            text,
+            body,
+        });
+        index = end + 1;
+    }
+
+    found
+}
+
+/// Whether `characters` is the body of a `use` tree: identifiers (raw ones included),
+/// `::`, `{}` balanced, `,`, `*`, `$` for macro metavariables, and whitespace, with no
+/// expression token or unmatched brace. A macro's closing delimiter after `use harmless`
+/// leaves an unmatched `}` and a later call brings `(`/`=`, so neither is mistaken for an
+/// import ending at the call's `;`, while `use std::fs::{write as $name}` inside a
+/// `macro_rules!` body still expands its fixed path.
+fn is_use_tree_shaped(characters: &[char]) -> bool {
+    let mut depth = 0usize;
+    let mut index = 0;
+
+    while index < characters.len() {
+        let character = characters[index];
+
+        if character.is_whitespace() || imports::is_identifier_character(character) {
+            index += 1;
+            continue;
+        }
+
+        match character {
+            ':' | ',' | '*' | '$' => index += 1,
+            '{' => {
+                depth += 1;
+                index += 1;
+            }
+            '}' => {
+                if depth == 0 {
+                    return false;
+                }
+
+                depth -= 1;
+                index += 1;
+            }
+            '#' if index > 0
+                && characters[index - 1] == 'r'
+                && characters
+                    .get(index + 1)
+                    .is_some_and(|next| imports::is_identifier_character(*next)) =>
+            {
+                index += 1;
+            }
+            _ => return false,
+        }
+    }
+
+    depth == 0
+}
+
 /// Every expanded `use` path in the tree. A path rooted at `crate`, `self`, `super`, `std`,
 /// `core` or `alloc` is kept only when `include_internal` is set, which is the deny scan's
 /// rule and not the capability scan's.
-///
-/// A statement is found by its `use` keyword rather than by the line it starts on, so the
-/// visibility in front of the keyword may span lines like any other whitespace, and the
-/// statement ends at the next `;` wherever that lands.
 fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
     let mut found = Vec::new();
 
     for source in sources {
-        let characters: Vec<char> = source.code.chars().collect();
-        let original: Vec<&str> = source.text.lines().collect();
-        let line_starts = line_starts(&characters);
-        let mut index = 0;
-
-        while index < characters.len() {
-            if !starts_use_keyword(&characters, index) {
-                index += 1;
-                continue;
-            }
-
-            // A keyword with no tree after it — `noop! { use }` — is a token, not a
-            // statement: reading to the next `;` from it would swallow the import after it.
-            let tree = characters[index + 3..]
-                .iter()
-                .position(|character| !character.is_whitespace())
-                .map(|offset| index + 3 + offset);
-
-            if !tree.is_some_and(|tree| starts_use_tree(characters[tree])) {
-                index += 1;
-                continue;
-            }
-
-            let statement_line = line_of(&line_starts, statement_start(&characters, index));
-            let end = characters[index..]
-                .iter()
-                .position(|character| *character == ';')
-                .map_or(characters.len(), |offset| index + offset);
-            let body: String = characters[index + 3..end].iter().collect();
-            let text = statement_text(&original, statement_line, line_of(&line_starts, end));
-
-            index = end + 1;
-
-            for path in imports::expand(&body) {
+        for statement in scan_use_statements(source) {
+            for path in imports::expand(&statement.body) {
                 if path.is_empty() || (!include_internal && is_internal(&path[0])) {
                     continue;
                 }
 
                 found.push(Import {
                     file: source.path.clone(),
-                    line: statement_line,
-                    text: text.clone(),
+                    line: statement.line,
+                    text: statement.text.clone(),
                     layer: layer_of(&path[0]),
                     path,
                 });
@@ -918,7 +1241,8 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
 }
 
 /// Whether the `use` keyword starts at `index`: the whole word, with an
-/// identifier character neither before it nor after it.
+/// identifier character neither before it nor after it, and not the tail of a raw
+/// identifier (`r#use` is an identifier, not the keyword).
 ///
 /// shortcut: the keyword must be followed by whitespace, so the tight
 /// `use::nostream_config::{…}` spelling is not read as a statement (rustc accepts
@@ -927,6 +1251,7 @@ fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
 fn starts_use_keyword(characters: &[char], index: usize) -> bool {
     characters[index..].starts_with(&['u', 's', 'e'])
         && (index == 0 || !imports::is_identifier_character(characters[index - 1]))
+        && !(index >= 2 && characters[index - 2] == 'r' && characters[index - 1] == '#')
         && characters
             .get(index + 3)
             .is_none_or(|character| character.is_whitespace())
@@ -1024,24 +1349,18 @@ fn line_of(starts: &[usize], index: usize) -> usize {
     starts.partition_point(|start| *start <= index)
 }
 
-/// A statement as a reader writes it: the lines it spans, trimmed and joined,
-/// cut at its terminator.
-fn statement_text(original: &[&str], first_line: usize, last_line: usize) -> String {
-    if original.is_empty() {
-        return String::new();
-    }
-
-    let first = first_line.clamp(1, original.len()) - 1;
-    let last = last_line.clamp(first + 1, original.len()) - 1;
-
-    original[first..=last]
+/// A statement as a reader writes it: the text from its first character to its
+/// terminator, trimmed, with the lines it spans joined by one space.
+fn statement_text(original: &[char], start: usize, end: usize) -> String {
+    original
+        .get(start..end)
+        .unwrap_or_default()
         .iter()
-        .map(|line| line.trim())
+        .collect::<String>()
+        .lines()
+        .map(str::trim)
         .collect::<Vec<_>>()
         .join(" ")
-        .split(';')
-        .next()
-        .unwrap_or_default()
         .trim()
         .to_owned()
 }

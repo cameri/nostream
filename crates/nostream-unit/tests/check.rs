@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use nostream_unit::{Failure, Report, check, load_unit, read_test_list};
 
@@ -341,7 +342,7 @@ fn a_unicode_identifier_is_not_the_path_it_extends() {
 #[test]
 fn a_use_separated_by_any_whitespace_is_still_one_statement() {
     // A tab between the keyword and its tree is valid Rust; the statement start
-    // accepts any whitespace, as `find_path` does around `::`.
+    // accepts any whitespace, as the expression scan does around `::`.
     let message = reason("tab_use");
     assert!(
         message.contains("forbidden path \"nostream_config::validate_document\""),
@@ -530,5 +531,279 @@ fn an_inert_use_token_does_not_swallow_the_next_statement() {
     let report = run_with_source("statement_forms", &permitted)
         .expect("a permitted import after an inert token is not the walk");
     assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_fully_qualified_layer_path_with_no_import_fails_the_capability_check() {
+    let message = reason("expression_capability");
+
+    assert!(
+        message.contains("capability \"db\" is used but not declared"),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("nostream_storage::repositories::NotificationDeliveryStatus::Success"),
+        "{message}"
+    );
+    assert!(
+        message.contains("declare \"nostream_storage\" under [capabilities].db"),
+        "{message}"
+    );
+
+    let report = run("expression_capability_permitted")
+        .expect("a declared expression capability is covered without an import");
+    assert_eq!(report.capabilities, 1);
+    assert_eq!(report.denials, 0);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_statement_position_or_same_line_grouped_use_fails_the_deny_rule() {
+    let message = reason("statement_position_use");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("use nostream_config::{validate_document as walk}"),
+        "{message}"
+    );
+    assert!(
+        message.contains("use nostream_config::validate_document_and_fit"),
+        "{message}"
+    );
+
+    let message = reason("group_after_statement");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("use nostream_config::{validate_document}"),
+        "{message}"
+    );
+
+    let report = run("statement_position_permitted")
+        .expect("the composition and merge stay permitted in statement position");
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn an_extern_crate_alias_is_resolved_in_the_deny_scan() {
+    let message = reason("extern_crate_alias");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:4"), "{message}");
+    assert!(message.contains("nc::validate_document(1, 2)"), "{message}");
+    assert!(
+        message.contains("use nostream_config::validate_document_and_fit"),
+        "{message}"
+    );
+
+    let report = run("extern_crate_alias_permitted")
+        .expect("a permitted call through an extern crate alias passes");
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn raw_identifier_spellings_fail_the_deny_rule() {
+    let message = reason("raw_identifier");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(message.contains("r#validate_document"), "{message}");
+
+    let message = reason("raw_validate_module");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("r#validate::validate_document"),
+        "{message}"
+    );
+
+    let report = run("raw_identifier_permitted")
+        .expect("validate_document_and_fit stays permitted in raw spelling");
+    assert_eq!(report.denials, 2);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_grouped_import_under_a_filtered_root_still_fails_the_deny_rule() {
+    let message = reason("filtered_root_group");
+    assert!(
+        message.contains("forbidden path \"std::fs::write\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:1"), "{message}");
+    assert!(message.contains("use std::{fs::write}"), "{message}");
+    assert!(
+        message.contains("write through the store, not a file"),
+        "{message}"
+    );
+
+    let report = run("filtered_root_group_permitted")
+        .expect("a grouped import under a filtered root still permits a neighbour");
+    assert_eq!(report.denials, 1);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_grouped_import_under_an_item_level_capability_passes_without_widening() {
+    let report = run("grouped_item_import")
+        .expect("a grouped import covered by its item entry is a capability use");
+    assert_eq!(report.capabilities, 1);
+    assert_eq!(report.denials, 0);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    let message = reason("grouped_item_import_undeclared");
+    assert!(
+        message.contains("capability \"config\" is used but not declared"),
+        "{message}"
+    );
+    assert!(
+        message.contains("nostream_config::settings::Nip05Mode"),
+        "{message}"
+    );
+    assert!(message.contains("imports"), "{message}");
+}
+
+#[test]
+fn a_nested_extern_crate_alias_stays_in_its_scope() {
+    let message = reason("nested_extern_alias");
+    assert!(
+        message.contains("forbidden path \"std::fs::write\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:6"), "{message}");
+    assert!(
+        message.contains("write through the store, not a file"),
+        "{message}"
+    );
+
+    let message = reason("nested_extern_alias_shadow");
+    assert!(
+        message.contains("forbidden path \"nostream_config::validate_document\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:8"), "{message}");
+    assert!(
+        message.contains("use nostream_config::validate_document_and_fit"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_large_source_scans_linearly() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("performance_scan");
+    let source = scratch.join("m.rs");
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+
+    let mut text = String::new();
+
+    for index in 0..4000 {
+        text.push_str(&format!(
+            "pub fn f{index}() {{ let value{index} = {index}; }}\n"
+        ));
+    }
+
+    std::fs::write(&source, text).expect("the scratch source");
+
+    let started = Instant::now();
+    let report =
+        run_with_source("performance_scan", &source).expect("a large source is still valid");
+    let elapsed = started.elapsed();
+
+    assert_eq!(report.denials, 0);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "scanning a large source took {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_use_inside_macro_input_does_not_hide_later_code() {
+    let message = reason("macro_input_use");
+    assert!(
+        message.contains("forbidden path \"std::fs::write\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:6"), "{message}");
+    assert!(
+        message.contains("write through the store, not a file"),
+        "{message}"
+    );
+
+    let message = reason("macro_input_use_capability");
+    assert!(
+        message.contains("capability \"db\" is used but not declared"),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:6"), "{message}");
+    assert!(
+        message.contains("nostream_storage::repositories::DeliveryLogFilters::default"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_raw_use_identifier_is_not_the_use_keyword() {
+    let message = reason("raw_use_identifier");
+    assert!(
+        message.contains("forbidden path \"std::mem::size_of\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:2"), "{message}");
+    assert!(
+        message.contains("call size_of through the typed layout seam"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_macro_use_tree_alias_still_expands_the_fixed_path() {
+    let message = reason("macro_alias_use");
+    assert!(
+        message.contains("forbidden path \"std::fs::write\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:1"), "{message}");
+    assert!(
+        message.contains("use std::fs::{write as $name}"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_nested_module_extern_alias_does_not_rewrite_inner_paths() {
+    let message = reason("nested_module_extern_alias");
+    assert!(
+        message.contains("forbidden path \"std::fs::read\""),
+        "{message}"
+    );
+    assert!(message.contains("m.rs:6"), "{message}");
+    assert!(
+        message.contains("read through the store, not a file"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_macro_alias_in_a_grouped_import_does_not_invent_an_item() {
+    let report = run("macro_alias_item").expect("a macro alias exports only the path it aliases");
+    assert_eq!(report.capabilities, 1);
+    assert_eq!(report.denials, 0);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
