@@ -129,10 +129,15 @@ where
          updated_at = {updated_slot} \
          WHERE peer_pubkey = {peer_slot} AND direction = {direction_slot}"
     );
-    EventQuery { sql, args }
+    let result = EventQuery { sql, args }
         .into_query()
         .execute(executor)
         .await?;
+    if result.rows_affected() != 1 {
+        return Err(StorageError::InvalidArgument {
+            message: "peering payment row does not exist",
+        });
+    }
 
     Ok(PeeringPayment {
         updated_at: now,

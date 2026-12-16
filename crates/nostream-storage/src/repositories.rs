@@ -929,7 +929,8 @@ pub trait PeeringPaymentRepository: Send + Sync {
     fn lock_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>>;
 
     /// Saves the mutable billing state of one payment row, returning the row with the new
-    /// `updated_at`.
+    /// `updated_at`. Fails when no row matches `(peer_pubkey, direction)`; callers create the
+    /// row with [`ensure_row`](Self::ensure_row) first.
     fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment>;
 
     /// Lists the seller-side payment rows, ordered by peer pubkey.

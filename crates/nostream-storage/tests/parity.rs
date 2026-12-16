@@ -774,7 +774,7 @@ async fn peering_payments_round_trip_state_transitions_and_cursor_paging() {
     use chrono::{Duration, TimeZone, Utc};
     use nostream_core::Pubkey;
     use nostream_storage::repositories::{
-        PeeringPaymentCursor, PeeringPaymentDirection, PeeringPaymentRepository,
+        PeeringPayment, PeeringPaymentCursor, PeeringPaymentDirection, PeeringPaymentRepository,
         PeeringPaymentStatus,
     };
 
@@ -915,16 +915,79 @@ async fn peering_payments_round_trip_state_transitions_and_cursor_paging() {
         assert_eq!(reread.term_period_seconds, Some(2_592_000));
     }
 
-    // lock_by_peer runs FOR UPDATE inside a serializable transaction.
+    // save rejects a missing (peer_pubkey, direction) pair on the pool and inside a
+    // transaction instead of reporting a row that was not stored.
+    let missing = PeeringPayment {
+        peer_pubkey: Pubkey::from_byte_array([99; 32]),
+        ..created.clone()
+    };
+    let error = backend
+        .save(&missing)
+        .await
+        .expect_err("a missing row is not saved");
+    assert!(
+        matches!(
+            error,
+            nostream_storage::StorageError::InvalidArgument {
+                message: "peering payment row does not exist"
+            }
+        ),
+        "unexpected error: {error:?}"
+    );
+
+    // lock_by_peer runs FOR UPDATE inside a serializable transaction: a competing write
+    // from another connection waits until that transaction commits.
+    let lock_peer = Pubkey::from_byte_array([91; 32]);
+    backend.ensure_row(&lock_peer).await.unwrap();
     let transaction = backend.begin().await.expect("a serializable transaction");
     let locked = transaction
-        .lock_by_peer(&peer)
+        .lock_by_peer(&lock_peer)
         .await
         .unwrap()
         .expect("the locked row reads back");
-    assert_eq!(locked.period_end, Some(period_end));
-    assert_eq!(locked.status, PeeringPaymentStatus::Lapsed);
+    assert_eq!(locked.peer_pubkey, lock_peer);
+    assert_eq!(locked.status, PeeringPaymentStatus::Unpaid);
+    let error = transaction
+        .save(&missing)
+        .await
+        .expect_err("a transaction save rejects a missing row");
+    assert!(
+        matches!(
+            error,
+            nostream_storage::StorageError::InvalidArgument {
+                message: "peering payment row does not exist"
+            }
+        ),
+        "unexpected error: {error:?}"
+    );
+    let competing_pool = backend.master().clone();
+    let mut competing = tokio::spawn(async move {
+        sqlx::query(
+            "UPDATE peering_payments SET last_error = 'competing write' \
+             WHERE peer_pubkey = $1 AND direction = 'sell'",
+        )
+        .bind(lock_peer.as_bytes().to_vec())
+        .execute(&competing_pool)
+        .await
+    });
+    let early = tokio::time::timeout(std::time::Duration::from_millis(200), &mut competing).await;
+    assert!(
+        early.is_err(),
+        "the competing update must wait for the row lock"
+    );
     transaction.commit().await.expect("the transaction commits");
+    let updated = tokio::time::timeout(std::time::Duration::from_secs(5), competing)
+        .await
+        .expect("the competing update finishes after commit")
+        .expect("the update task does not panic")
+        .expect("the competing update succeeds");
+    assert_eq!(updated.rows_affected(), 1);
+    let reread = backend
+        .find_by_peer(&lock_peer)
+        .await
+        .unwrap()
+        .expect("the locked row still exists");
+    assert_eq!(reread.last_error.as_deref(), Some("competing write"));
 
     // Cursor paging is total and stable by (period_end, peer_pubkey). Two rows share t1,
     // ordered by the peer pubkey; t2 is included, t3/lapsed/null-period rows are not.
@@ -1034,7 +1097,7 @@ async fn peering_payments_round_trip_state_transitions_and_cursor_paging() {
             .iter()
             .all(|row| row.direction == PeeringPaymentDirection::Sell)
     );
-    assert_eq!(listed.len(), 7);
+    assert_eq!(listed.len(), 8);
     let mut ordered = listed.clone();
     ordered.sort_by(|left, right| {
         left.peer_pubkey
