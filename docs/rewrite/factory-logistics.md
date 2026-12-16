@@ -33,6 +33,9 @@ are `fb-stage` and `fb-build`: `fb-stage` copies a worktree in as a build contex
 bind. `fb-run` is the bind-mount variant, and the deployed policy refuses it. That policy —
 labelled containers only, the BuildKit container driver, no `--load`, host binds refused —
 lives outside this repository; as recorded 2026-12-06 it is described here and carries no path.
+The builder image has no `node`, so `nostream-admin`'s `console_parity` test
+(`crates/nostream-admin/tests/console_parity.rs:542` spawns it) cannot run there; that crate's
+coverage is measured only on the CI runner.
 
 **Her host** — `tauceti` in the log until the 2026-10-20 rename, `Ada` after it — is reserved
 for release-grade builds and the 24-hour fuzz campaign. Neither runs today; both wait on the

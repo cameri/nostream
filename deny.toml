@@ -14,6 +14,12 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 # what a policy that calls itself a dependency audit claims to do.
 unmaintained = "all"
 unsound = "all"
+# "warn" (the 0.22.3 default) passes a yanked crate green in the log; a yanked release is one its
+# authors asked nobody to pull, so it is denied here. On 2026-12-16 both locks carried yanked
+# crates (serde, serde_core and serde_derive 1.0.229 in both; sha2 0.11.2 and pin-project-lite
+# 0.2.18 in fuzz/Cargo.lock); they were updated to un-yanked releases with `cargo update` rather
+# than excepted, so no exception list is needed.
+yanked = "deny"
 ignore = [
   # chrono 0.4.45 is unmaintained and the advisory says no safe upgrade exists. Accepted
   # 2026-12-09; the expiry makes the acceptance lapse, so the next audit review (2027-03-01)
@@ -56,16 +62,16 @@ exceptions = [
 ignore = true
 
 [bans]
-# 17 duplicate crates at this commit (base64, block-buffer, cipher, cpufeatures,
-# crypto-common, digest, getrandom x3, hashbrown, hmac, inout, r-efi, rand, rand_core, sha2,
-# syn, webpki-roots, windows-sys). `deny` would be permanently red; tightening is a separate
-# issue, not this row.
+# `warn` is cargo-deny 0.22.3's default and reports the 18 duplicate crates in Cargo.lock
+# (base64, block-buffer, cipher, cpufeatures, crypto-common, digest, getrandom x3, hashbrown,
+# hmac, inout, r-efi, rand, rand_core, sha2, syn, webpki-roots, windows-sys, winnow) and 12 in
+# fuzz/Cargo.lock as warnings. `deny` would be permanently red; tightening is a separate issue,
+# not this row.
 multiple-versions = "warn"
-# 8 errors covering 70 workspace-path dependencies (admin 10, cli 10, config 2, mcp 12, relay 6,
-# services 10, storage 4, nostreamd 16) when this is `deny`; `nostream-config.workspace = true`
-# is a wildcard requirement to cargo-deny. `allow-workspace = true` clears them.
-wildcards = "allow"
-allow-workspace = true
+# `wildcards` is also left at its 0.22.3 default, `allow`: measured, `wildcards = "deny"` raises 8
+# `wildcard` errors on workspace-inherited requirements, and neither `allow-workspace` (which
+# only relaxes a `[bans] deny` match on a workspace member) nor `allow-wildcard-paths` clears
+# them. This policy has no `deny` list, so `allow-workspace` is not set.
 
 [sources]
 unknown-registry = "deny"
