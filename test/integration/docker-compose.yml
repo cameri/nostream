@@ -18,6 +18,8 @@ services:
       REDIS_PASSWORD: nostr_ts_relay_test
       NOSTR_CONFIG_DIR: /code
       DEBUG: ""
+      # Node reads this when it starts, so it has to be here and not set by a step.
+      NODE_EXTRA_CA_CERTS: /caddy-data/caddy/pki/authorities/local/root.crt
     volumes:
       - ../../package.json:/code/package.json
       - ../../resources:/code/resources
@@ -29,6 +31,7 @@ services:
       - ../../.test-reports:/code/.test-reports
       - ../../test/integration/settings.yaml:/code/settings.yaml
       - ../../tsconfig.json:/code/tsconfig.json
+      - caddy-data:/caddy-data:ro
     working_dir: /code
     depends_on:
       cache-test:
@@ -37,6 +40,8 @@ services:
         condition: service_healthy
       migrations-test:
         condition: service_completed_successfully
+      caddy:
+        condition: service_healthy
     networks:
       - nostream-test
     links:
@@ -93,5 +98,46 @@ services:
     links:
       - db-test
 
+  # Serves the NIP-05 host names over TLS and hands the requests to WireMock.
+  caddy:
+    image: caddy:2.8-alpine
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks:
+      nostream-test:
+        aliases:
+          - nip05.test
+          - other.test
+    depends_on:
+      wiremock:
+        condition: service_healthy
+    healthcheck:
+      # Caddy writes its root certificate once its first certificate is ready.
+      test: ["CMD-SHELL", "test -f /data/caddy/pki/authorities/local/root.crt"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  # Stands in for the hosts that answer `/.well-known/nostr.json`. Its request journal shows what reached them.
+  wiremock:
+    image: wiremock/wiremock:3.9.1
+    volumes:
+      - ./wiremock/mappings:/home/wiremock/mappings:ro
+    networks:
+      - nostream-test
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/__admin/health"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  caddy-data:
+
 networks:
+  # NIP-05 refuses private and documentation address ranges, which includes Docker's default 172.16.0.0/12 bridge.
+  # The names above have to resolve to an address outside that list, so the network gets one of its own.
   nostream-test:
+    ipam:
+      config:
+        - subnet: 11.0.0.0/24
