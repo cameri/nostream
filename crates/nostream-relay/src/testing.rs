@@ -1893,6 +1893,12 @@ impl DvmJobRepository for InMemoryDvmJobRepository {
 
     fn assign_worker<'a>(&'a self, id: &'a EventId, worker_index: i32) -> StorageFuture<'a, bool> {
         Box::pin(async move {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err(StorageError::InvalidArgument {
+                    message: "in-memory double: the dvm job write failed",
+                });
+            }
+
             let mut jobs = self
                 .jobs
                 .lock()
@@ -1918,6 +1924,12 @@ impl DvmJobRepository for InMemoryDvmJobRepository {
 
     fn update_status<'a>(&'a self, update: &'a DvmJobUpdate) -> StorageFuture<'a, Option<DvmJob>> {
         Box::pin(async move {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err(StorageError::InvalidArgument {
+                    message: "in-memory double: the dvm job write failed",
+                });
+            }
+
             self.updates
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())

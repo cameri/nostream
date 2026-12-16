@@ -514,6 +514,33 @@ async fn dvm_job_double_mutates_rows_and_records_calls() {
 }
 
 #[tokio::test]
+async fn dvm_job_double_failed_writes_leave_the_job_unchanged() {
+    let repository = InMemoryDvmJobRepository::new();
+    let id = EventId::from_byte_array([11; 32]);
+    let requester = author(1);
+    let job = repository
+        .create(&id, &requester, Kind(5100))
+        .await
+        .unwrap();
+
+    repository.fail_writes();
+
+    assert!(repository.assign_worker(&id, 2).await.is_err());
+    assert_eq!(repository.find_by_id(&id).await.unwrap(), Some(job.clone()));
+    assert!(repository.assigned().is_empty());
+
+    let update = DvmJobUpdate {
+        id,
+        status: DvmJobStatus::Completed,
+        result_event_id: FieldUpdate::Set(EventId::from_byte_array([12; 32])),
+        error: FieldUpdate::Absent,
+    };
+    assert!(repository.update_status(&update).await.is_err());
+    assert_eq!(repository.find_by_id(&id).await.unwrap(), Some(job));
+    assert!(repository.updates().is_empty());
+}
+
+#[tokio::test]
 async fn nip05_double_serves_pending_and_stored_rows_and_records_calls() {
     let repository = InMemoryNip05Repository::new();
     let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
