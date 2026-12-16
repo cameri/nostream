@@ -24,3 +24,4 @@ commit.
 | 0034 | job 078 | `0034-test-support-and-live-fanout` |
 | 0035 | job 080 | `0035-admin-doors-run-the-composition` |
 | 0036 | job 082 | `0036-enqueue-the-paid-notification-before-the-publish` |
+| 0037 | job 090 | `0037-inmemory-doubles-unified` |
