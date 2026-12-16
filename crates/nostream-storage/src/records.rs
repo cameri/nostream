@@ -13,7 +13,8 @@ use nostream_core::{Event, EventId, Kind, Pubkey};
 use crate::error::StorageError;
 use crate::repositories::{
     DvmJobStatus, EventRecord, FieldUpdate, InvoicePurpose, InvoiceStatus, InvoiceUnit,
-    NotificationDeliveryStatus, NotificationTargetType, OutboxStatus, ReportType,
+    NotificationDeliveryStatus, NotificationTargetType, OutboxStatus, PeeringPaymentDirection,
+    PeeringPaymentStatus, ReportType,
 };
 
 // `#[derive(Default)]` would require `T: Default`, which a `FieldUpdate<DateTime<Utc>>` is
@@ -222,6 +223,19 @@ column_enum!(InvoicePurpose {
     Subscription => "subscription",
     Peering => "peering",
 } table "invoices", column "purpose");
+
+column_enum!(PeeringPaymentDirection {
+    Sell => "sell",
+    Buy => "buy",
+} table "peering_payments", column "direction");
+
+column_enum!(PeeringPaymentStatus {
+    Unpaid => "unpaid",
+    Invoiced => "invoiced",
+    Active => "active",
+    RenewalPending => "renewal_pending",
+    Lapsed => "lapsed",
+} table "peering_payments", column "status");
 
 column_enum!(DvmJobStatus {
     Submitted => "submitted",

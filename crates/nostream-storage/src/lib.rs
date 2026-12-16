@@ -1,6 +1,7 @@
-//! `nostream-storage` owns the persistence seam: the nine repository traits, the streaming
-//! query surface, the Postgres backend with its embedded migrations, the LMDB backend, the
-//! backend selection and the LMDB environment.
+//! `nostream-storage` owns the persistence seam: the nine capture repository traits plus the
+//! v4 peering payment ledger repository, the streaming query surface, the Postgres backend
+//! with its embedded migrations, the LMDB backend, the backend selection and the LMDB
+//! environment.
 //!
 //! It owns these TypeScript paths from the capture commit
 //! (`242a3001d77149e4d70151ec03060c4ef44a1547`):
