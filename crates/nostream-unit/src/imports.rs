@@ -244,6 +244,16 @@ impl Parser {
     }
 
     fn identifier(&mut self) -> Option<String> {
+        if self.peek() == Some('r')
+            && self.characters.get(self.position + 1) == Some(&'#')
+            && self
+                .characters
+                .get(self.position + 2)
+                .is_some_and(|character| is_identifier_character(*character))
+        {
+            self.position += 2;
+        }
+
         let start = self.position;
 
         while self.peek().is_some_and(is_identifier_character) {
@@ -399,6 +409,18 @@ mod tests {
         assert!(!blanked.contains("hyper"));
         assert!(!blanked.contains("sqlx"));
         assert!(!blanked.contains("redis"));
+    }
+
+    #[test]
+    fn raw_identifiers_normalise_before_comparison() {
+        assert_eq!(
+            paths("nostream_config::{r#validate_document as walk}"),
+            ["nostream_config::validate_document"]
+        );
+        assert_eq!(
+            paths("nostream_config::r#validate::validate_document"),
+            ["nostream_config::validate::validate_document"]
+        );
     }
 
     #[test]

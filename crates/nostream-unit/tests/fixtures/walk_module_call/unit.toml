@@ -7,7 +7,7 @@ symbol = "s"
 [capabilities]
 egress = []
 db = []
-config = []
+config = ["nostream_config"]
 
 [[deny]]
 path = "nostream_config::validate"
