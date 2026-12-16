@@ -51,9 +51,10 @@ async fn the_repository_traits_are_dyn_compatible() {
         EventRepository, EventRetentionOptions, InviteCode, InviteCodeRepository, Invoice,
         InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
         Nip05VerificationRepository, NotificationDeliveryLogRepository,
-        NotificationOutboxRepository, OutboxMessage, OutboxPayload, QueryStream,
-        ReconciliationItem, Report, ReportRepository, ScanCursor, StorageFuture, StreamedEvent,
-        User, UserPatch, UserRepository,
+        NotificationOutboxRepository, OutboxMessage, OutboxPayload, PeeringPayment,
+        PeeringPaymentCursor, PeeringPaymentRepository, QueryStream, ReconciliationItem, Report,
+        ReportRepository, ScanCursor, StorageFuture, StreamedEvent, User, UserPatch,
+        UserRepository,
     };
 
     struct Noop;
@@ -207,6 +208,52 @@ async fn the_repository_traits_are_dyn_compatible() {
             _limit: u64,
         ) -> StorageFuture<'a, Vec<Invoice>> {
             unsupported("noop::invoices::find_pending_invoices")
+        }
+    }
+
+    impl PeeringPaymentRepository for Noop {
+        fn find_by_peer<'a>(
+            &'a self,
+            _pubkey: &'a Pubkey,
+        ) -> StorageFuture<'a, Option<PeeringPayment>> {
+            unsupported("noop::peering_payments::find_by_peer")
+        }
+
+        fn ensure_row<'a>(&'a self, _pubkey: &'a Pubkey) -> StorageFuture<'a, ()> {
+            unsupported("noop::peering_payments::ensure_row")
+        }
+
+        fn lock_by_peer<'a>(
+            &'a self,
+            _pubkey: &'a Pubkey,
+        ) -> StorageFuture<'a, Option<PeeringPayment>> {
+            unsupported("noop::peering_payments::lock_by_peer")
+        }
+
+        fn save<'a>(&'a self, _payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
+            unsupported("noop::peering_payments::save")
+        }
+
+        fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>> {
+            unsupported("noop::peering_payments::list")
+        }
+
+        fn find_due_for_renewal<'a>(
+            &'a self,
+            _before: chrono::DateTime<chrono::Utc>,
+            _limit: u64,
+            _after: Option<PeeringPaymentCursor>,
+        ) -> StorageFuture<'a, Vec<PeeringPayment>> {
+            unsupported("noop::peering_payments::find_due_for_renewal")
+        }
+
+        fn find_period_ended<'a>(
+            &'a self,
+            _now: chrono::DateTime<chrono::Utc>,
+            _limit: u64,
+            _after: Option<PeeringPaymentCursor>,
+        ) -> StorageFuture<'a, Vec<PeeringPayment>> {
+            unsupported("noop::peering_payments::find_period_ended")
         }
     }
 
@@ -459,6 +506,7 @@ async fn the_repository_traits_are_dyn_compatible() {
     let _: Arc<dyn DvmJobRepository> = noop.clone();
     let _: Arc<dyn ReportRepository> = noop.clone();
     let _: Arc<dyn NotificationDeliveryLogRepository> = noop.clone();
+    let _: Arc<dyn PeeringPaymentRepository> = noop.clone();
     let _: Arc<dyn NotificationOutboxRepository> = noop;
 }
 

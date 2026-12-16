@@ -1,10 +1,12 @@
-//! The nine trait implementations on [`PostgresBackend`], and the three the serializable
-//! [`PostgresTransaction`] carries.
+//! The nine capture trait implementations plus the v4 peering payment ledger on
+//! [`PostgresBackend`], and the repository traits the serializable [`PostgresTransaction`]
+//! carries.
 
 use nostream_core::{EventId, Filter, Kind, Pubkey};
 
 use super::{
-    PostgresBackend, PostgresTransaction, events, invoices, metadata, notifications, users,
+    PostgresBackend, PostgresTransaction, events, invoices, metadata, notifications,
+    peering_payments, users,
 };
 use crate::error::StorageError;
 use crate::repositories::{
@@ -13,8 +15,9 @@ use crate::repositories::{
     EventRecord, EventRepository, EventRetentionOptions, InviteCode, InviteCodeRepository, Invoice,
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
-    OutboxMessage, OutboxPayload, QueryStream, ReconciliationItem, Report, ReportRepository,
-    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
+    QueryStream, ReconciliationItem, Report, ReportRepository, ScanCursor, SearchRule,
+    StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
 };
 
 impl EventRepository for PostgresBackend {
@@ -210,6 +213,50 @@ impl InvoiceRepository for PostgresBackend {
         limit: u64,
     ) -> StorageFuture<'a, Vec<Invoice>> {
         Box::pin(async move { invoices::find_pending_invoices(&self.master, offset, limit).await })
+    }
+}
+
+impl PeeringPaymentRepository for PostgresBackend {
+    fn find_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>> {
+        Box::pin(async move { peering_payments::find_by_peer(&self.master, pubkey).await })
+    }
+
+    fn ensure_row<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, ()> {
+        Box::pin(async move { peering_payments::ensure_row(&self.master, pubkey).await })
+    }
+
+    fn lock_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>> {
+        Box::pin(async move { peering_payments::lock_by_peer(&self.master, pubkey).await })
+    }
+
+    fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
+        Box::pin(async move { peering_payments::save(&self.master, payment).await })
+    }
+
+    fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move { peering_payments::list(&self.master).await })
+    }
+
+    fn find_due_for_renewal<'a>(
+        &'a self,
+        before: chrono::DateTime<chrono::Utc>,
+        limit: u64,
+        after: Option<PeeringPaymentCursor>,
+    ) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move {
+            peering_payments::find_due_for_renewal(&self.master, before, limit, after).await
+        })
+    }
+
+    fn find_period_ended<'a>(
+        &'a self,
+        now: chrono::DateTime<chrono::Utc>,
+        limit: u64,
+        after: Option<PeeringPaymentCursor>,
+    ) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move {
+            peering_payments::find_period_ended(&self.master, now, limit, after).await
+        })
     }
 }
 
@@ -479,7 +526,7 @@ impl NotificationOutboxRepository for PostgresBackend {
     }
 }
 
-/// The three repositories the payments service spans inside one serializable transaction.
+/// The repository traits carried by one serializable transaction.
 macro_rules! with_transaction {
     ($self:ident, |$transaction:ident| $body:expr) => {{
         let mut guard = $self.transaction.lock().await;
@@ -624,6 +671,75 @@ impl InvoiceRepository for PostgresTransaction {
         Box::pin(async move {
             with_transaction!(self, |transaction| {
                 invoices::find_pending_invoices(&mut **transaction, offset, limit).await
+            })
+        })
+    }
+}
+
+impl PeeringPaymentRepository for PostgresTransaction {
+    fn find_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                peering_payments::find_by_peer(&mut **transaction, pubkey).await
+            })
+        })
+    }
+
+    fn ensure_row<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, ()> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                peering_payments::ensure_row(&mut **transaction, pubkey).await
+            })
+        })
+    }
+
+    fn lock_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                peering_payments::lock_by_peer(&mut **transaction, pubkey).await
+            })
+        })
+    }
+
+    fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                peering_payments::save(&mut **transaction, payment).await
+            })
+        })
+    }
+
+    fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                peering_payments::list(&mut **transaction).await
+            })
+        })
+    }
+
+    fn find_due_for_renewal<'a>(
+        &'a self,
+        before: chrono::DateTime<chrono::Utc>,
+        limit: u64,
+        after: Option<PeeringPaymentCursor>,
+    ) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                peering_payments::find_due_for_renewal(&mut **transaction, before, limit, after)
+                    .await
+            })
+        })
+    }
+
+    fn find_period_ended<'a>(
+        &'a self,
+        now: chrono::DateTime<chrono::Utc>,
+        limit: u64,
+        after: Option<PeeringPaymentCursor>,
+    ) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                peering_payments::find_period_ended(&mut **transaction, now, limit, after).await
             })
         })
     }

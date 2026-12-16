@@ -1037,6 +1037,201 @@
       6
     ],
     [
+      "peering_payments",
+      "peer_pubkey",
+      1,
+      "bytea",
+      "bytea",
+      "NO",
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      "peering_payments",
+      "direction",
+      2,
+      "text",
+      "text",
+      "NO",
+      "'sell'::text",
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      "peering_payments",
+      "status",
+      3,
+      "text",
+      "text",
+      "NO",
+      "'unpaid'::text",
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      "peering_payments",
+      "current_invoice_id",
+      4,
+      "text",
+      "text",
+      "YES",
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      "peering_payments",
+      "renewal_invoice_id",
+      5,
+      "text",
+      "text",
+      "YES",
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      "peering_payments",
+      "period_start",
+      6,
+      "timestamp with time zone",
+      "timestamptz",
+      "YES",
+      null,
+      null,
+      null,
+      null,
+      6
+    ],
+    [
+      "peering_payments",
+      "period_end",
+      7,
+      "timestamp with time zone",
+      "timestamptz",
+      "YES",
+      null,
+      null,
+      null,
+      null,
+      6
+    ],
+    [
+      "peering_payments",
+      "term_amount_msats",
+      8,
+      "bigint",
+      "int8",
+      "YES",
+      null,
+      null,
+      64,
+      0,
+      null
+    ],
+    [
+      "peering_payments",
+      "term_period_seconds",
+      9,
+      "integer",
+      "int4",
+      "YES",
+      null,
+      null,
+      32,
+      0,
+      null
+    ],
+    [
+      "peering_payments",
+      "last_settled_invoice_id",
+      10,
+      "text",
+      "text",
+      "YES",
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      "peering_payments",
+      "last_settled_at",
+      11,
+      "timestamp with time zone",
+      "timestamptz",
+      "YES",
+      null,
+      null,
+      null,
+      null,
+      6
+    ],
+    [
+      "peering_payments",
+      "last_checked_at",
+      12,
+      "timestamp with time zone",
+      "timestamptz",
+      "YES",
+      null,
+      null,
+      null,
+      null,
+      6
+    ],
+    [
+      "peering_payments",
+      "last_error",
+      13,
+      "text",
+      "text",
+      "YES",
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    [
+      "peering_payments",
+      "created_at",
+      14,
+      "timestamp with time zone",
+      "timestamptz",
+      "NO",
+      "CURRENT_TIMESTAMP",
+      null,
+      null,
+      null,
+      6
+    ],
+    [
+      "peering_payments",
+      "updated_at",
+      15,
+      "timestamp with time zone",
+      "timestamptz",
+      "NO",
+      "CURRENT_TIMESTAMP",
+      null,
+      null,
+      null,
+      6
+    ],
+    [
       "reports",
       "id",
       1,
@@ -1427,6 +1622,16 @@
       "CREATE UNIQUE INDEX notification_outbox_pkey ON public.notification_outbox USING btree (id)"
     ],
     [
+      "peering_payments",
+      "idx_peering_payments_status_period_end",
+      "CREATE INDEX idx_peering_payments_status_period_end ON public.peering_payments USING btree (status, period_end)"
+    ],
+    [
+      "peering_payments",
+      "peering_payments_pkey",
+      "CREATE UNIQUE INDEX peering_payments_pkey ON public.peering_payments USING btree (peer_pubkey, direction)"
+    ],
+    [
       "reports",
       "idx_reports_actionable_created_at",
       "CREATE INDEX idx_reports_actionable_created_at ON public.reports USING btree (actionable, created_at)"
@@ -1562,6 +1767,21 @@
       "notification_outbox",
       "notification_outbox_status_check",
       "CHECK ((status = ANY (ARRAY['pending'::text, 'processing'::text, 'delivered'::text, 'dead'::text])))"
+    ],
+    [
+      "peering_payments",
+      "peering_payments_direction_check",
+      "CHECK ((direction = ANY (ARRAY['sell'::text, 'buy'::text])))"
+    ],
+    [
+      "peering_payments",
+      "peering_payments_pkey",
+      "PRIMARY KEY (peer_pubkey, direction)"
+    ],
+    [
+      "peering_payments",
+      "peering_payments_status_check",
+      "CHECK ((status = ANY (ARRAY['unpaid'::text, 'invoiced'::text, 'active'::text, 'renewal_pending'::text, 'lapsed'::text])))"
     ],
     [
       "reports",

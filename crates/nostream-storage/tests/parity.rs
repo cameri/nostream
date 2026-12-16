@@ -765,6 +765,287 @@ async fn invoices_round_trip_purpose_and_terms_through_the_repository() {
     backend.master().close().await;
 }
 
+/// The peering payment repository: the composite key and idempotent `ensure_row`, a full
+/// field round-trip, state transitions through `save`, the transactional peer lock, and
+/// cursor paging ordered by `(period_end, peer_pubkey)`.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn peering_payments_round_trip_state_transitions_and_cursor_paging() {
+    use chrono::{Duration, TimeZone, Utc};
+    use nostream_core::Pubkey;
+    use nostream_storage::repositories::{
+        PeeringPaymentCursor, PeeringPaymentDirection, PeeringPaymentRepository,
+        PeeringPaymentStatus,
+    };
+
+    let admin_url = admin_url();
+    let database = "nostream_parity_peering_payments";
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let fixture = fixture();
+    let backend = PostgresBackend::connect(&with_database(&admin_url, database))
+        .await
+        .expect("the scratch database is reachable")
+        .with_settings(Arc::new(settings_from_fixture(&fixture)));
+    backend.migrate().await.expect("the schema migrates");
+
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 16, 12, 0, 0)
+        .single()
+        .expect("a fixture instant");
+    let peer = Pubkey::from_byte_array([61; 32]);
+
+    // ensure_row creates one unpaid sell row and repeated calls are idempotent.
+    backend.ensure_row(&peer).await.unwrap();
+    backend.ensure_row(&peer).await.unwrap();
+    let created = backend
+        .find_by_peer(&peer)
+        .await
+        .unwrap()
+        .expect("ensure_row creates the sell row");
+    assert_eq!(created.peer_pubkey, peer);
+    assert_eq!(created.direction, PeeringPaymentDirection::Sell);
+    assert_eq!(created.status, PeeringPaymentStatus::Unpaid);
+    assert_eq!(created.current_invoice_id, None);
+    assert_eq!(created.renewal_invoice_id, None);
+    assert_eq!(created.period_start, None);
+    assert_eq!(created.period_end, None);
+    assert_eq!(created.term_amount_msats, None);
+    assert_eq!(created.term_period_seconds, None);
+    assert_eq!(created.last_settled_invoice_id, None);
+    assert_eq!(created.last_settled_at, None);
+    assert_eq!(created.last_checked_at, None);
+    assert_eq!(created.last_error, None);
+    assert_eq!(backend.list().await.unwrap().len(), 1);
+
+    // The primary key is (peer_pubkey, direction): the same peer may have a separate buy
+    // row, but a second sell row is refused.
+    sqlx::query(
+        "INSERT INTO peering_payments (peer_pubkey, direction, status) \
+         VALUES ($1, 'buy', 'active')",
+    )
+    .bind(peer.as_bytes().as_slice())
+    .execute(backend.master())
+    .await
+    .expect("a separate buy row inserts");
+    let duplicate = sqlx::query(
+        "INSERT INTO peering_payments (peer_pubkey, direction, status) \
+         VALUES ($1, 'sell', 'unpaid')",
+    )
+    .bind(peer.as_bytes().as_slice())
+    .execute(backend.master())
+    .await;
+    assert!(
+        duplicate.is_err(),
+        "the (peer_pubkey, direction) key is unique"
+    );
+
+    // A full field set round-trips through save/find_by_peer.
+    let period_end = now + Duration::days(30);
+    let mut payment = created.clone();
+    payment.status = PeeringPaymentStatus::Invoiced;
+    payment.current_invoice_id = Some("inv-current".to_owned());
+    payment.renewal_invoice_id = Some("inv-renewal".to_owned());
+    payment.period_start = Some(now);
+    payment.period_end = Some(period_end);
+    payment.term_amount_msats = Some(21_000);
+    payment.term_period_seconds = Some(2_592_000);
+    payment.last_settled_invoice_id = Some("inv-settled".to_owned());
+    payment.last_settled_at = Some(now);
+    payment.last_checked_at = Some(now);
+    payment.last_error = Some("processor pending".to_owned());
+    let saved = backend.save(&payment).await.unwrap();
+    assert_eq!(saved.status, PeeringPaymentStatus::Invoiced);
+    assert!(saved.updated_at >= payment.updated_at);
+
+    let stored = backend
+        .find_by_peer(&peer)
+        .await
+        .unwrap()
+        .expect("the saved row reads back");
+    assert_eq!(stored.status, PeeringPaymentStatus::Invoiced);
+    assert_eq!(stored.current_invoice_id, payment.current_invoice_id);
+    assert_eq!(stored.renewal_invoice_id, payment.renewal_invoice_id);
+    assert_eq!(stored.period_start, payment.period_start);
+    assert_eq!(stored.period_end, payment.period_end);
+    assert_eq!(stored.term_amount_msats, payment.term_amount_msats);
+    assert_eq!(stored.term_period_seconds, payment.term_period_seconds);
+    assert_eq!(
+        stored.last_settled_invoice_id,
+        payment.last_settled_invoice_id
+    );
+    assert_eq!(stored.last_settled_at, payment.last_settled_at);
+    assert_eq!(stored.last_checked_at, payment.last_checked_at);
+    assert_eq!(stored.last_error, payment.last_error);
+    assert_eq!(
+        stored.created_at, created.created_at,
+        "save preserves created_at"
+    );
+
+    // Every billing state persists through save, with the term snapshot intact.
+    for status in [
+        PeeringPaymentStatus::Active,
+        PeeringPaymentStatus::RenewalPending,
+        PeeringPaymentStatus::Lapsed,
+    ] {
+        let mut next = stored.clone();
+        next.status = status;
+        let saved = backend.save(&next).await.unwrap();
+        assert_eq!(saved.status, status);
+        let reread = backend
+            .find_by_peer(&peer)
+            .await
+            .unwrap()
+            .expect("the row still exists");
+        assert_eq!(reread.status, status);
+        assert_eq!(reread.term_amount_msats, Some(21_000));
+        assert_eq!(reread.term_period_seconds, Some(2_592_000));
+    }
+
+    // lock_by_peer runs FOR UPDATE inside a serializable transaction.
+    let transaction = backend.begin().await.expect("a serializable transaction");
+    let locked = transaction
+        .lock_by_peer(&peer)
+        .await
+        .unwrap()
+        .expect("the locked row reads back");
+    assert_eq!(locked.period_end, Some(period_end));
+    assert_eq!(locked.status, PeeringPaymentStatus::Lapsed);
+    transaction.commit().await.expect("the transaction commits");
+
+    // Cursor paging is total and stable by (period_end, peer_pubkey). Two rows share t1,
+    // ordered by the peer pubkey; t2 is included, t3/lapsed/null-period rows are not.
+    let t1 = now;
+    let t2 = now + Duration::hours(1);
+    let t3 = now + Duration::days(1);
+    let rows = [
+        (
+            Pubkey::from_byte_array([71; 32]),
+            PeeringPaymentStatus::Active,
+            Some(t1),
+        ),
+        (
+            Pubkey::from_byte_array([72; 32]),
+            PeeringPaymentStatus::RenewalPending,
+            Some(t1),
+        ),
+        (
+            Pubkey::from_byte_array([73; 32]),
+            PeeringPaymentStatus::Active,
+            Some(t2),
+        ),
+        (
+            Pubkey::from_byte_array([74; 32]),
+            PeeringPaymentStatus::Active,
+            Some(t3),
+        ),
+        (
+            Pubkey::from_byte_array([75; 32]),
+            PeeringPaymentStatus::Lapsed,
+            Some(t1),
+        ),
+        (
+            Pubkey::from_byte_array([76; 32]),
+            PeeringPaymentStatus::Active,
+            None,
+        ),
+    ];
+    for (peer, status, period_end) in rows {
+        backend.ensure_row(&peer).await.unwrap();
+        let mut row = backend
+            .find_by_peer(&peer)
+            .await
+            .unwrap()
+            .expect("the ensured row exists");
+        row.status = status;
+        row.period_end = period_end;
+        backend.save(&row).await.unwrap();
+    }
+
+    let first_page = backend.find_period_ended(t2, 2, None).await.unwrap();
+    let first_peers: Vec<Pubkey> = first_page.iter().map(|row| row.peer_pubkey).collect();
+    assert_eq!(
+        first_peers,
+        vec![
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32])
+        ]
+    );
+    let cursor = PeeringPaymentCursor {
+        period_end: first_page[1]
+            .period_end
+            .expect("a paged row has period_end"),
+        peer_pubkey: first_page[1].peer_pubkey,
+    };
+    let second_page = backend
+        .find_period_ended(t2, 2, Some(cursor))
+        .await
+        .unwrap();
+    let second_peers: Vec<Pubkey> = second_page.iter().map(|row| row.peer_pubkey).collect();
+    assert_eq!(second_peers, vec![Pubkey::from_byte_array([73; 32])]);
+    let cursor = PeeringPaymentCursor {
+        period_end: second_page[0]
+            .period_end
+            .expect("a paged row has period_end"),
+        peer_pubkey: second_page[0].peer_pubkey,
+    };
+    assert!(
+        backend
+            .find_period_ended(t2, 2, Some(cursor))
+            .await
+            .unwrap()
+            .is_empty(),
+        "the walk ends without repeating or skipping a row"
+    );
+
+    let due: Vec<Pubkey> = backend
+        .find_due_for_renewal(t2, 10, None)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.peer_pubkey)
+        .collect();
+    assert_eq!(
+        due,
+        vec![
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32]),
+            Pubkey::from_byte_array([73; 32])
+        ]
+    );
+
+    // list returns only seller-side rows, ordered by peer pubkey.
+    let listed = backend.list().await.unwrap();
+    assert!(
+        listed
+            .iter()
+            .all(|row| row.direction == PeeringPaymentDirection::Sell)
+    );
+    assert_eq!(listed.len(), 7);
+    let mut ordered = listed.clone();
+    ordered.sort_by(|left, right| {
+        left.peer_pubkey
+            .as_bytes()
+            .cmp(right.peer_pubkey.as_bytes())
+    });
+    assert_eq!(listed, ordered);
+
+    backend.master().close().await;
+}
+
 /// One Postgres filter read, drained into its rows.
 async fn page_of_pg(
     backend: &PostgresBackend,

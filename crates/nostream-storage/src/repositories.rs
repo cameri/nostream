@@ -1,5 +1,5 @@
-//! The nine repository traits and the rows they move. Mirrors `src/@types/repositories.ts`
-//! and the `src/@types/*` domain types at the capture commit.
+//! The repository traits and the rows they move: the nine `src/@types/repositories.ts`
+//! traits at the capture commit plus the v4 peering seller-ledger payment repository.
 //!
 //! Every method is declared here and implemented in `crate::records` (constructors, enum
 //! spellings, conversions) or `crate::postgres` (the backend), so the method count is
@@ -287,6 +287,53 @@ pub struct Invoice {
     pub updated_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub verify_url: Option<String>,
+}
+
+/// `peering_payments.direction` (`src/@types/peering.ts` `PeeringPaymentDirection`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeeringPaymentDirection {
+    Sell,
+    Buy,
+}
+
+/// `peering_payments.status` (`src/@types/peering.ts` `PeeringPaymentStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeeringPaymentStatus {
+    Unpaid,
+    Invoiced,
+    Active,
+    RenewalPending,
+    Lapsed,
+}
+
+/// One peering seller-ledger row (`src/@types/peering.ts` `PeeringPayment`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PeeringPayment {
+    pub peer_pubkey: Pubkey,
+    pub direction: PeeringPaymentDirection,
+    pub status: PeeringPaymentStatus,
+    pub current_invoice_id: Option<String>,
+    pub renewal_invoice_id: Option<String>,
+    pub period_start: Option<DateTime<Utc>>,
+    pub period_end: Option<DateTime<Utc>>,
+    pub term_amount_msats: Option<i64>,
+    pub term_period_seconds: Option<i32>,
+    pub last_settled_invoice_id: Option<String>,
+    pub last_settled_at: Option<DateTime<Utc>>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// The last row a page of peering payments ended on. Pages are ordered by
+/// `(period_end, peer_pubkey)` and the next one starts strictly after this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeeringPaymentCursor {
+    pub period_end: DateTime<Utc>,
+    pub peer_pubkey: Pubkey,
 }
 
 /// One NIP-05 verification row (`src/@types/nip05.ts` `Nip05Verification`).
@@ -858,6 +905,53 @@ pub trait InvoiceRepository: Send + Sync {
         offset: u64,
         limit: u64,
     ) -> StorageFuture<'a, Vec<Invoice>>;
+}
+
+/// Peering seller-ledger storage (`src/@types/repositories.ts`
+/// `IPeeringPaymentRepository`).
+///
+/// The seller-side reads address the `sell` direction, matching the capture repository. A
+/// caller that needs to lock and update one relationship in the same transaction calls
+/// `lock_by_peer` and `save` through a `PostgresTransaction`.
+pub trait PeeringPaymentRepository: Send + Sync {
+    /// Loads the seller-side payment row for one peer.
+    fn find_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>>;
+
+    /// Inserts an unpaid sell row when one does not exist, returning nothing.
+    ///
+    /// The following `lock_by_peer` can then always find the row; an existing row is left
+    /// unchanged, so repeated calls are idempotent.
+    fn ensure_row<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, ()>;
+
+    /// Loads the seller-side payment row for one peer and locks it `FOR UPDATE`.
+    ///
+    /// Must run inside a transaction for the lock to outlive the read.
+    fn lock_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>>;
+
+    /// Saves the mutable billing state of one payment row, returning the row with the new
+    /// `updated_at`.
+    fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment>;
+
+    /// Lists the seller-side payment rows, ordered by peer pubkey.
+    fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>>;
+
+    /// Active or renewal-pending relationships whose period ends by `before`, ordered by
+    /// `(period_end, peer_pubkey)`. Pass the last row of a page as `after` to continue.
+    fn find_due_for_renewal<'a>(
+        &'a self,
+        before: DateTime<Utc>,
+        limit: u64,
+        after: Option<PeeringPaymentCursor>,
+    ) -> StorageFuture<'a, Vec<PeeringPayment>>;
+
+    /// Active or renewal-pending relationships whose period has ended by `now`, ordered by
+    /// `(period_end, peer_pubkey)`. Pass the last row of a page as `after` to continue.
+    fn find_period_ended<'a>(
+        &'a self,
+        now: DateTime<Utc>,
+        limit: u64,
+        after: Option<PeeringPaymentCursor>,
+    ) -> StorageFuture<'a, Vec<PeeringPayment>>;
 }
 
 /// User and admission storage (`src/@types/repositories.ts` `IUserRepository`).
