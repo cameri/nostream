@@ -215,9 +215,13 @@ fn for_each_token(
     }
 }
 
-/// Whether `character` is a cased letter for the Greek final-sigma rule.
+/// Whether `character` is a cased letter for the Greek final-sigma rule: a letter that has
+/// lowercase or uppercase case (the Unicode Cased set includes titlecase letters such as `ǅ`,
+/// which are neither `is_lowercase` nor `is_uppercase` but do case-fold to `ǆ`).
 fn is_cased(character: char) -> bool {
-    character.is_lowercase() || character.is_uppercase()
+    character.is_lowercase()
+        || character.is_uppercase()
+        || character.is_alphabetic() && character.to_lowercase().ne(core::iter::once(character))
 }
 
 /// The tokens one text is searched by: the text lowercased by Unicode case mapping, then split
@@ -735,6 +739,10 @@ mod tests {
         assert_eq!(terms("ΣΣ"), vec!["σς"]);
         assert_eq!(terms("ΟΣΑ"), vec!["οσα"]);
         assert_eq!(terms("Σ"), vec!["σ"]);
+        // Titlecase letters are cased too: `ǅ` (U+01C5) is neither lowercase nor uppercase.
+        assert_eq!(terms("ǅΣ"), vec!["ǆς"]);
+        // A caseless letter is not cased, so Σ after it is not final.
+        assert_eq!(terms("かΣ"), vec!["かσ"]);
     }
 
     #[test]
