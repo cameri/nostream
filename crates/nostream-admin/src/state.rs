@@ -1205,6 +1205,10 @@ mod tests {
     fn is_child_under_umask(case: &str, umask: &str) -> bool {
         const CHILD: &str = "NOSTREAM_ADMIN_STATE_UMASK_CHILD";
         if std::env::var_os(CHILD).is_some() {
+            assert!(
+                std::env::var_os("LLVM_PROFILE_FILE").is_none(),
+                "the umask child inherited LLVM_PROFILE_FILE; its .profraw would be unreadable to tarpaulin"
+            );
             return true;
         }
         let output = std::process::Command::new("/bin/sh")
@@ -1214,6 +1218,9 @@ mod tests {
             .arg(case)
             .arg(umask)
             .env(CHILD, "1")
+            // tarpaulin hands every test binary LLVM_PROFILE_FILE; under this umask LLVM
+            // writes the .profraw without the owner read bit, which its merger cannot open.
+            .env_remove("LLVM_PROFILE_FILE")
             .output()
             .expect("the child test run");
         let stdout = String::from_utf8_lossy(&output.stdout);

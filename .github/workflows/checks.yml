@@ -22,6 +22,7 @@ jobs:
     outputs:
       src: ${{ steps.filter.outputs.src }}
       rust: ${{ steps.filter.outputs.rust }}
+      rust-coverage: ${{ steps.filter.outputs.rust-coverage }}
     steps:
       - uses: actions/checkout@v4.4.0
         with:
@@ -58,6 +59,16 @@ jobs:
               - 'resources/default-settings.yaml'
               - 'scripts/rust.sh'
               - 'fuzz/**'
+              - '.github/workflows/checks.yml'
+            # Rust Coverage instruments only the workspace, so a fuzz-only PR still runs
+            # Rust Checks (which compiles and formats fuzz/) but skips the coverage job.
+            rust-coverage:
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'resources/default-settings.yaml'
+              - 'scripts/rust.sh'
               - '.github/workflows/checks.yml'
 
   commit-lint:
@@ -406,7 +417,7 @@ jobs:
     name: Rust Coverage
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust-coverage == 'true'
     timeout-minutes: 30
     # No `postgres` service: this job used to copy `rust-checks`' fixture, but every DB-backed
     # target here is `#[ignore]`d, the command passes no `--ignored`, and the job sets no
@@ -445,16 +456,11 @@ jobs:
       # --workspace --all-features`); change the two together. tarpaulin runs only
       # non-ignored tests, so the `#[ignore]`d DB targets stay in `rust-checks`'
       # `--ignored` legs and read as uncovered here: this report is a baseline, not a gate.
-      # `--workspace` is restored. The merge-time `Permission denied (os error 13)` of run
-      # 48350978572 has a cause: `crates/nostream-admin/src/state.rs` spawns the test binary
-      # as a child under `umask 0400` (`is_child_under_umask` at :1114-1134; the 0400 call
-      # at :1171-1175). The child inherits LLVM_PROFILE_FILE, and LLVM writes its `.profraw`
-      # with the owner read bit cleared (`0666 & ~0400 = 0266`), so tarpaulin's in-process
-      # merger cannot open it and the whole report is lost. tarpaulin 0.38.1 has no `--skip`
-      # flag of its own; it forwards every argument after `--` to each test binary
-      # (`src/config/mod.rs:349`, `src/process_handling/mod.rs:281`), so libtest's
-      # `--skip` drops that one test from every binary and nothing else. The product test
-      # is not edited.
+      # `--workspace` is restored. The umask-0400 child of the admin staging test no longer
+      # inherits LLVM_PROFILE_FILE (`is_child_under_umask` in `crates/nostream-admin/src/state.rs`
+      # scrubs it), so its `.profraw` cannot land with the owner read bit cleared
+      # (`0666 & ~0400 = 0266`) and tarpaulin's in-process merger keeps the whole report. The
+      # test is no longer excluded from the run.
       # `--timeout 180` is kept as shipped. It answered a real watchdog (run 48347570743:
       # 60.014 s without a response from `import_cli`'s
       # `an_unreachable_database_fails_and_claims_no_success`); the margin costs nothing.
@@ -462,7 +468,7 @@ jobs:
         run: |
           set -eu
           mkdir -p .coverage/rust
-          cargo tarpaulin --locked --engine llvm --workspace --all-features --timeout 180 --out Lcov --output-dir .coverage/rust -- --skip a_staging_file_is_0600_under_an_owner_stripping_umask
+          cargo tarpaulin --locked --engine llvm --workspace --all-features --timeout 180 --out Lcov --output-dir .coverage/rust
       # The report existing is the gate. Without this step, a dropped `--out Lcov`, a
       # changed `--output-dir`, or a run that writes no report leaves the upload warning
       # instead of failing. `SF:` count, not "tests ran": nostream-scan runs 0 tests and
