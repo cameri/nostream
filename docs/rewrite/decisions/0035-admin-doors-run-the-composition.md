@@ -80,26 +80,34 @@ comparison, including one rooted at `crate`, `self`, `super`, `std`, `core` or `
 capability comparison drops those roots because a capability names a crate the surface
 consumes, while a denial is over a path expression wherever it is rooted, so
 `use std::{fs::write};` fails an entry for `std::fs::write`. A `use` whose keyword is separated
-from its tree by any whitespace — a newline or tab included, and behind a visibility such as
-`pub(in path) use`, whose own parts may be separated the same way — is one statement: the reader
-finds the keyword anywhere in the blanked source, walks back over the visibility to the
-statement's first character however many lines it spans, and reads forward to the `;`, so `use`
-then `nostream_config::{validate_document};` imports the path the joined form does. A keyword with
-no tree after it — `noop! { use }` — starts no statement: the scan requires an identifier, `::`,
-`{` or `*` after the keyword, and advances one character otherwise, so the import that follows is
-still read. The scan reads a macro token tree as code: a `use` inside a `macro_rules!` body is
-read as a statement, and over-acceptance there is preferred to a missed import. `check` reads and
-blanks every file under `--source` once (`load_sources`) and hands that text to the import
-scan and to every entry, so the tree is traversed once and each file is read and blanked once per
-check — a new `[[deny]]` entry adds one in-memory scan per file, no I/O and no second blanking.
-The expression scan allows whitespace — a newline included — around each `::`, and requires the
-character before the match and the character after it to be outside the identifier class
-(`char::is_alphanumeric` or `_`). The rule is the path, not the call:
-`let walk = nostream_config::validate_document;` is an occurrence, a turbofish after it does not
-end the match, and a longer identifier (`validate_documents`, `validate_document_and_fit`) is
-not a match. Comments and string literals are blanked, so a mention there neither fails nor
-satisfies anything. One entry covers one path, by segment prefix, so the walk's
-module-qualified spelling is a second entry rather than a wider first one (D53).
+from its tree by any whitespace — a newline or tab included, behind a visibility such as
+`pub(in path) use`, whose own parts may be separated the same way, or in statement position
+after another statement on the same line — is one statement: the reader finds the keyword
+anywhere in the blanked source, walks back over the visibility to the statement's first
+character however many lines it spans, and reads forward to the `;`, so `use` then
+`nostream_config::{validate_document};` imports the path the joined form does, and the
+reported statement text is the slice from its first character to its terminator rather than
+the whole line. A keyword with no tree after it — `noop! { use }` — starts no statement: the
+scan requires an identifier, `::`, `{` or `*` after the keyword, and advances one character
+otherwise, so the import that follows is still read. The scan reads a macro token tree as
+code: a `use` inside a `macro_rules!` body is read as a statement, and over-acceptance there is
+preferred to a missed import. `check` reads and blanks every file under `--source` once
+(`load_sources`) and hands that text to the import scan and to every entry, so the tree is
+traversed once and each file is read and blanked once per check — a new `[[deny]]` entry adds
+one in-memory scan per file, no I/O and no second blanking. The deny and capability arms share
+one `scan_path_expressions` pass over the blanked text (job 087, #1527): every maximal
+`::`-joined path expression, with whitespace — a newline included — allowed around each `::`,
+raw identifiers normalised by stripping `r#` before comparison, and the same identifier class
+(`char::is_alphanumeric` or `_`) bounding every segment. Deny keeps every root and resolves an
+`extern crate nostream_config as nc;` binding so `nc::validate_document` is the denied path;
+capability keeps only layer roots and pairs the expression scan with the expanded-import scan,
+so a fully-qualified `nostream_storage::…` call with no `use` line is classified like an
+import. The rule is the path, not the call: `let walk = nostream_config::validate_document;` is
+an occurrence, a turbofish after it does not end the match, and a longer identifier
+(`validate_documents`, `validate_document_and_fit`) is not a match. Comments and string
+literals are blanked, so a mention there neither fails nor satisfies anything. One entry covers
+one path, by segment prefix, so the walk's module-qualified spelling is a second entry rather
+than a wider first one (D53).
 
 The failure is `Failure::Check` (exit 1) carrying the forbidden path, `file:line`, the trimmed
 source line and the declared message; the first occurrence wins, ordered by file path then
@@ -109,33 +117,39 @@ preview reports the deny. `Report` gains `denials`, and `ok_line` prints
 `{c} capabilities; {d} forbidden path{s}; {preview} matches`.
 
 Residual gaps, stated rather than closed: code reached only through `include!` from outside
-`--source`, a macro defined in another crate that expands to the forbidden path, and the
-identifier class — `char::is_alphanumeric` or `_` rather than the XID_Start/XID_Continue tables,
-because the workspace adds no crate for them. Every letter and digit in every script counts, so
-`crate::foo::targeté` is not `crate::foo::target`; a combining mark or a letterlike symbol that
-is XID_Continue but not alphanumeric is read as a boundary, which can report a distinct
-identifier as the denied path, and the import scan can stop at the same character. An alias
-or glob import is not one — `use nostream_config as nc;` and `use nostream_config::*;` both
-expand to the bare `nostream_config` path, which no entry of the enumerated `config` list
-covers, so capability ↔ code fails first. The enumeration's teeth are import-shaped for every
-path except the denied ones: a fully-qualified call to a *different* undeclared
-`nostream_config` item is invisible to both checks, so a deny entry protects the one name it
-spells and nothing beside it.
+`--source`, and a macro defined in another crate that expands to the forbidden path — neither
+is text under `--source`, so no scan of that tree can see it. The identifier class remains a
+stated ceiling from job 080: `char::is_alphanumeric` or `_` rather than the XID_Start/XID_Continue
+tables, because the workspace adds no crate for them. Every letter and digit in every script
+counts, so `crate::foo::targeté` is not `crate::foo::target`; a combining mark or a letterlike
+symbol that is XID_Continue but not alphanumeric is read as a boundary, which can report a
+distinct identifier as the denied path, and the import scan can stop at the same character.
+The four bypasses job 087 measured are closed: a `use` in statement position or after another
+statement on its line, an `extern crate` alias, raw-identifier spellings, and a grouped import
+under a filtered root are all read by the shared scan. A `use` alias or glob still expands to
+the bare root (`use nostream_config as nc;`), which an enumerated declaration does not cover,
+so capability ↔ code fails first there; the expression scan also closes the old
+import-shaped-teeth gap for every fully-qualified path.
 
-### D53 — An enumerated declaration, fifteen capabilities wide and two deny entries deep
+### D53 — An enumerated declaration, twenty-two capabilities wide and two deny entries deep
 
 `crates/nostream-admin/spec/admin-settings-validate.unit.toml` declares `--source` the crate's
-whole `src/` and enumerates its real imports at item granularity:
-`[capabilities].config` as the eleven `nostream_config` prefixes the crate uses
-(`ConfigError`, `Issue`, `Settings`, `SettingsPaths`, `fit`, `load_defaults`,
-`load_user_settings`, `merge`, `notifications`, `redaction`, `validate_document_and_fit`), and
-`[capabilities].db` as the four `nostream_storage` items it uses (`StorageError`,
-`error::EscapedStr`, `repositories::EventPurgeCounts`, `repositories::Nip05Verification`).
-`db = []` cannot pass: `unit-check` classifies `nostream_storage` as the db layer, so every one
-of those five `use` lines fails capability ↔ code — measured at `error.rs:11`, `capability "db"
-is used but not declared, exit 1`. The item granularity is the same choice `config` makes; a
-bare `nostream_storage` would cover everything the layer can reach. The ok line therefore
-reports **15 capabilities**, and the spec's quoted `11` counts `config` alone.
+whole `src/` and enumerates its real imports and path expressions at item granularity:
+`[capabilities].config` as the sixteen `nostream_config` prefixes the crate uses
+(`ConfigError`, `Issue`, `Settings`, `SettingsPaths`, `fit`, `guided`, `load_defaults`,
+`load_user_settings`, `merge`, `notifications`, `path`, `redaction`,
+`settings::Nip05Mode`, `settings::Worker`, `store`, `validate_document_and_fit`), and
+`[capabilities].db` as the six `nostream_storage` items it uses (`StorageError`,
+`error::EscapedStr`, `repositories::DeliveryLogFilters`,
+`repositories::EventPurgeCounts`, `repositories::Nip05Verification`,
+`repositories::NotificationDeliveryStatus`). `db = []` cannot pass: `unit-check` classifies
+`nostream_storage` as the db layer, so every one of those `use` lines and path expressions
+fails capability ↔ code — measured at `error.rs:11`, `capability "db" is used but not
+declared, exit 1`. The item granularity is the same choice `config` makes; a bare
+`nostream_storage` would cover everything the layer can reach. Job 087's expression scan added
+the path-only entries (`guided`, `path`, `settings::Nip05Mode`, `settings::Worker`, `store`,
+`DeliveryLogFilters`, `NotificationDeliveryStatus`). The ok line therefore reports **22
+capabilities**; the spec's quoted `11` counts the original `config` items alone.
 
 Two `[[deny]]` entries, because one entry covers one path by segment prefix: `nostream_config::validate_document`
 (the function, named directly or imported) and `nostream_config::validate` (the module the walk
