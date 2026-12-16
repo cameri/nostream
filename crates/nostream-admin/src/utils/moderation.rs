@@ -13,7 +13,6 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 use nostream_config::{Issue, validate_document_and_fit};
-use nostream_storage::error::EscapedStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -102,7 +101,7 @@ impl From<ModerationError> for AdminError {
             ModerationError::Validation(issues) => AdminError::Invalid(
                 issues
                     .iter()
-                    .map(|issue| EscapedStr(&issue.to_string()).to_string())
+                    .map(Issue::to_string)
                     .collect::<Vec<String>>()
                     .join("; "),
             ),
@@ -534,16 +533,21 @@ mod tests {
         );
     }
 
-    /// The join renders each finding escaped, so an operator-controlled path cannot forge a
-    /// second line in the logged `AdminError` (#1453).
+    /// The join stays raw and the log writer escapes it once, so an operator-controlled path
+    /// cannot forge a second line in a logged `AdminError` (#1536, ADR 0022 D4).
     #[test]
-    fn a_validation_join_escapes_a_newline_bearing_path() {
+    fn the_admin_error_writer_escapes_a_validation_join_once() {
         let error = AdminError::from(ModerationError::Validation(vec![Issue::new(
             "eventStore.back\nend",
             "Unknown setting key",
         )]));
 
-        let rendered = error.to_string();
+        assert_eq!(
+            error.to_string().lines().count(),
+            2,
+            "Display stays verbatim: {error:?}"
+        );
+        let rendered = crate::error::EscapedAdminError(&error).to_string();
         assert_eq!(rendered.lines().count(), 1, "{rendered:?}");
         assert!(
             rendered.starts_with("admin request is invalid: "),

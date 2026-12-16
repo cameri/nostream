@@ -55,7 +55,7 @@ pub mod routes;
 pub mod state;
 pub mod utils;
 
-pub use error::AdminError;
+pub use error::{AdminError, EscapedAdminError};
 pub use routes::{ADMIN_ROUTES, AdminRoute, METRICS_PATH, PREFIX_MIDDLEWARE, mount};
 pub use state::{AdminState, AdminStateConfig, GrafanaSettings, MaintenanceRun, PrometheusMetrics};
 

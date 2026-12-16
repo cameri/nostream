@@ -1110,6 +1110,105 @@ fn config_set_escapes_a_newline_bearing_key() {
     );
 }
 
+/// A crafted newline, ESC and bidi override in `config set`'s path argument reaches the
+/// `PathError` writer once, on one physical line (#1536, ADR 0022 D4).
+#[test]
+fn config_set_escapes_a_control_bearing_bad_path_once() {
+    let work = Work::new();
+    let config = work.path().join("config");
+    fs::create_dir_all(&config).expect("the config directory");
+    let env = [("NOSTR_CONFIG_DIR", config.to_str().expect("a utf-8 path"))];
+    let path = "info.bad\n\u{1b}[31m\u{202e}name";
+
+    let output = run_env(work.path(), &["config", "set", path, "changed"], &env);
+    let reported = stderr(&output);
+    assert_eq!(code(&output), 1, "{reported}");
+    let lines: Vec<&str> = reported.trim().lines().collect();
+    assert_eq!(lines.len(), 1, "one physical line: {reported:?}");
+    let line = lines[0];
+    assert!(line.contains("bad\\n"), "the newline is escaped: {line:?}");
+    assert!(
+        !line.contains("bad\\\\n"),
+        "the escape is not doubled: {line:?}"
+    );
+    assert!(line.contains("\\u{1b}"), "the ESC is escaped: {line:?}");
+    assert!(
+        line.contains("\\u{202e}"),
+        "the bidi override is escaped: {line:?}"
+    );
+    assert!(
+        !line.chars().any(char::is_control),
+        "no raw control character: {line:?}"
+    );
+    assert!(!line.contains('\u{202e}'), "no raw bidi override: {line:?}");
+}
+
+/// `config set` against an unreadable settings file and a failed save both render the
+/// `ConfigError` escaped once, on one physical line (#1536, ADR 0022 D4).
+#[test]
+fn config_set_escapes_control_bearing_config_errors_once() {
+    let work = Work::new();
+    let control = "cfg\n\u{1b}[31m\u{202e}";
+    let check = |output: Output, prefix: &str| {
+        let reported = stderr(&output);
+        assert_eq!(code(&output), 1, "{reported}");
+        let lines: Vec<&str> = reported.trim().lines().collect();
+        assert_eq!(lines.len(), 1, "one physical line: {reported:?}");
+        let line = lines[0];
+        assert!(line.starts_with(prefix), "{prefix:?} missing: {line:?}");
+        assert!(line.contains("cfg\\n"), "the newline is escaped: {line:?}");
+        assert!(
+            !line.contains("cfg\\\\n"),
+            "the escape is not doubled: {line:?}"
+        );
+        assert!(line.contains("\\u{1b}"), "the ESC is escaped: {line:?}");
+        assert!(
+            line.contains("\\u{202e}"),
+            "the bidi override is escaped: {line:?}"
+        );
+        assert!(
+            !line.chars().any(char::is_control),
+            "no raw control character: {line:?}"
+        );
+        assert!(!line.contains('\u{202e}'), "no raw bidi override: {line:?}");
+    };
+
+    // An unreadable file: `settings.yaml` is a directory, so loading reports `NotAFile`.
+    let unreadable = work.path().join(control);
+    fs::create_dir_all(unreadable.join("settings.yaml")).expect("the settings.yaml directory");
+    let env = [(
+        "NOSTR_CONFIG_DIR",
+        unreadable.to_str().expect("a utf-8 path"),
+    )];
+    check(
+        run_env(
+            work.path(),
+            &["config", "set", "info.name", "changed"],
+            &env,
+        ),
+        "Error: ",
+    );
+
+    // A failed save: `backups` is a file, so `save_with_backup` reports `Write` with the path.
+    let unsavable = work.path().join("unsavable").join(control);
+    fs::create_dir_all(&unsavable).expect("the unsavable config directory");
+    fs::write(unsavable.join("settings.yaml"), "info:\n  name: Example\n")
+        .expect("the settings write");
+    fs::write(unsavable.join("backups"), "not a directory").expect("the backups file");
+    let env = [(
+        "NOSTR_CONFIG_DIR",
+        unsavable.to_str().expect("a utf-8 path"),
+    )];
+    check(
+        run_env(
+            work.path(),
+            &["config", "set", "info.name", "changed"],
+            &env,
+        ),
+        "failed to write ",
+    );
+}
+
 /// A failure line from `settings_failure` renders the escaped `ConfigError`: a `--config-dir`,
 /// `--config` or `NOSTR_CONFIG_DIR` whose path carries a newline stays one physical line
 /// (#1473, ADR 0022 D4).

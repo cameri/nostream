@@ -25,7 +25,7 @@ use nostream_storage::repositories::EventPurgeCounts;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::AdminError;
+use crate::error::{AdminError, EscapedAdminError};
 
 /// The heartbeat TTL every monitored row is judged against (`ADMIN_OPS_HEARTBEAT_TTL_SECONDS`,
 /// `src/utils/admin-ops-store.ts:9`).
@@ -515,18 +515,10 @@ impl AdminState {
             Ok(settings) => Ok(settings),
             Err(issue) => {
                 log_fit_issue(&self.runtime, &issue);
-                // The defaults' finding is escaped at its construction, not at a writer:
-                // `AdminError`'s `Display` stays verbatim and its four log writers still render it
-                // raw (`path_prefix` below, `request_context.rs:42`/`:62` and
-                // `with_admin_controller_request_handler.rs:36`), so this payload carries the
-                // escape until the follow-up that escapes at those writers replaces it
-                // (ADR 0022 D4).
-                fit(&defaults, &defaults).map_err(|issue| {
-                    AdminError::Internal(format!(
-                        "settings do not fit: {}",
-                        EscapedStr(&issue.to_string())
-                    ))
-                })
+                // The defaults' finding is rendered verbatim here; the log writers escape
+                // `AdminError` once through `EscapedAdminError` (ADR 0022 D4).
+                fit(&defaults, &defaults)
+                    .map_err(|issue| AdminError::Internal(format!("settings do not fit: {issue}")))
             }
         }
     }
@@ -545,7 +537,10 @@ impl AdminState {
                 crate::utils::http::path_prefix_from_relay_url(&settings.info.relay_url)
             }
             Err(error) => {
-                tracing::warn!(error = %error, "the admin surface fell back to an empty path prefix");
+                tracing::warn!(
+                    error = %EscapedAdminError(&error),
+                    "the admin surface fell back to an empty path prefix"
+                );
                 String::new()
             }
         }
@@ -973,7 +968,7 @@ fn count_audit(path: &Path, known: Option<AuditFile>, len: u64) -> Option<(Audit
         }
         Err(error) => {
             tracing::warn!(
-                %error,
+                error = %EscapedAdminError(&error),
                 "the admin audit log was not counted; the next append counts it"
             );
             None
@@ -991,7 +986,7 @@ fn settle_audit(path: &Path, appended: AuditFile) -> AuditFile {
         Ok(compacted) => compacted,
         Err(error) => {
             tracing::warn!(
-                %error,
+                error = %EscapedAdminError(&error),
                 "the admin audit log was not compacted; the next append retries"
             );
             appended
