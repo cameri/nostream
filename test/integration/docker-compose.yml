@@ -113,8 +113,10 @@ services:
       wiremock:
         condition: service_healthy
     healthcheck:
-      # Caddy writes its root certificate once its first certificate is ready.
-      test: ["CMD-SHELL", "test -f /data/caddy/pki/authorities/local/root.crt"]
+      # Ready when the root certificate is written and a name is served over HTTPS through to WireMock. The volume
+      # outlives `docker compose down`, so the certificate file alone would also pass on a leftover from an earlier run.
+      # The certificate itself is not checked here, the scenarios do that with the CA they are given.
+      test: ["CMD-SHELL", "test -f /data/caddy/pki/authorities/local/root.crt && wget -q --no-check-certificate -O /dev/null 'https://nip05.test/.well-known/nostr.json?name=alice'"]
       interval: 1s
       timeout: 5s
       retries: 30
