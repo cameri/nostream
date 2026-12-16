@@ -3,12 +3,15 @@ import { Request, Response } from 'express'
 import { IController } from '../../@types/controllers'
 import { INotificationOutboxRepository } from '../../@types/repositories'
 import { readAdminModerationLimits, ValidationError } from '../../utils/admin-moderation'
+import { readBlockedIps, saveBlockedIpsFromRequest } from '../../utils/admin-ip-block'
+import { isSameAddress } from '../../utils/ip-block'
 import { saveModerationLimitsFromRequest } from '../../utils/admin-moderation-persist'
 import { saveRelayInformationFromRequest } from '../../utils/admin-relay-info'
 import {
   InvalidParams,
   KIND_CHANGES,
   KIND_LISTS,
+  readIp,
   NIP86_SUPPORTED_METHODS,
   PUBKEY_CHANGES,
   PUBKEY_LISTS,
@@ -49,6 +52,25 @@ export class PostNip86Controller implements IController {
   private async run(request: Request, method: string, params: unknown[]): Promise<unknown> {
     if (method === 'supportedmethods') {
       return NIP86_SUPPORTED_METHODS
+    }
+
+    if (method === 'listblockedips') {
+      return readBlockedIps().map((ip) => ({ ip }))
+    }
+
+    if (method === 'blockip' || method === 'unblockip') {
+      const ip = readIp(params)
+      await saveBlockedIpsFromRequest(
+        (current) => {
+          const others = current.filter((entry) => !isSameAddress(entry, ip))
+          return method === 'blockip' ? [...others, ip] : others
+        },
+        request,
+        this.notificationOutboxRepository,
+        { action: method, ip, source: 'nip86', actor: (request as AdminRequest).nip98Pubkey },
+      )
+
+      return true
     }
 
     const list = Object.hasOwn(PUBKEY_LISTS, method) ? PUBKEY_LISTS[method] : undefined

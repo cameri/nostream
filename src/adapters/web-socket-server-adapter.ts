@@ -8,6 +8,7 @@ import { Event } from '../@types/event'
 import { Settings } from '../@types/settings'
 import { WebSocketAdapterEvent, WebSocketServerAdapterEvent } from '../constants/adapter'
 import { createLogger } from '../factories/logger-factory'
+import { isIpBlocked } from '../utils/ip-block'
 import { isRateLimited } from '../handlers/request-handlers/rate-limiter-middleware'
 import { EventTagIndex } from '../utils/event'
 import { getRemoteAddress, redactHeaders } from '../utils/http'
@@ -200,6 +201,12 @@ export class WebSocketServerAdapter extends WebServerAdapter implements IWebSock
 
     let accepted = false
     try {
+      if (isIpBlocked(remoteAddress, currentSettings)) {
+        logger('client %s terminated: blocked', remoteAddress)
+        client.terminate()
+        return
+      }
+
       if (await isRateLimited(remoteAddress, currentSettings)) {
         logger('client %s terminated: rate-limited', remoteAddress)
         client.terminate()

@@ -3,11 +3,13 @@ import { expect } from 'chai'
 import { AdminModerationLimits } from '../../../src/utils/admin-moderation'
 import {
   InvalidParams,
+  IP_METHODS,
   KIND_CHANGES,
   KIND_LISTS,
   NIP86_SUPPORTED_METHODS,
   PUBKEY_CHANGES,
   PUBKEY_LISTS,
+  readIp,
   readKind,
   readPubkey,
   readRelayInformation,
@@ -67,6 +69,7 @@ describe('NIP-86 methods', () => {
   it('lists the methods it serves', () => {
     expect(NIP86_SUPPORTED_METHODS).to.deep.equal([
       'supportedmethods',
+      ...IP_METHODS,
       ...Object.keys(PUBKEY_CHANGES),
       ...Object.keys(PUBKEY_LISTS),
       ...Object.keys(KIND_CHANGES),
@@ -123,6 +126,23 @@ describe('NIP-86 methods', () => {
       expect(() => readRelayInformation('icon', ['not a url'])).to.throw(InvalidParams)
       expect(readRelayInformation('icon', ['https://example.com/a.png'])).to.equal('https://example.com/a.png')
       expect(() => readRelayInformation('name', ['x'.repeat(257)])).to.throw(InvalidParams)
+    })
+  })
+
+  describe('readIp', () => {
+    it('reads an address and an optional reason, in its normal spelling', () => {
+      expect(readIp(['203.0.113.7', 'spam'])).to.equal('203.0.113.7')
+      expect(readIp(['2001:0DB8:0000:0000:0000:0000:0000:0001'])).to.equal('2001:db8::1')
+    })
+
+    it('refuses what is not an IP address, such as a name or a range', () => {
+      for (const params of [[], ['example.com'], ['203.0.113.0/24'], ['999.1.1.1'], [5], ['203.0.113.7', 'a', 'b']]) {
+        expect(() => readIp(params)).to.throw(InvalidParams)
+      }
+    })
+
+    it('refuses a reason that is not a string', () => {
+      expect(() => readIp(['203.0.113.7', 5])).to.throw(InvalidParams, 'the reason must be a string')
     })
   })
 })

@@ -1,11 +1,28 @@
 import { NextFunction, Request, Response } from 'express'
 import { createLogger } from '../../factories/logger-factory'
 import { createSettings } from '../../factories/settings-factory'
+import { isIpBlocked } from '../../utils/ip-block'
 import { getRemoteAddress, redactHeaders } from '../../utils/http'
 import { rateLimiterFactory } from '../../factories/rate-limiter-factory'
 import { Settings } from '../../@types/settings'
 
 const logger = createLogger('rate-limiter-middleware')
+
+// Mounted ahead of every HTTP route, so a blocked address reaches none of them, the relay information and the NIP-86
+// endpoint included.
+export const blockedAddressMiddleware = (request: Request, response: Response, next: NextFunction) => {
+  const currentSettings = createSettings()
+  const clientAddress = getRemoteAddress(request, currentSettings).split(',')[0]
+
+  if (isIpBlocked(clientAddress, currentSettings)) {
+    logger('request refused from blocked address %s', clientAddress)
+    response.destroy()
+
+    return
+  }
+
+  next()
+}
 
 export const rateLimiterMiddleware = async (request: Request, response: Response, next: NextFunction) => {
   const currentSettings = createSettings()

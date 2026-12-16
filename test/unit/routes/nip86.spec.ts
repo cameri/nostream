@@ -54,10 +54,9 @@ describe('NIP-86 relay management', () => {
     )
 
     delete require.cache[require.resolve('../../../src/routes/index')]
+    delete require.cache[require.resolve('../../../src/factories/web-app-factory')]
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const router = require('../../../src/routes/index').default
-    const app = express()
-    app.use(router)
+    const app = require('../../../src/factories/web-app-factory').createWebApp()
 
     server = await new Promise((resolve) => {
       const listeningServer = app.listen(0, () => resolve(listeningServer))
@@ -200,6 +199,9 @@ describe('NIP-86 relay management', () => {
       expect(response.status).to.equal(200)
       expect(response.data.result).to.deep.equal([
         'supportedmethods',
+        'blockip',
+        'unblockip',
+        'listblockedips',
         'banpubkey',
         'unbanpubkey',
         'allowpubkey',
@@ -214,6 +216,61 @@ describe('NIP-86 relay management', () => {
         'changerelaydescription',
         'changerelayicon',
       ])
+    })
+
+    it('blocks an address, lists it once however it is spelled, and unblocks it', async () => {
+      expect((await call('blockip', ['203.0.113.7', 'scraper'])).data).to.deep.equal({ result: true })
+      expect((await call('blockip', ['203.0.113.7'])).data).to.deep.equal({ result: true })
+      expect((await call('blockip', ['2001:0DB8::1'])).data).to.deep.equal({ result: true })
+
+      expect((await call('listblockedips')).data).to.deep.equal({
+        result: [{ ip: '203.0.113.7' }, { ip: '2001:db8::1' }],
+      })
+
+      expect((await call('unblockip', ['203.0.113.7'])).data).to.deep.equal({ result: true })
+      expect((await call('listblockedips')).data).to.deep.equal({ result: [{ ip: '2001:db8::1' }] })
+    })
+
+    it('unblocks an address whichever way the entry and the request spell it', async () => {
+      expect((await call('blockip', ['::ffff:203.0.113.7'])).data).to.deep.equal({ result: true })
+      expect((await call('blockip', ['2001:db8::1'])).data).to.deep.equal({ result: true })
+
+      expect((await call('unblockip', ['203.0.113.7'])).data).to.deep.equal({ result: true })
+      expect((await call('unblockip', ['2001:0DB8:0:0:0:0:0:1'])).data).to.deep.equal({ result: true })
+      expect((await call('listblockedips')).data).to.deep.equal({ result: [] })
+    })
+
+    it('refuses every request of a blocked address, static files and the NIP-86 endpoint included', async () => {
+      settings.limits = { connection: { ipBlacklist: ['127.0.0.1', '::1'] } }
+
+      // Only a connection that is destroyed counts: an HTTP error response, a 500 included, is a request that got through.
+      const refused = async (request: () => Promise<unknown>) => {
+        try {
+          await request()
+          return false
+        } catch (error: any) {
+          return error.response === undefined
+        }
+      }
+      const options = { validateStatus: () => true }
+
+      const postFailed = await refused(() => call('listblockedips'))
+      const getFailed = await refused(() =>
+        axios.get(baseUrl + '/', { ...options, headers: { accept: 'application/nostr+json' } }),
+      )
+      const staticFailed = await refused(() => axios.get(baseUrl + '/favicon.ico', options))
+
+      expect(postFailed).to.equal(true)
+      expect(getFailed).to.equal(true)
+      expect(staticFailed).to.equal(true)
+    })
+
+    it('refuses an address that is not valid, and a range', async () => {
+      const message = 'the address must be a valid IPv4 or IPv6 address'
+
+      expect((await call('blockip', ['example.com'])).data).to.deep.equal({ error: message })
+      expect((await call('blockip', ['203.0.113.0/24'])).data).to.deep.equal({ error: message })
+      expect((await call('listblockedips')).data).to.deep.equal({ result: [] })
     })
 
     it('bans a pubkey and lists it', async () => {
