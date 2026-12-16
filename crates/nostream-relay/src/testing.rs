@@ -28,11 +28,12 @@ use nostream_core::{Event, EventId, Filter, Kind, Pubkey};
 use nostream_storage::MAX_PAGE_ROWS;
 use nostream_storage::StorageError;
 use nostream_storage::repositories::{
-    ActionableTarget, CreateInviteCodeOptions, DvmJob, DvmJobStatus, EmptyTagRule,
-    EventCleanCriteria, EventPurgeCounts, EventRecord, EventRepository, EventRetentionOptions,
-    FieldUpdate, InviteCode, InviteCodeRepository, NewReport, Nip05Verification,
-    Nip05VerificationRepository, QueryStream, ReconciliationItem, Report, ReportRepository,
-    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    ActionableTarget, CreateInviteCodeOptions, DvmJob, DvmJobRepository, DvmJobStatus,
+    DvmJobUpdate, EmptyTagRule, EventCleanCriteria, EventPurgeCounts, EventRecord, EventRepository,
+    EventRetentionOptions, FieldUpdate, InviteCode, InviteCodeRepository, NewReport,
+    Nip05Verification, Nip05VerificationRepository, QueryStream, ReconciliationItem, Report,
+    ReportRepository, ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch,
+    UserRepository,
 };
 use tokio::sync::Notify;
 
@@ -153,6 +154,36 @@ pub fn nip56_settings() -> Nip56Settings {
     }
 }
 
+/// A call trace several doubles append to, so one test can assert an order that crosses
+/// them (the capture's `createInvoice` sequence, for one).
+#[derive(Debug, Default, Clone)]
+pub struct Trace {
+    entries: Arc<Mutex<Vec<String>>>,
+}
+
+impl Trace {
+    /// An empty trace.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends one entry.
+    pub fn push(&self, entry: impl Into<String>) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(entry.into());
+    }
+
+    /// Every entry, in order.
+    pub fn entries(&self) -> Vec<String> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
 /// What [`InMemoryEventRepository::fail_upsert`] makes `upsert` answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpsertFailure {
@@ -166,6 +197,9 @@ pub enum UpsertFailure {
 #[derive(Debug, Default)]
 pub struct InMemoryEventRepository {
     records: Mutex<Vec<EventRecord>>,
+    creates: Mutex<Vec<EventRecord>>,
+    create_many_calls: Mutex<Vec<Vec<EventRecord>>>,
+    upsert_many_calls: Mutex<Vec<Vec<EventRecord>>>,
     fail_count: AtomicBool,
     fail_queries: AtomicBool,
     fail_delete: AtomicBool,
@@ -199,6 +233,9 @@ pub struct InMemoryEventRepository {
     /// a test gets a read in flight long enough to `CLOSE` it.
     read_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     gate_per_item: std::sync::atomic::AtomicBool,
+    reads: Mutex<u64>,
+    purge_calls: Mutex<Vec<EventRetentionOptions>>,
+    purge_answer: Mutex<EventPurgeCounts>,
 }
 
 impl InMemoryEventRepository {
@@ -344,6 +381,55 @@ impl InMemoryEventRepository {
             .collect()
     }
 
+    /// Every `create` call's record.
+    pub fn creates(&self) -> Vec<EventRecord> {
+        self.creates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Every `create_many` batch.
+    pub fn create_many_calls(&self) -> Vec<Vec<EventRecord>> {
+        self.create_many_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Every `upsert_many` batch.
+    pub fn upsert_many_calls(&self) -> Vec<Vec<EventRecord>> {
+        self.upsert_many_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// How many `find_by_filters` calls were made.
+    pub fn reads(&self) -> u64 {
+        *self
+            .reads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Every retention call.
+    pub fn purge_calls(&self) -> Vec<EventRetentionOptions> {
+        self.purge_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Makes the next retention calls answer `counts`. Defaults to
+    /// [`EventPurgeCounts::default`], so a case that does not ask reads zeros.
+    pub fn answers_purge_counts(&self, counts: EventPurgeCounts) {
+        *self
+            .purge_answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = counts;
+    }
+
     /// The deduplication key each `upsert` was asked to write, in call order.
     pub fn upserts(&self) -> Vec<Vec<serde_json::Value>> {
         self.upserts
@@ -475,13 +561,39 @@ impl EventRepository for InMemoryEventRepository {
             }
 
             records.push(record.clone());
+            self.creates
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(record.clone());
 
             Ok(1)
         })
     }
 
     fn create_many<'a>(&'a self, records: &'a [EventRecord]) -> StorageFuture<'a, u64> {
-        Box::pin(async move { Ok(records.len() as u64) })
+        Box::pin(async move {
+            self.create_many_calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(records.to_vec());
+
+            let mut stored = self
+                .records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut inserted = 0u64;
+
+            for record in records {
+                if stored.iter().any(|row| row.event.id == record.event.id) {
+                    continue;
+                }
+
+                stored.push(record.clone());
+                inserted += 1;
+            }
+
+            Ok(inserted)
+        })
     }
 
     /// The capture's `INSERT … ON CONFLICT (event_pubkey, event_kind, event_deduplication)`:
@@ -550,7 +662,50 @@ impl EventRepository for InMemoryEventRepository {
 
     fn upsert_many<'a>(&'a self, records: &'a [EventRecord]) -> StorageFuture<'a, u64> {
         Box::pin(async move {
-            Ok(nostream_storage::records::distinct_replacements(records).len() as u64)
+            self.upsert_many_calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(records.to_vec());
+            let kept = nostream_storage::records::distinct_replacements(records);
+            let mut stored = self
+                .records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut written = 0u64;
+
+            for record in &kept {
+                let deduplication = record.deduplication();
+
+                if record.event.kind.is_replaceable()
+                    || record.event.kind.is_parameterized_replaceable()
+                {
+                    let existing = stored.iter_mut().find(|row| {
+                        row.event.pubkey == record.event.pubkey
+                            && row.event.kind == record.event.kind
+                            && row.deduplication() == deduplication
+                    });
+
+                    if let Some(row) = existing {
+                        if !nostream_core::replaceable::supersedes(
+                            &record.event,
+                            row.event.created_at,
+                            &row.event.id,
+                        ) {
+                            continue;
+                        }
+
+                        *row = (*record).clone();
+                        written += 1;
+
+                        continue;
+                    }
+                }
+
+                stored.push((*record).clone());
+                written += 1;
+            }
+
+            Ok(written)
         })
     }
 
@@ -604,6 +759,11 @@ impl EventRepository for InMemoryEventRepository {
                 return Ok(Box::pin(stream::iter(failed)) as QueryStream<'a, StreamedEvent>);
             }
 
+            *self
+                .reads
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+
             let records = self
                 .records
                 .lock()
@@ -648,19 +808,25 @@ impl EventRepository for InMemoryEventRepository {
                 let filter = stripped.as_ref().unwrap_or(filter);
 
                 let bound = filter.limit.unwrap_or(u64::MAX).min(page_bound);
-                let mut taken = 0u64;
+                let mut candidates: Vec<&EventRecord> = records
+                    .iter()
+                    .filter(|record| {
+                        filter.matches(&record.event) || unmatched.contains(&record.event.id)
+                    })
+                    .collect();
 
-                for record in &records {
-                    if taken >= bound {
-                        break;
-                    }
+                // A limited query reads newest first and an unlimited one oldest first, the
+                // order both shipped backends give; equal timestamps keep insertion order.
+                if filter.limit.is_some() {
+                    candidates.sort_by_key(|record| std::cmp::Reverse(record.event.created_at));
+                } else {
+                    candidates.sort_by_key(|record| record.event.created_at);
+                }
 
-                    if !filter.matches(&record.event) && !unmatched.contains(&record.event.id) {
-                        continue;
-                    }
-
-                    taken += 1;
-
+                for record in candidates
+                    .into_iter()
+                    .take(usize::try_from(bound).unwrap_or(usize::MAX))
+                {
                     if seen.contains(&record.event.id) {
                         continue;
                     }
@@ -906,9 +1072,19 @@ impl EventRepository for InMemoryEventRepository {
 
     fn delete_expired_and_retained<'a>(
         &'a self,
-        _options: &'a EventRetentionOptions,
+        options: &'a EventRetentionOptions,
     ) -> StorageFuture<'a, EventPurgeCounts> {
-        Box::pin(async move { Ok(EventPurgeCounts::default()) })
+        Box::pin(async move {
+            self.purge_calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(options.clone());
+
+            Ok(*self
+                .purge_answer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()))
+        })
     }
 
     /// The double's live rows, oldest first: `deleted_at` hides a row and so does an
@@ -988,6 +1164,9 @@ pub struct InMemoryUserRepository {
     vanish_calls: Mutex<Vec<(Pubkey, bool)>>,
     admitted_queries: Mutex<Vec<u64>>,
     fail_reads: AtomicBool,
+    upserts: Mutex<Vec<UserPatch>>,
+    admitted: Mutex<Vec<(Pubkey, chrono::DateTime<chrono::Utc>)>>,
+    trace: Mutex<Option<Trace>>,
 }
 
 impl InMemoryUserRepository {
@@ -1023,6 +1202,30 @@ impl InMemoryUserRepository {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// Every `upsert` call.
+    pub fn upserts(&self) -> Vec<UserPatch> {
+        self.upserts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Every `admit_user` call.
+    pub fn admitted(&self) -> Vec<(Pubkey, chrono::DateTime<chrono::Utc>)> {
+        self.admitted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Appends this store's calls to `trace`.
+    pub fn set_trace(&self, trace: Trace) {
+        *self
+            .trace
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(trace);
     }
 }
 
@@ -1067,6 +1270,20 @@ impl UserRepository for InMemoryUserRepository {
 
     fn upsert<'a>(&'a self, patch: &'a UserPatch) -> StorageFuture<'a, u64> {
         Box::pin(async move {
+            if let Some(trace) = self
+                .trace
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+            {
+                trace.push("user.upsert");
+            }
+
+            self.upserts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(patch.clone());
+
             let now = chrono::Utc::now();
             let mut users = self
                 .users
@@ -1152,9 +1369,23 @@ impl UserRepository for InMemoryUserRepository {
     fn admit_user<'a>(
         &'a self,
         pubkey: &'a Pubkey,
-        _admitted_at: chrono::DateTime<chrono::Utc>,
+        admitted_at: chrono::DateTime<chrono::Utc>,
     ) -> StorageFuture<'a, ()> {
         Box::pin(async move {
+            if let Some(trace) = self
+                .trace
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+            {
+                trace.push("user.admit");
+            }
+
+            self.admitted
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((*pubkey, admitted_at));
+
             let now = chrono::Utc::now();
             let mut users = self
                 .users
@@ -1197,6 +1428,9 @@ impl UserRepository for InMemoryUserRepository {
 #[derive(Debug, Default)]
 pub struct InMemoryNip05Repository {
     rows: Mutex<BTreeMap<Pubkey, Nip05Verification>>,
+    pending: Mutex<Vec<Nip05Verification>>,
+    pending_calls: Mutex<Vec<(i64, i32, u64)>>,
+    upserts: Mutex<Vec<Nip05Verification>>,
     fail_reads: AtomicBool,
 }
 
@@ -1217,6 +1451,30 @@ impl InMemoryNip05Repository {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(verification.pubkey, verification);
+    }
+
+    /// Seeds the due list.
+    pub fn set_pending(&self, verifications: Vec<Nip05Verification>) {
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = verifications;
+    }
+
+    /// The arguments of every `find_pending_verifications`.
+    pub fn pending_calls(&self) -> Vec<(i64, i32, u64)> {
+        self.pending_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Every `upsert`.
+    pub fn upserts(&self) -> Vec<Nip05Verification> {
+        self.upserts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
@@ -1245,6 +1503,10 @@ impl Nip05VerificationRepository for InMemoryNip05Repository {
 
     fn upsert<'a>(&'a self, verification: &'a Nip05Verification) -> StorageFuture<'a, u64> {
         Box::pin(async move {
+            self.upserts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(verification.clone());
             self.rows
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1256,11 +1518,25 @@ impl Nip05VerificationRepository for InMemoryNip05Repository {
 
     fn find_pending_verifications<'a>(
         &'a self,
-        _update_frequency_ms: i64,
-        _max_failures: i32,
-        _limit: u64,
+        update_frequency_ms: i64,
+        max_failures: i32,
+        limit: u64,
     ) -> StorageFuture<'a, Vec<Nip05Verification>> {
-        Box::pin(async move { Ok(Vec::new()) })
+        Box::pin(async move {
+            self.pending_calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((update_frequency_ms, max_failures, limit));
+
+            Ok(self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        })
     }
 
     fn list_verifications<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Nip05Verification>> {
@@ -1503,15 +1779,18 @@ impl InviteCodeRepository for InMemoryInviteCodeRepository {
     }
 }
 
-/// A DVM job repository that records every job it is asked to create.
+/// A DVM job repository holding its rows in memory.
 #[derive(Debug, Default)]
 pub struct InMemoryDvmJobRepository {
     jobs: Mutex<Vec<DvmJob>>,
+    pending_calls: Mutex<Vec<(u64, Option<Vec<Kind>>)>>,
+    assigned: Mutex<Vec<(EventId, i32)>>,
+    updates: Mutex<Vec<DvmJobUpdate>>,
     fail_writes: AtomicBool,
 }
 
 impl InMemoryDvmJobRepository {
-    /// An empty store.
+    /// An empty queue.
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -1524,13 +1803,45 @@ impl InMemoryDvmJobRepository {
             .clone()
     }
 
+    /// Seeds the queue.
+    pub fn set_jobs(&self, jobs: Vec<DvmJob>) {
+        *self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = jobs;
+    }
+
     /// Makes every write fail, as an unavailable database would.
     pub fn fail_writes(&self) {
         self.fail_writes.store(true, Ordering::SeqCst);
     }
+
+    /// The `(limit, kinds)` of every `find_pending_jobs`.
+    pub fn pending_calls(&self) -> Vec<(u64, Option<Vec<Kind>>)> {
+        self.pending_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Every successful `assign_worker`.
+    pub fn assigned(&self) -> Vec<(EventId, i32)> {
+        self.assigned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Every `update_status`.
+    pub fn updates(&self) -> Vec<DvmJobUpdate> {
+        self.updates
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
 }
 
-impl nostream_storage::repositories::DvmJobRepository for InMemoryDvmJobRepository {
+impl DvmJobRepository for InMemoryDvmJobRepository {
     fn create<'a>(
         &'a self,
         id: &'a EventId,
@@ -1580,27 +1891,97 @@ impl nostream_storage::repositories::DvmJobRepository for InMemoryDvmJobReposito
         })
     }
 
-    fn assign_worker<'a>(
-        &'a self,
-        _id: &'a EventId,
-        _worker_index: i32,
-    ) -> StorageFuture<'a, bool> {
-        Box::pin(async move { Ok(false) })
+    fn assign_worker<'a>(&'a self, id: &'a EventId, worker_index: i32) -> StorageFuture<'a, bool> {
+        Box::pin(async move {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err(StorageError::InvalidArgument {
+                    message: "in-memory double: the dvm job write failed",
+                });
+            }
+
+            let mut jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(job) = jobs.iter_mut().find(|job| job.id == *id) else {
+                return Ok(false);
+            };
+
+            if job.status != DvmJobStatus::Submitted {
+                return Ok(false);
+            }
+
+            job.status = DvmJobStatus::PickedUp;
+            job.worker_index = Some(worker_index);
+            self.assigned
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((*id, worker_index));
+
+            Ok(true)
+        })
     }
 
-    fn update_status<'a>(
-        &'a self,
-        _update: &'a nostream_storage::repositories::DvmJobUpdate,
-    ) -> StorageFuture<'a, Option<DvmJob>> {
-        Box::pin(async move { Ok(None) })
+    fn update_status<'a>(&'a self, update: &'a DvmJobUpdate) -> StorageFuture<'a, Option<DvmJob>> {
+        Box::pin(async move {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err(StorageError::InvalidArgument {
+                    message: "in-memory double: the dvm job write failed",
+                });
+            }
+
+            self.updates
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(update.clone());
+
+            let mut jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(job) = jobs.iter_mut().find(|job| job.id == update.id) else {
+                return Ok::<Option<DvmJob>, StorageError>(None);
+            };
+
+            job.status = update.status;
+            if let FieldUpdate::Set(result) = &update.result_event_id {
+                job.result_event_id = Some(*result);
+            }
+            if let FieldUpdate::Set(error) = &update.error {
+                job.error = Some(error.clone());
+            }
+            job.updated_at = chrono::Utc::now();
+
+            Ok(Some(job.clone()))
+        })
     }
 
     fn find_pending_jobs<'a>(
         &'a self,
-        _limit: u64,
-        _kinds: Option<&'a [Kind]>,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
     ) -> StorageFuture<'a, Vec<DvmJob>> {
-        Box::pin(async move { Ok(Vec::new()) })
+        Box::pin(async move {
+            self.pending_calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((limit, kinds.map(<[Kind]>::to_vec)));
+
+            let jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            Ok(jobs
+                .iter()
+                .filter(|job| {
+                    matches!(job.status, DvmJobStatus::Submitted | DvmJobStatus::PickedUp)
+                })
+                .filter(|job| kinds.is_none_or(|kinds| kinds.contains(&job.kind)))
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        })
     }
 }
 

@@ -379,7 +379,8 @@ async fn an_imported_deletion_with_only_a_tags_deletes_by_address() {
         repository.address_deletes(),
         [(
             delete.pubkey,
-            vec![(Kind(30_023), "post-1".to_owned())],
+            Kind(30_023),
+            "post-1".to_owned(),
             delete.created_at
         )],
         "the address is deleted, bounded by the request's created_at"
@@ -413,7 +414,8 @@ async fn an_imported_deletion_with_e_and_a_tags_deletes_through_both_arms() {
         repository.address_deletes(),
         [(
             delete.pubkey,
-            vec![(Kind(30_023), "post-1".to_owned())],
+            Kind(30_023),
+            "post-1".to_owned(),
             delete.created_at
         )]
     );
@@ -450,7 +452,8 @@ async fn an_imported_deletion_reads_a_tags_by_the_live_rules() {
         repository.address_deletes(),
         [(
             delete.pubkey,
-            vec![(Kind(30_023), "mine".to_owned())],
+            Kind(30_023),
+            "mine".to_owned(),
             delete.created_at
         )],
         "only the author's own addressable address, once"
@@ -571,14 +574,10 @@ async fn an_imported_deletion_at_the_address_cap_is_applied() {
     let persisted = persist_batch(&persister, std::slice::from_ref(&delete)).await;
 
     let address_deletes = repository.address_deletes();
-    assert_eq!(
-        address_deletes.len(),
-        1,
-        "one address delete for the request"
-    );
-    assert_eq!(address_deletes[0].0, delete.pubkey);
-    assert_eq!(address_deletes[0].1.len(), 100, "every address is applied");
-    assert_eq!(address_deletes[0].2, delete.created_at);
+    assert_eq!(address_deletes.len(), 100, "one entry per applied address");
+    assert!(address_deletes.iter().all(|(pubkey, kind, _, not_after)| {
+        *pubkey == delete.pubkey && *kind == Kind(30_023) && *not_after == delete.created_at
+    }));
     assert!(repository.deletes().is_empty());
     assert_eq!(repository.creates().len(), 1, "the request is stored");
     assert_eq!(
