@@ -96,18 +96,25 @@ preferred to a missed import. `check` reads and blanks every file under `--sourc
 traversed once and each file is read and blanked once per check — a new `[[deny]]` entry adds
 one in-memory scan per file, no I/O and no second blanking. The deny and capability arms share
 one `scan_path_expressions` pass over the blanked text (job 087, #1527): every maximal
-`::`-joined path expression, with whitespace — a newline included — allowed around each `::`,
-raw identifiers normalised by stripping `r#` before comparison, and the same identifier class
-(`char::is_alphanumeric` or `_`) bounding every segment. Deny keeps every root and resolves an
-`extern crate nostream_config as nc;` binding so `nc::validate_document` is the denied path;
-capability keeps only layer roots and pairs the expression scan with the expanded-import scan,
-so a fully-qualified `nostream_storage::…` call with no `use` line is classified like an
-import. The rule is the path, not the call: `let walk = nostream_config::validate_document;` is
-an occurrence, a turbofish after it does not end the match, and a longer identifier
-(`validate_documents`, `validate_document_and_fit`) is not a match. Comments and string
-literals are blanked, so a mention there neither fails nor satisfies anything. One entry covers
-one path, by segment prefix, so the walk's module-qualified spelling is a second entry rather
-than a wider first one (D53).
+`::`-joined path expression outside `use` statements, with whitespace — a newline included —
+allowed around each `::`, raw identifiers normalised by stripping `r#` before comparison,
+and the same identifier class (`char::is_alphanumeric` or `_`) bounding every segment. Each
+`use` statement's character span is skipped by the expression scan because its expanded item
+paths are already classified by the import scan: `use nostream_config::settings::{Worker};`
+is covered by the item entry `nostream_config::settings::Worker` rather than failing as the
+bare group prefix `nostream_config::settings`, while an undeclared grouped item still fails
+the import scan. Deny keeps every root and resolves an `extern crate nostream_config as nc;`
+binding so `nc::validate_document` is the denied path, scoped to the enclosing brace block
+so a nested module's alias cannot erase a direct outer match; capability keeps only layer
+roots and pairs the expression scan with the expanded-import scan, so a fully-qualified
+`nostream_storage::…` call with no `use` line is classified like an import. Line text is
+looked up only when a failure or match is reported, never per identifier, so the crate-wide
+scan stays linear in each file's size. The rule is the path, not the call: `let walk =
+nostream_config::validate_document;` is an occurrence, a turbofish after it does not end
+the match, and a longer identifier (`validate_documents`, `validate_document_and_fit`) is
+not a match. Comments and string literals are blanked, so a mention there neither fails nor
+satisfies anything. One entry covers one path, by segment prefix, so the walk's
+module-qualified spelling is a second entry rather than a wider first one (D53).
 
 The failure is `Failure::Check` (exit 1) carrying the forbidden path, `file:line`, the trimmed
 source line and the declared message; the first occurrence wins, ordered by file path then
