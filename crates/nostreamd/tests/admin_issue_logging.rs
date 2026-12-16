@@ -18,6 +18,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::extract::FromRequestParts;
+use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse;
+use nostream_admin::controllers::request_context::{RequestDocument, RequestSettings};
+use nostream_admin::controllers::with_admin_controller_request_handler::HandlerError;
 use nostream_admin::state::{AdminState, AdminStateConfig, GrafanaSettings};
 use nostream_core::clock::TestClock;
 use nostream_core::nip05::Nip05Fetch;
@@ -210,4 +215,113 @@ async fn a_broken_defaults_file_still_returns_an_error() {
         !message.chars().any(char::is_control),
         "no raw control character: {message:?}"
     );
+}
+
+const CONTROL_TEXT: &str = "cfg\n\u{1b}[31m\u{202e}";
+
+/// A config directory whose own name carries a newline, ESC and a bidi override, with a
+/// directory where `settings.yaml` belongs, so every settings read fails with a `ConfigError`
+/// whose path carries the operator's bytes (#1536).
+fn failing_settings_state(root: &std::path::Path) -> Arc<AdminState> {
+    let config_dir = root.join(CONTROL_TEXT);
+    fs::create_dir_all(config_dir.join("settings.yaml")).expect("the settings.yaml directory");
+    Arc::new(state_over(
+        &config_dir,
+        workspace_root().join("resources/default-settings.yaml"),
+    ))
+}
+
+fn capture_warn(base: bool) -> (Buffer, tracing::subscriber::DefaultGuard) {
+    let buffer = Buffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_max_level(if base {
+            tracing::Level::ERROR
+        } else {
+            tracing::Level::WARN
+        })
+        .with_ansi(false)
+        .finish();
+    (buffer, tracing::subscriber::set_default(subscriber))
+}
+
+fn assert_one_escaped_line(captured: &str) -> String {
+    let lines: Vec<&str> = captured.lines().collect();
+    assert_eq!(lines.len(), 1, "one event, one line: {captured:?}");
+    let line = lines[0].to_owned();
+    assert!(line.contains("cfg\\n"), "the newline is escaped: {line:?}");
+    assert!(
+        !line.contains("cfg\\\\n"),
+        "the escape is not doubled: {line:?}"
+    );
+    assert!(line.contains("\\u{1b}"), "the ESC is escaped: {line:?}");
+    assert!(
+        line.contains("\\u{202e}"),
+        "the bidi override is escaped: {line:?}"
+    );
+    assert!(
+        !line.chars().any(char::is_control),
+        "no raw control character: {line:?}"
+    );
+    assert!(!line.contains('\u{202e}'), "no raw bidi override: {line:?}");
+    line
+}
+
+/// The four `AdminError` log writers escape the settings error once: `path_prefix`'s warning
+/// (`state.rs`) and the handler, `RequestSettings` and `RequestDocument` writers (#1536).
+#[tokio::test]
+async fn the_admin_error_writers_escape_a_control_byte_through_settings() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let state = failing_settings_state(directory.path());
+
+    let (buffer, guard) = capture_warn(false);
+    let prefix = state.path_prefix();
+    drop(guard);
+    assert!(prefix.is_empty(), "the fallback prefix is empty");
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("utf-8");
+    let line = assert_one_escaped_line(&captured);
+    assert!(
+        line.contains("fell back to an empty path prefix"),
+        "the path_prefix writer's message is kept: {line:?}"
+    );
+
+    let (buffer, guard) = capture_warn(false);
+    let mut parts = Request::builder()
+        .uri("/admin/dashboard")
+        .body(())
+        .expect("a request")
+        .into_parts()
+        .0;
+    let rejected = RequestSettings::from_request_parts(&mut parts, &state)
+        .await
+        .err()
+        .expect("the settings read fails");
+    drop(guard);
+    assert_eq!(rejected.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("utf-8");
+    assert_one_escaped_line(&captured);
+
+    let (buffer, guard) = capture_warn(false);
+    let mut parts = Request::builder()
+        .uri("/admin/settings")
+        .body(())
+        .expect("a request")
+        .into_parts()
+        .0;
+    let rejected = RequestDocument::from_request_parts(&mut parts, &state)
+        .await
+        .err()
+        .expect("the settings read fails");
+    drop(guard);
+    assert_eq!(rejected.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("utf-8");
+    assert_one_escaped_line(&captured);
+
+    let error = state.settings().expect_err("the settings read fails");
+    let (buffer, guard) = capture_warn(true);
+    let response = HandlerError(error).into_response();
+    drop(guard);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let captured = String::from_utf8(buffer.0.lock().unwrap().clone()).expect("utf-8");
+    assert_one_escaped_line(&captured);
 }

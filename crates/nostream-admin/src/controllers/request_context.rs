@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use nostream_config::Settings;
 
 use crate::controllers::with_admin_controller_request_handler::error_message;
+use crate::error::EscapedAdminError;
 use crate::state::AdminState;
 
 /// The typed settings for one request (D8: read per request, not cached across requests).
@@ -39,7 +40,10 @@ impl FromRequestParts<Arc<AdminState>> for RequestSettings {
             return Ok(cached.clone());
         }
         let settings = state.settings().map_err(|error| {
-            tracing::error!(error = %error, "the admin surface could not read the settings");
+            tracing::error!(
+                error = %EscapedAdminError(&error),
+                "the admin surface could not read the settings"
+            );
             error_message(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
         })?;
         let loaded = Self(Arc::new(settings));
@@ -59,7 +63,10 @@ impl FromRequestParts<Arc<AdminState>> for RequestDocument {
             return Ok(cached.clone());
         }
         let (merged, defaults) = state.merged_document().map_err(|error| {
-            tracing::error!(error = %error, "the admin surface could not read the settings");
+            tracing::error!(
+                error = %EscapedAdminError(&error),
+                "the admin surface could not read the settings"
+            );
             error_message(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
         })?;
         crate::state::log_validation(&merged, &defaults);

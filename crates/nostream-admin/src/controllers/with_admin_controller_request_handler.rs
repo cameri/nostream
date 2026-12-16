@@ -7,7 +7,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use crate::error::AdminError;
+use crate::error::{AdminError, EscapedAdminError};
 
 /// A controller failure, rendered as the capture's 500.
 #[derive(Debug)]
@@ -33,7 +33,10 @@ impl From<nostream_storage::StorageError> for HandlerError {
 
 impl IntoResponse for HandlerError {
     fn into_response(self) -> Response {
-        tracing::error!(error = %self.0, "admin request failed");
+        tracing::error!(
+            error = %EscapedAdminError(&self.0),
+            "admin request failed"
+        );
         error_message(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
     }
 }
