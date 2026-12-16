@@ -470,6 +470,40 @@ async fn the_handler_scales_difficulty_above_floor_as_accepted_events_arrive() {
 }
 
 #[tokio::test]
+async fn the_pow_gate_reads_the_rate_at_the_configured_period() {
+    let configured = settings_with(event_limits(EventLimits {
+        pow: Some(AdaptivePowSettings {
+            enabled: true,
+            floor_bits: 0,
+            ceiling_bits: 16,
+            target_events_per_second: 0.5,
+            period_ms: 1_000,
+            wot_thresholds: None,
+        }),
+        ..Default::default()
+    }));
+    let server = start(Fixture::new(configured)).await;
+
+    let first = signed_event(&CLIENT_SECRET, 1, vec![], "first", NOW_SECS);
+    assert_eq!(
+        send_event(&server, &first).await,
+        format!(r#"["OK","{}",true,""]"#, first.id),
+        "first event with 0 difficulty is accepted at the zero floor"
+    );
+
+    // The accepted event advanced context.pow. At target_events_per_second = 0.5 and
+    // period_ms = 1_000, one event yields ln(2) ~0.693 ev/s (> 0.5 target), scaling
+    // required difficulty to 7.
+    let second = signed_event(&CLIENT_SECRET, 1, vec![], "second", NOW_SECS);
+    let frame = send_event(&server, &second).await;
+    let observed = nostream_core::pow::leading_zero_bits(second.id.as_bytes());
+    assert!(
+        frame.ends_with(&format!(r#"false,"pow: difficulty {observed}<7"]"#)),
+        "second event is rejected because the rate at its period raised required difficulty above floor: {frame}"
+    );
+}
+
+#[tokio::test]
 async fn pubkey_whitelist_and_blacklist_block() {
     use nostream_core::SettingsPubkey;
 
