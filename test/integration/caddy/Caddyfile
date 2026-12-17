@@ -1,0 +1,11 @@
+{
+	# Only the relay under test talks to this server, so there is nothing to redirect and no trust store to update.
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+# Caddy issues these names from its own CA. The `tests` service trusts that CA through NODE_EXTRA_CA_CERTS.
+nip05.test, other.test {
+	tls internal
+	reverse_proxy wiremock:8080
+}
