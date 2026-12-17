@@ -6,7 +6,8 @@
 //! publish the list itself. This loop reads the same store, derives the member set, and signs
 //! and stores the list when its tags differ from the stored ones — the guard
 //! (`crates/nostream-relay/src/nip43_membership.rs`, ADR 0031 D33/D34) decides whether a tick
-//! writes, so an unchanged set costs one scan and one point read.
+//! writes. The publisher reuses the derived set while the users revision holds, so an
+//! unchanged revision costs no scan, while a moved revision rescans once before the guard runs.
 //!
 //! The first tick is one interval after start: a restart publishes nothing by itself, matching
 //! the capture's absence of a boot publish.
