@@ -846,6 +846,7 @@ struct ScopedImport {
 struct Scope {
     parent: Option<usize>,
     module: bool,
+    associated_items: bool,
     /// Index in `Paths::imports`, or `None` for a local item hiding an outer import.
     bindings: BTreeMap<String, Option<usize>>,
 }
@@ -960,6 +961,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
         let mut scope = found.scopes.len();
         found.scopes.push(Scope::default());
         let mut module_body = None;
+        let mut associated_items = false;
 
         while index < characters.len() {
             while statement_index < statements.len() && statements[statement_index].end < index {
@@ -998,6 +1000,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 found.scopes.push(Scope {
                     parent: Some(scope),
                     module: module_body == Some(index),
+                    associated_items: std::mem::take(&mut associated_items),
                     ..Scope::default()
                 });
                 scope = found.scopes.len() - 1;
@@ -1018,16 +1021,28 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
             };
 
             let keyword = path[0].as_str();
+            if keyword == "impl" && keyword_at(&characters, index, "impl") {
+                // An `impl Trait` parameter or return type does not start an impl block.
+                let before = before_whitespace(&characters, index);
+                associated_items = matches!(
+                    characters[..before].last(),
+                    None | Some('{' | '}' | ';' | ']')
+                ) || identifier_ends_at(&characters, before, "unsafe");
+            }
             if matches!(
                 keyword,
                 "mod" | "struct" | "enum" | "union" | "type" | "trait"
             ) && keyword_at(&characters, index, keyword)
+                // An associated type is named through `Self`, never a bare name.
+                && !(keyword == "type" && found.scopes[scope].associated_items)
                 && let Some((name, after)) =
                     parse_segment(&characters, skip_whitespace(&characters, end))
             {
                 found.scopes[scope].bindings.insert(name, None);
                 if keyword == "mod" {
                     module_body = Some(skip_whitespace(&characters, after));
+                } else if keyword == "trait" {
+                    associated_items = true;
                 }
             }
             found.expressions.push(PathExpression {

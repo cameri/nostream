@@ -159,7 +159,8 @@ For #1538, the same scan already catches a grouped import inside a one-line bloc
 `use std::*;` alone does not import `write`. With `use std::fs;` or `use std::fs as disk;`,
 the check reports the line naming `fs::write` or `disk::write` and permits `fs::read`.
 Bindings apply throughout their block. A closer import, local type or module hides an
-outer import. Unqualified lookup stops at the enclosing module. A leading `self`, `super`
+outer import. An associated type such as `Self::Disk` leaves a bare `Disk` in scope.
+Unqualified lookup stops at the enclosing module. A leading `self`, `super`
 or `crate` selects a module before lookup, so `use self::fs::*;` also imports the denied
 item when the module imports `std::fs`. The scan treats each source file as its own root.
 It does not resolve re-exports across files or infer names from ancestor globs.
