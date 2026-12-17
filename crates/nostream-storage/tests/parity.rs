@@ -645,11 +645,23 @@ async fn the_users_revision_advances_on_writes_and_holds_on_reads() {
         .single()
         .expect("a fixture instant");
 
-    let start = backend.users_revision().await.unwrap();
-    backend.find_admitted_pubkeys(10).await.unwrap();
-    backend.find_by_pubkey(&pubkey).await.unwrap();
+    let start = backend
+        .users_revision()
+        .await
+        .expect("the revision is readable before any write");
+    backend
+        .find_admitted_pubkeys(10)
+        .await
+        .expect("the admitted-set scan succeeds");
+    backend
+        .find_by_pubkey(&pubkey)
+        .await
+        .expect("the absent user read succeeds");
     assert_eq!(
-        backend.users_revision().await.unwrap(),
+        backend
+            .users_revision()
+            .await
+            .expect("the revision is readable after the reads"),
         start,
         "reads leave the revision alone"
     );
@@ -658,32 +670,62 @@ async fn the_users_revision_advances_on_writes_and_holds_on_reads() {
         .admit_user(&pubkey, admitted_at)
         .await
         .expect("the admission");
-    let admitted = backend.users_revision().await.unwrap();
+    let admitted = backend
+        .users_revision()
+        .await
+        .expect("the revision is readable after the admission");
     assert!(admitted > start, "an admission advances the revision");
 
-    backend.find_admitted_pubkeys(10).await.unwrap();
-    backend.find_by_pubkey(&pubkey).await.unwrap();
+    backend
+        .find_admitted_pubkeys(10)
+        .await
+        .expect("the admitted-set scan succeeds after the admission");
+    backend
+        .find_by_pubkey(&pubkey)
+        .await
+        .expect("the admitted user read succeeds");
     assert_eq!(
-        backend.users_revision().await.unwrap(),
+        backend
+            .users_revision()
+            .await
+            .expect("the revision is readable after the post-admission reads"),
         admitted,
         "reads after the admission hold the revision"
     );
 
-    backend.set_vanished(&pubkey, true).await.unwrap();
-    let vanished = backend.users_revision().await.unwrap();
+    backend
+        .set_vanished(&pubkey, true)
+        .await
+        .expect("the vanish write succeeds");
+    let vanished = backend
+        .users_revision()
+        .await
+        .expect("the revision is readable after the vanish write");
     assert!(vanished > admitted, "a vanish write advances the revision");
 
-    backend.revoke_admission(&pubkey).await.unwrap();
-    let revoked = backend.users_revision().await.unwrap();
+    backend
+        .revoke_admission(&pubkey)
+        .await
+        .expect("the revoke succeeds");
+    let revoked = backend
+        .users_revision()
+        .await
+        .expect("the revision is readable after the revoke");
     assert!(revoked > vanished, "a revoke advances the revision");
 
     assert_eq!(
-        backend.revoke_admission(&missing).await.unwrap(),
+        backend
+            .revoke_admission(&missing)
+            .await
+            .expect("the absent revoke succeeds"),
         0,
         "an absent revoke writes no row"
     );
     assert_eq!(
-        backend.users_revision().await.unwrap(),
+        backend
+            .users_revision()
+            .await
+            .expect("the revision is readable after the absent revoke"),
         revoked,
         "an absent revoke advances nothing"
     );
@@ -698,9 +740,13 @@ async fn the_users_revision_advances_on_writes_and_holds_on_reads() {
         },
     )
     .await
-    .unwrap();
+    .expect("the upsert succeeds");
     assert!(
-        backend.users_revision().await.unwrap() > revoked,
+        backend
+            .users_revision()
+            .await
+            .expect("the revision is readable after the upsert")
+            > revoked,
         "an upsert advances the revision"
     );
 
