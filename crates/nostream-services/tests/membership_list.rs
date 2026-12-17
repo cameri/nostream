@@ -425,6 +425,78 @@ async fn a_changed_stored_list_is_republished_while_the_revision_holds() {
 }
 
 #[tokio::test]
+async fn a_deleted_stored_list_is_republished_while_the_revision_holds() {
+    let mut fixture = fixture(Some(true), true);
+    let admitted = testing::pubkey(0x44);
+    admit(&fixture, &admitted).await;
+    seed(&fixture, &[admitted]).await;
+    let seeded = slot(&fixture).await.expect("the seeded slot");
+
+    let (_worker, shutdown, task) = start(&fixture, Duration::from_millis(10));
+
+    let first_scan = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if !fixture.users.admitted_queries().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(first_scan.is_ok(), "the first tick scans once");
+
+    assert_eq!(
+        fixture
+            .events
+            .delete_by_pubkey_and_ids(&fixture.relay_pubkey, &[seeded.event_id])
+            .await
+            .expect("the soft delete"),
+        1
+    );
+
+    let repaired = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(item) = slot(&fixture).await
+                && item.event_id != seeded.event_id
+            {
+                return item;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the deleted list is republished within the bounded wait");
+    assert_eq!(repaired.created_at, NOW_SECS + 1);
+    assert_eq!(
+        fixture.users.admitted_queries(),
+        vec![10_001],
+        "the deleted-list repair used the cached admitted set, not a new scan"
+    );
+    let stored = EventRepository::find_stored(fixture.events.as_ref(), &repaired.event_id)
+        .await
+        .expect("the row")
+        .expect("a row");
+    assert_eq!(stored.deleted_at, None, "the new row is live");
+    assert_eq!(
+        stored.event.tags,
+        vec![
+            vec!["-".to_owned()],
+            vec!["member".to_owned(), admitted.to_string()],
+        ]
+    );
+    let frame = tokio::time::timeout(Duration::from_secs(1), fixture.receiver.recv())
+        .await
+        .expect("a frame within the bounded wait")
+        .expect("the frame");
+    assert_eq!(frame.event().id, repaired.event_id);
+
+    shutdown.begin_draining();
+    let _ = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("the worker stops");
+}
+
+#[tokio::test]
 async fn the_worker_stops_on_the_drain() {
     let fixture = fixture(Some(true), true);
     let (_worker, shutdown, task) = start(

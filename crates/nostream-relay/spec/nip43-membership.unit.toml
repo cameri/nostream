@@ -243,6 +243,14 @@ when = "the stored list is replaced with one naming an unadmitted key"
 then = "the next tick republishes the canonical list from the cached admitted set without a new users scan"
 
 [[story]]
+name = "a_deleted_stored_list_is_republished_while_the_revision_holds"
+target = "membership_list"
+test = "a_deleted_stored_list_is_republished_while_the_revision_holds"
+given = "a canonical stored list and an unchanged users revision"
+when = "the stored list row is soft-deleted"
+then = "the next tick writes a live canonical list from the cached admitted set without a new users scan"
+
+[[story]]
 name = "the_daemon_registers_the_membership_list_reconciler"
 target = "nostreamd"
 test = "workers::tests::spawn_workers_registers_the_membership_list_reconciler"
