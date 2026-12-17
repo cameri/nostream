@@ -365,6 +365,11 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
             2,
         ),
         ("use std::fs as disk;\nfn f() { let w = disk::r#write; }", 2),
+        ("use std::fs as disk;\nuse disk::write as disk;", 2),
+        (
+            "fn f() { use disk::write as disk;\nuse std::fs as disk; }",
+            1,
+        ),
         (
             "use std::fs as disk; fn f() { use core::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
             2,
@@ -447,6 +452,7 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         "use std::fs as Disk; struct S<Disk: Source>(Disk::write);",
         "use std::fs as Disk; trait T { fn f<Disk: Source>(_: Disk::write); }",
         "use std::fs as disk; fn f() { use std::fmt as disk; let _ = disk::write; }",
+        "use std::fmt as disk; use disk::write as disk;",
         "#[cfg(unix)] use std::fmt as disk; #[cfg(not(unix))] use core::fmt as disk; use disk::write;",
         "fn f() { use std::fs; self::fs::write(); }",
         "use std::fs; mod child { use self::fs::*; mod fs {} }",

@@ -552,12 +552,12 @@ fn check_denials(unit: &Unit, sources: &[SourceFile], mut paths: Paths) -> Resul
     let mut found = Vec::new();
 
     for deny in &unit.deny {
-        for item in &paths.imports {
+        for (index, item) in paths.imports.iter().enumerate() {
             let import = &item.import;
             if paths.denied(
                 &import.path,
                 item.scope,
-                item.glob,
+                Some(index),
                 &externs[import.file.as_path()],
                 &deny.path,
             ) {
@@ -575,7 +575,7 @@ fn check_denials(unit: &Unit, sources: &[SourceFile], mut paths: Paths) -> Resul
             if paths.denied(
                 &expression.path,
                 expression.scope,
-                false,
+                None,
                 &externs[expression.file.as_path()],
                 &deny.path,
             ) {
@@ -874,6 +874,7 @@ impl Paths {
         &self,
         mut scope: usize,
         mut path: &'a [String],
+        seen: &[usize],
     ) -> Option<(&[usize], &'a [String])> {
         match path.first()?.as_str() {
             "self" => {
@@ -898,7 +899,11 @@ impl Paths {
         let (name, suffix) = path.split_first()?;
         loop {
             let current = &self.scopes[scope];
-            if let Some(indices) = current.bindings.get(name) {
+            // Skip the import being resolved, keeping other bindings of the
+            // same name. A local type still stops the search.
+            if let Some(indices) = current.bindings.get(name)
+                && (indices.is_empty() || indices.iter().any(|index| !seen.contains(index)))
+            {
                 return Some((indices, suffix));
             }
             if current.module {
@@ -914,22 +919,18 @@ impl Paths {
         &self,
         path: &[String],
         scope: Option<usize>,
+        origin: Option<usize>,
         matches: impl Fn(&[String], Option<&[usize]>) -> bool,
     ) -> bool {
-        let mut pending = vec![(Cow::Borrowed(path), scope, Vec::new())];
+        let mut pending = vec![(
+            Cow::Borrowed(path),
+            scope,
+            origin.into_iter().collect::<Vec<_>>(),
+        )];
         let mut expanded = BTreeSet::new();
         while let Some((path, scope, seen)) = pending.pop() {
-            let binding = scope.and_then(|scope| self.binding(scope, &path));
-            // A cycle (including a self-import) ends at an unresolved local
-            // name, not a known standard-library export.
-            let candidates = binding.map(|(indices, _)| {
-                if indices.iter().all(|index| seen.contains(index)) {
-                    &[][..]
-                } else {
-                    indices
-                }
-            });
-            if matches(&path, candidates) {
+            let binding = scope.and_then(|scope| self.binding(scope, &path, &seen));
+            if matches(&path, binding.map(|(indices, _)| indices)) {
                 return true;
             }
             if let Some((indices, suffix)) = binding {
@@ -960,10 +961,12 @@ impl Paths {
             let keep: Vec<bool> = self
                 .imports
                 .iter()
-                .map(|item| {
+                .enumerate()
+                .map(|(index, item)| {
                     self.any_path(
                         &item.import.path,
                         item.scope,
+                        Some(index),
                         |path, binding| match binding {
                             Some(indices) => indices.is_empty(),
                             None => !imports::outside_type_namespace(path),
@@ -996,10 +999,11 @@ impl Paths {
         &self,
         path: &[String],
         scope: Option<usize>,
-        glob: bool,
+        origin: Option<usize>,
         externs: &BTreeMap<String, String>,
         entry: &str,
     ) -> bool {
+        let glob = origin.is_some_and(|index| self.imports[index].glob);
         let matches = |path: &[String]| {
             let resolved = resolve_extern_path(path, externs);
             path_starts_with(&resolved, entry)
@@ -1012,7 +1016,7 @@ impl Paths {
         if path.len() < 2 && !glob {
             return matches(path);
         }
-        self.any_path(path, scope, |path, _| matches(path))
+        self.any_path(path, scope, origin, |path, _| matches(path))
     }
 }
 
@@ -1041,16 +1045,6 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 && index <= statement.end
             {
                 for item in imports::expand(&statement.body) {
-                    // In `use core::write as core`, the root must resolve
-                    // outside the binding that the import itself introduces.
-                    let lookup = if item.absolute {
-                        None
-                    } else if item.binding.as_ref() == item.path.first() {
-                        let current = &found.scopes[scope];
-                        current.parent.filter(|_| !current.module)
-                    } else {
-                        Some(scope)
-                    };
                     if let Some(name) = &item.binding
                         && name != "_"
                     {
@@ -1068,7 +1062,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                             layer: layer_of(&item.path[0]),
                             path: item.path,
                         },
-                        scope: lookup,
+                        scope: (!item.absolute).then_some(scope),
                         glob: item.binding.is_none(),
                     });
                 }
