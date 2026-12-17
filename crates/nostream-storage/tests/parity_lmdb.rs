@@ -2711,3 +2711,26 @@ async fn peering_payments_match_the_postgres_ledger_contract() {
     let (_directory, backend) = open_store().await;
     common::assert_peering_payment_ledger(&backend).await;
 }
+
+#[tokio::test]
+async fn peering_payments_lock_by_peer_is_not_implemented_without_transactions() {
+    use nostream_core::Pubkey;
+    use nostream_storage::repositories::PeeringPaymentRepository;
+
+    let (_directory, backend) = open_store().await;
+    let peer = Pubkey::from_byte_array([61; 32]);
+    backend.ensure_row(&peer).await.expect("ensure_row");
+    let error = backend
+        .lock_by_peer(&peer)
+        .await
+        .expect_err("LMDB cannot hold a row lock across calls");
+    assert!(
+        matches!(
+            error,
+            nostream_storage::StorageError::NotImplemented {
+                module: "lmdb::peering_payments::lock_by_peer"
+            }
+        ),
+        "unexpected error: {error:?}"
+    );
+}

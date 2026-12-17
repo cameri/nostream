@@ -1274,6 +1274,93 @@ pub async fn assert_peering_payment_ledger(repo: &dyn PeeringPaymentRepository) 
         ]
     );
 
+    // Saving moves an active row's sweep entry: moving period_end drops the old key, and
+    // leaving the sweep or marking lapsed drops the new key.
+    let moved_peer = Pubkey::from_byte_array([73; 32]);
+    let mut moved = repo
+        .find_by_peer(&moved_peer)
+        .await
+        .expect("find_by_peer")
+        .expect("the paging row exists");
+    moved.period_end = Some(t3);
+    repo.save(&moved).await.expect("move period_end to t3");
+
+    let ended_at_t2: Vec<Pubkey> = repo
+        .find_period_ended(t2, 10, None)
+        .await
+        .expect("find_period_ended after period_end move")
+        .iter()
+        .map(|row| row.peer_pubkey)
+        .collect();
+    assert_eq!(
+        ended_at_t2,
+        vec![
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32])
+        ],
+        "the moved row is absent from the earlier sweep"
+    );
+    let due_at_t3: Vec<Pubkey> = repo
+        .find_due_for_renewal(t3, 10, None)
+        .await
+        .expect("find_due_for_renewal after period_end move")
+        .iter()
+        .map(|row| row.peer_pubkey)
+        .collect();
+    assert_eq!(
+        due_at_t3,
+        vec![
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32]),
+            Pubkey::from_byte_array([73; 32]),
+            Pubkey::from_byte_array([74; 32])
+        ],
+        "the moved row appears once at its new period_end"
+    );
+
+    moved.status = PeeringPaymentStatus::Lapsed;
+    repo.save(&moved).await.expect("lapse the moved row");
+    let due_after_lapse: Vec<Pubkey> = repo
+        .find_due_for_renewal(t3, 10, None)
+        .await
+        .expect("find_due_for_renewal after lapse")
+        .iter()
+        .map(|row| row.peer_pubkey)
+        .collect();
+    assert_eq!(
+        due_after_lapse,
+        vec![
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32]),
+            Pubkey::from_byte_array([74; 32])
+        ],
+        "a lapsed row leaves the sweep"
+    );
+
+    let cleared_peer = Pubkey::from_byte_array([74; 32]);
+    let mut cleared = repo
+        .find_by_peer(&cleared_peer)
+        .await
+        .expect("find_by_peer")
+        .expect("the active row exists");
+    cleared.period_end = None;
+    repo.save(&cleared).await.expect("clear period_end");
+    let ended_after_clear: Vec<Pubkey> = repo
+        .find_period_ended(t3, 10, None)
+        .await
+        .expect("find_period_ended after clearing period_end")
+        .iter()
+        .map(|row| row.peer_pubkey)
+        .collect();
+    assert_eq!(
+        ended_after_clear,
+        vec![
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32])
+        ],
+        "clearing period_end removes the row from the sweep"
+    );
+
     // list returns only seller-side rows, ordered by peer pubkey.
     let listed = repo.list().await.expect("list");
     assert!(

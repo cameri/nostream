@@ -117,16 +117,6 @@ pub(crate) fn ensure_row(
     Ok(())
 }
 
-/// `lockByPeer`: LMDB has a single writer, so the seller row a subsequent write updates is
-/// read without a second writer able to interleave.
-pub(crate) fn lock_by_peer(
-    txn: &RoTxn<'_>,
-    databases: &Databases,
-    pubkey: &Pubkey,
-) -> Result<Option<PeeringPayment>, StorageError> {
-    find_by_peer(txn, databases, pubkey)
-}
-
 /// `save`: updates the mutable billing state of the existing row and moves its sweep entry.
 pub(crate) fn save(
     txn: &mut RwTxn<'_>,

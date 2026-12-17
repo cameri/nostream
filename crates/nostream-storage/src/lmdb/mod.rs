@@ -913,11 +913,16 @@ impl PeeringPaymentRepository for LmdbBackend {
         })
     }
 
-    fn lock_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>> {
+    /// LMDB has no transaction spanning calls (ADR 0011, D3), so a row cannot stay locked
+    /// across a later `save`; callers that need lock-and-update use a `PostgresTransaction`.
+    fn lock_by_peer<'a>(
+        &'a self,
+        _pubkey: &'a Pubkey,
+    ) -> StorageFuture<'a, Option<PeeringPayment>> {
         Box::pin(async move {
-            let pubkey = *pubkey;
-            self.read(move |txn, databases| peering_payments::lock_by_peer(txn, databases, &pubkey))
-                .await
+            Err(StorageError::NotImplemented {
+                module: "lmdb::peering_payments::lock_by_peer",
+            })
         })
     }
 
