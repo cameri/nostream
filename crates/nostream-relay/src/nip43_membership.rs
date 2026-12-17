@@ -9,6 +9,8 @@
 //! A revoke written by a process that holds no key — the `--mcp-stdio` sidecar — cannot publish
 //! it, so the daemon also reconciles the list once per interval
 //! (`crates/nostream-services/src/workers/membership_list.rs`); the worker is the only timer.
+//! The publisher keeps the derived set beside the users revision it read, so a reconcile tick
+//! whose revision has not moved pays the stored-list comparison without re-scanning the users.
 
 use std::sync::Arc;
 
@@ -53,7 +55,9 @@ enum RelaySelf {
 
 /// The publisher as a value, so a process that holds no [`HandlerContext`] — the payments
 /// service, the daemon's reconcile worker — can carry it. It holds the same six collaborators
-/// the context supplies and applies the same rules.
+/// the context supplies and applies the same rules. A publisher that is kept across ticks
+/// remembers the admitted set with the users revision it came from; a fresh publisher scans
+/// once.
 pub struct MembershipListPublisher {
     settings: Arc<Settings>,
     clock: Arc<dyn Clock>,
@@ -61,6 +65,9 @@ pub struct MembershipListPublisher {
     users: Arc<dyn UserRepository>,
     keys: Arc<RelayKeySource>,
     broadcast: broadcast::Sender<Arc<PublishedEvent>>,
+    /// The last derived admitted set and the users revision it came from, so a tick whose
+    /// revision did not move skips the users scan.
+    cached_members: std::sync::Mutex<Option<(u64, Vec<Pubkey>)>>,
 }
 
 impl MembershipListPublisher {
@@ -80,7 +87,47 @@ impl MembershipListPublisher {
             users,
             keys,
             broadcast,
+            cached_members: std::sync::Mutex::new(None),
         }
+    }
+
+    /// The derived admitted set, reused while the users revision holds and re-scanned when it
+    /// moves. A revision read that fails warns and scans, because the read only decides
+    /// whether the scan can be skipped and must never block a membership change.
+    async fn admitted_members(&self) -> Result<Vec<Pubkey>, String> {
+        let revision = match self.users.users_revision().await {
+            Ok(revision) => Some(revision),
+            Err(error) => {
+                warn!("unable to read the users revision: {error}");
+                None
+            }
+        };
+
+        if let Some(revision) = revision {
+            let cached = self
+                .cached_members
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((cached_revision, members)) = cached.as_ref()
+                && *cached_revision == revision
+            {
+                return Ok(members.clone());
+            }
+        }
+
+        let members = self
+            .users
+            .find_admitted_pubkeys(QUERY_LIMIT)
+            .await
+            .map_err(|error| error.to_string())?;
+        if let Some(revision) = revision {
+            *self
+                .cached_members
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some((revision, members.clone()));
+        }
+        Ok(members)
     }
 
     /// Publishes the membership list when the settings ask for it, and does nothing otherwise.
@@ -124,7 +171,7 @@ impl MembershipListPublisher {
         // read-modify-write so the later of two publishes sees the earlier one's row.
         let _guard = PUBLISH_LOCK.lock().await;
 
-        let members = match self.users.find_admitted_pubkeys(QUERY_LIMIT).await {
+        let members = match self.admitted_members().await {
             Ok(members) => members,
             Err(error) => {
                 warn!("unable to publish the membership list: {error}");

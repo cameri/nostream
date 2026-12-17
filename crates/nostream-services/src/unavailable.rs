@@ -246,6 +246,10 @@ impl UserRepository for UnavailableUserRepository {
     ) -> StoreFuture<'a, Vec<nostream_core::Pubkey>> {
         Box::pin(async { Err(unavailable()) })
     }
+
+    fn users_revision<'a>(&'a self) -> StoreFuture<'a, u64> {
+        Box::pin(async { Err(unavailable()) })
+    }
 }
 
 /// The invoice store.

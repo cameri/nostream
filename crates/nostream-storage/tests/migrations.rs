@@ -1,4 +1,4 @@
-//! The schema contract: the 40 sqlx migrations apply cleanly from empty, are idempotent, and
+//! The schema contract: the 41 sqlx migrations apply cleanly from empty, are idempotent, and
 //! produce the same `public` catalogue as the capture's knex migrations.
 //!
 //! Run with `--ignored` and `PARITY_ADMIN_URL` set (for example
@@ -25,7 +25,7 @@ use nostream_storage::repositories::{EventRecord, EventRepository};
 const RUST_DATABASE: &str = "nostream_parity_rust";
 const CUCUMBER_DATABASE: &str = "nostream_parity_cucumber";
 const UPGRADE_DATABASE: &str = "nostream_parity_upgrade";
-const EXPECTED_MIGRATIONS: i64 = 40;
+const EXPECTED_MIGRATIONS: i64 = 41;
 
 fn admin_url() -> String {
     std::env::var("PARITY_ADMIN_URL").expect(

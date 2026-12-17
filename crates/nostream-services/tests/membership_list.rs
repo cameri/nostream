@@ -264,6 +264,239 @@ async fn the_first_tick_waits_one_interval() {
 }
 
 #[tokio::test]
+async fn an_unchanged_revision_tick_does_not_rescan_and_a_user_change_republishes() {
+    let mut fixture = fixture(Some(true), true);
+    let admitted = testing::pubkey(0x44);
+    let revoked = testing::pubkey(0x55);
+    admit(&fixture, &admitted).await;
+    seed(&fixture, &[admitted]).await;
+    let seeded = slot(&fixture).await.expect("the seeded slot");
+
+    let (_worker, shutdown, task) = start(&fixture, Duration::from_millis(10));
+
+    let first_scan = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if !fixture.users.admitted_queries().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(first_scan.is_ok(), "the first tick scans once");
+    assert_eq!(fixture.users.admitted_queries(), vec![10_001]);
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        fixture.users.admitted_queries(),
+        vec![10_001],
+        "unchanged-revision ticks do not re-read the users rows"
+    );
+    let unchanged = slot(&fixture).await.expect("the slot");
+    assert_eq!(unchanged.event_id, seeded.event_id);
+    assert!(matches!(
+        fixture.receiver.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+
+    admit(&fixture, &revoked).await;
+    let moved = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if slot(&fixture)
+                .await
+                .is_some_and(|item| item.event_id != seeded.event_id)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        moved.is_ok(),
+        "the changed user set is published within the bounded wait"
+    );
+    assert_eq!(
+        fixture.users.admitted_queries(),
+        vec![10_001, 10_001],
+        "the user change caused one new scan"
+    );
+
+    let published = slot(&fixture).await.expect("the slot");
+    assert_eq!(published.created_at, NOW_SECS + 1);
+    let stored = EventRepository::find_stored(fixture.events.as_ref(), &published.event_id)
+        .await
+        .expect("the row")
+        .expect("a row");
+    assert_eq!(
+        stored.event.tags,
+        vec![
+            vec!["-".to_owned()],
+            vec!["member".to_owned(), admitted.to_string()],
+            vec!["member".to_owned(), revoked.to_string()],
+        ]
+    );
+    let frame = tokio::time::timeout(Duration::from_secs(1), fixture.receiver.recv())
+        .await
+        .expect("a frame within the bounded wait")
+        .expect("the frame");
+    assert_eq!(frame.event().id, published.event_id);
+
+    shutdown.begin_draining();
+    let _ = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("the worker stops");
+}
+
+#[tokio::test]
+async fn a_changed_stored_list_is_republished_while_the_revision_holds() {
+    let mut fixture = fixture(Some(true), true);
+    let admitted = testing::pubkey(0x44);
+    let foreign = testing::pubkey(0x55);
+    admit(&fixture, &admitted).await;
+    seed(&fixture, &[admitted]).await;
+
+    let (_worker, shutdown, task) = start(&fixture, Duration::from_millis(10));
+
+    let first_scan = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if !fixture.users.admitted_queries().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(first_scan.is_ok(), "the first tick scans once");
+
+    // Replace the stored list with one naming a key the admitted set does not, while leaving
+    // the users rows untouched so the revision holds.
+    let foreign_event =
+        build_membership_list_event(&fixture.secret_key, &[admitted, foreign], NOW_SECS + 1)
+            .expect("the foreign list");
+    EventRepository::create(
+        fixture.events.as_ref(),
+        &EventRecord::from_event(&foreign_event),
+    )
+    .await
+    .expect("the foreign row");
+    let foreign_slot = slot(&fixture).await.expect("the foreign slot");
+    assert_eq!(foreign_slot.created_at, NOW_SECS + 1);
+
+    let repaired = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(item) = slot(&fixture).await
+                && item.created_at > foreign_slot.created_at
+            {
+                return item;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the stored list is repaired within the bounded wait");
+    assert_eq!(repaired.created_at, NOW_SECS + 2);
+    assert_eq!(
+        fixture.users.admitted_queries(),
+        vec![10_001],
+        "the stored-list repair used the cached admitted set, not a new scan"
+    );
+    let stored = EventRepository::find_stored(fixture.events.as_ref(), &repaired.event_id)
+        .await
+        .expect("the row")
+        .expect("a row");
+    assert_eq!(
+        stored.event.tags,
+        vec![
+            vec!["-".to_owned()],
+            vec!["member".to_owned(), admitted.to_string()],
+        ]
+    );
+    let frame = tokio::time::timeout(Duration::from_secs(1), fixture.receiver.recv())
+        .await
+        .expect("a frame within the bounded wait")
+        .expect("the frame");
+    assert_eq!(frame.event().id, repaired.event_id);
+
+    shutdown.begin_draining();
+    let _ = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("the worker stops");
+}
+
+#[tokio::test]
+async fn a_deleted_stored_list_is_republished_while_the_revision_holds() {
+    let mut fixture = fixture(Some(true), true);
+    let admitted = testing::pubkey(0x44);
+    admit(&fixture, &admitted).await;
+    seed(&fixture, &[admitted]).await;
+    let seeded = slot(&fixture).await.expect("the seeded slot");
+
+    let (_worker, shutdown, task) = start(&fixture, Duration::from_millis(10));
+
+    let first_scan = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if !fixture.users.admitted_queries().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(first_scan.is_ok(), "the first tick scans once");
+
+    assert_eq!(
+        fixture
+            .events
+            .delete_by_pubkey_and_ids(&fixture.relay_pubkey, &[seeded.event_id])
+            .await
+            .expect("the soft delete"),
+        1
+    );
+
+    let repaired = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(item) = slot(&fixture).await
+                && item.event_id != seeded.event_id
+            {
+                return item;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the deleted list is republished within the bounded wait");
+    assert_eq!(repaired.created_at, NOW_SECS + 1);
+    assert_eq!(
+        fixture.users.admitted_queries(),
+        vec![10_001],
+        "the deleted-list repair used the cached admitted set, not a new scan"
+    );
+    let stored = EventRepository::find_stored(fixture.events.as_ref(), &repaired.event_id)
+        .await
+        .expect("the row")
+        .expect("a row");
+    assert_eq!(stored.deleted_at, None, "the new row is live");
+    assert_eq!(
+        stored.event.tags,
+        vec![
+            vec!["-".to_owned()],
+            vec!["member".to_owned(), admitted.to_string()],
+        ]
+    );
+    let frame = tokio::time::timeout(Duration::from_secs(1), fixture.receiver.recv())
+        .await
+        .expect("a frame within the bounded wait")
+        .expect("the frame");
+    assert_eq!(frame.event().id, repaired.event_id);
+
+    shutdown.begin_draining();
+    let _ = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("the worker stops");
+}
+
+#[tokio::test]
 async fn the_worker_stops_on_the_drain() {
     let fixture = fixture(Some(true), true);
     let (_worker, shutdown, task) = start(

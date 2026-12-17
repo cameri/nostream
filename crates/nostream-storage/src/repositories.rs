@@ -993,6 +993,12 @@ pub trait UserRepository: Send + Sync {
     ///
     /// Read from the write side, because the caller asks right after a membership write.
     fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>>;
+
+    /// A counter that advances whenever a user row changes, so a repeated reconcile tick
+    /// can tell that the admitted set is unchanged without scanning the `users` rows.
+    ///
+    /// Read from the write side: the counter advances with the writes the scan must see.
+    fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64>;
 }
 
 /// NIP-05 verification storage (`src/@types/repositories.ts`

@@ -745,6 +745,10 @@ impl UserRepository for LatchingUsers {
         self.inner.revoke_admission(pubkey)
     }
 
+    fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
+        self.inner.users_revision()
+    }
+
     /// The first call latches and answers a fixed set; later calls delegate.
     fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
         Box::pin(async move {

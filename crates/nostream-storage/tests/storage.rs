@@ -297,6 +297,10 @@ async fn the_repository_traits_are_dyn_compatible() {
         fn find_admitted_pubkeys<'a>(&'a self, _limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
             unsupported("noop::users::find_admitted_pubkeys")
         }
+
+        fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
+            unsupported("noop::users::users_revision")
+        }
     }
 
     impl Nip05VerificationRepository for Noop {

@@ -1811,6 +1811,11 @@
       "CREATE OR REPLACE FUNCTION public.assert_serialized()\n RETURNS void\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n    IF (select current_setting('transaction_isolation') <> 'serializable') THEN\n        RAISE EXCEPTION 'SN_NOT_SERIALIZABLE';\n    END IF;\nEND;\n$function$\n"
     ],
     [
+      "bump_users_revision",
+      "",
+      "CREATE OR REPLACE FUNCTION public.bump_users_revision()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n    PERFORM nextval('users_revision_seq');\n    RETURN NULL;\nEND;\n$function$\n"
+    ],
+    [
       "charge_user",
       "charged_user bytea, amount bigint",
       "CREATE OR REPLACE FUNCTION public.charge_user(charged_user bytea, amount bigint)\n RETURNS integer\n LANGUAGE plpgsql\nAS $function$\nDECLARE\n    current_balance BIGINT;\nBEGIN\n    PERFORM ASSERT_SERIALIZED();\n\n    SELECT \"balance\" INTO current_balance FROM \"users\" WHERE \"pubkey\" = charged_user;\n    IF current_balance - amount >= 0 THEN\n      UPDATE \"users\" SET balance = balance - amount WHERE \"pubkey\" = charged_user;\n      RETURN 1;\n    ELSE\n      RETURN 0;\n    END IF;\nEND;\n$function$\n"
@@ -1836,6 +1841,11 @@
       "events",
       "insert_event_tags",
       "CREATE TRIGGER insert_event_tags AFTER INSERT OR DELETE OR UPDATE ON public.events FOR EACH ROW EXECUTE FUNCTION process_event_tags()"
+    ],
+    [
+      "users",
+      "users_revision_bump",
+      "CREATE TRIGGER users_revision_bump AFTER INSERT OR DELETE OR UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION bump_users_revision()"
     ]
   ],
   "extensions": [
@@ -1859,6 +1869,15 @@
       "1",
       "1",
       "2147483647",
+      "1",
+      "NO"
+    ],
+    [
+      "users_revision_seq",
+      "bigint",
+      "1",
+      "1",
+      "9223372036854775807",
       "1",
       "NO"
     ]

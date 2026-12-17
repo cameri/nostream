@@ -100,10 +100,22 @@ impl RelayKeySource {
 }
 
 /// The relay's signing key pair.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct RelayKeys {
     pub secret_key: [u8; 32],
     pub public_key: Pubkey,
+}
+
+impl std::fmt::Debug for RelayKeys {
+    /// Formats the key pair with the secret redacted, so a log line carrying it cannot print
+    /// the signing bytes.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RelayKeys")
+            .field("secret_key", &"<redacted>")
+            .field("public_key", &self.public_key)
+            .finish()
+    }
 }
 
 fn parse_secret_key(value: &str) -> Result<[u8; 32], RelayError> {
@@ -163,6 +175,29 @@ mod tests {
         assert_eq!(
             source.resolve("wss://one.example").expect("a key"),
             source.resolve("wss://two.example").expect("a key")
+        );
+    }
+
+    #[test]
+    fn formatting_relay_keys_never_prints_the_secret() {
+        let keys = RelayKeys {
+            secret_key: [0xab; 32],
+            public_key: Pubkey::from_byte_array([0x11; 32]),
+        };
+
+        let formatted = format!("{keys:?}");
+        assert!(formatted.starts_with("RelayKeys"));
+        assert!(formatted.contains("secret_key"));
+        assert!(formatted.contains("redacted"));
+        assert!(
+            !formatted.contains("171")
+                && !formatted.contains("abab")
+                && !formatted.contains("ABAB"),
+            "the secret bytes must not be printed: {formatted}"
+        );
+        assert!(
+            formatted.contains("public_key"),
+            "the public key stays visible: {formatted}"
         );
     }
 }

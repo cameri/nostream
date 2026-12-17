@@ -605,6 +605,154 @@ async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
     drop_result.expect("the scratch database drops");
 }
 
+/// The users revision advances on every users write and holds on every read, so the
+/// membership-list publisher can trust an unchanged counter across both backends.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn the_users_revision_advances_on_writes_and_holds_on_reads() {
+    use chrono::{TimeZone, Utc};
+    use nostream_core::Pubkey;
+    use nostream_storage::repositories::{FieldUpdate, UserPatch, UserRepository};
+
+    let admin_url = admin_url();
+    let database = "nostream_parity_users_revision";
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let fixture = fixture();
+    let backend = PostgresBackend::connect(&with_database(&admin_url, database))
+        .await
+        .expect("the scratch database is reachable")
+        .with_settings(Arc::new(settings_from_fixture(&fixture)));
+    backend.migrate().await.expect("the schema migrates");
+
+    let pubkey = Pubkey::from_byte_array([71; 32]);
+    let missing = Pubkey::from_byte_array([72; 32]);
+    let admitted_at = Utc
+        .with_ymd_and_hms(2026, 12, 17, 12, 0, 0)
+        .single()
+        .expect("a fixture instant");
+
+    let start = backend
+        .users_revision()
+        .await
+        .expect("the revision is readable before any write");
+    backend
+        .find_admitted_pubkeys(10)
+        .await
+        .expect("the admitted-set scan succeeds");
+    backend
+        .find_by_pubkey(&pubkey)
+        .await
+        .expect("the absent user read succeeds");
+    assert_eq!(
+        backend
+            .users_revision()
+            .await
+            .expect("the revision is readable after the reads"),
+        start,
+        "reads leave the revision alone"
+    );
+
+    backend
+        .admit_user(&pubkey, admitted_at)
+        .await
+        .expect("the admission");
+    let admitted = backend
+        .users_revision()
+        .await
+        .expect("the revision is readable after the admission");
+    assert!(admitted > start, "an admission advances the revision");
+
+    backend
+        .find_admitted_pubkeys(10)
+        .await
+        .expect("the admitted-set scan succeeds after the admission");
+    backend
+        .find_by_pubkey(&pubkey)
+        .await
+        .expect("the admitted user read succeeds");
+    assert_eq!(
+        backend
+            .users_revision()
+            .await
+            .expect("the revision is readable after the post-admission reads"),
+        admitted,
+        "reads after the admission hold the revision"
+    );
+
+    backend
+        .set_vanished(&pubkey, true)
+        .await
+        .expect("the vanish write succeeds");
+    let vanished = backend
+        .users_revision()
+        .await
+        .expect("the revision is readable after the vanish write");
+    assert!(vanished > admitted, "a vanish write advances the revision");
+
+    backend
+        .revoke_admission(&pubkey)
+        .await
+        .expect("the revoke succeeds");
+    let revoked = backend
+        .users_revision()
+        .await
+        .expect("the revision is readable after the revoke");
+    assert!(revoked > vanished, "a revoke advances the revision");
+
+    assert_eq!(
+        backend
+            .revoke_admission(&missing)
+            .await
+            .expect("the absent revoke succeeds"),
+        0,
+        "an absent revoke writes no row"
+    );
+    assert_eq!(
+        backend
+            .users_revision()
+            .await
+            .expect("the revision is readable after the absent revoke"),
+        revoked,
+        "an absent revoke advances nothing"
+    );
+
+    UserRepository::upsert(
+        &backend,
+        &UserPatch {
+            pubkey,
+            is_admitted: FieldUpdate::Set(true),
+            is_vanished: FieldUpdate::Absent,
+            tos_accepted_at: FieldUpdate::Absent,
+        },
+    )
+    .await
+    .expect("the upsert succeeds");
+    assert!(
+        backend
+            .users_revision()
+            .await
+            .expect("the revision is readable after the upsert")
+            > revoked,
+        "an upsert advances the revision"
+    );
+
+    backend.master().close().await;
+}
+
 /// The invoice repository round-trips the peering columns through `upsert` and `rows::invoice`,
 /// not only through the schema's own SQL: a peering invoice keeps its populated terms and an
 /// admission invoice keeps absent ones, and confirming a peering invoice credits no balance.

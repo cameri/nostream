@@ -60,6 +60,26 @@ where
         .collect()
 }
 
+/// The users revision sequence: every trigger-bumped users write advances `last_value`.
+pub(crate) async fn revision<'e, E>(executor: E) -> Result<u64, StorageError>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let row = EventQuery {
+        sql: "SELECT last_value FROM users_revision_seq".to_owned(),
+        args: Args::default(),
+    }
+    .into_query()
+    .fetch_one(executor)
+    .await?;
+
+    let value: i64 = row.try_get("last_value")?;
+    u64::try_from(value).map_err(|_| StorageError::ValueOutOfRange {
+        column: "users_revision_seq.last_value",
+        value: value.to_string(),
+    })
+}
+
 /// `upsert`: inserts the row or updates the fields the patch carries. `balance` and
 /// `created_at` are never touched.
 pub(crate) async fn upsert<'e, E>(executor: E, patch: &UserPatch) -> Result<u64, StorageError>

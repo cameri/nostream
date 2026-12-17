@@ -220,6 +220,10 @@ impl UserRepository for UnavailableUserRepository {
     fn find_admitted_pubkeys<'a>(&'a self, _limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
         Box::pin(async { Err(unavailable()) })
     }
+
+    fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
+        Box::pin(async { Err(unavailable()) })
+    }
 }
 
 /// The NIP-05 store.

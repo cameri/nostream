@@ -96,6 +96,11 @@ impl Supervisor {
         self.specs.len()
     }
 
+    /// The registered workers' names, in registration order.
+    pub fn worker_names(&self) -> Vec<&'static str> {
+        self.specs.iter().map(|spec| spec.name).collect()
+    }
+
     /// Whether no worker is registered.
     pub fn is_empty(&self) -> bool {
         self.specs.is_empty()
