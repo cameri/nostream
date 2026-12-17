@@ -159,15 +159,19 @@ For #1538, the same scan already catches a grouped import inside a one-line bloc
 `use std::*;` alone does not import `write`. With `use std::fs;` or `use std::fs as disk;`,
 the check reports the line naming `fs::write` or `disk::write` and permits `fs::read`.
 Bindings apply throughout their block. A closer import, local type or module hides an
-outer import. A type parameter hides that name inside the item's body. An associated
-type such as `Self::Disk` leaves a bare `Disk` in scope. A const block in an impl
-header has its own local names.
+outer import. Type parameters apply throughout the item, including its signature and
+`where` clause. An associated type such as `Self::Disk` leaves a bare `Disk` in scope.
+A const block in an impl header has its own local names.
 Unqualified lookup stops at the enclosing module. A leading `self`, `super`
 or `crate` selects a module before lookup, so `use self::fs::*;` also imports the denied
 item when the module imports `std::fs`. A leading `::` bypasses local bindings.
 The scan checks paths inside macro arguments and keeps bindings inside their delimiters.
-It treats each source file as its own root.
-It does not resolve re-exports across files or infer names from ancestor globs.
+It recognises standard-library root macros such as `core::write` that import no type
+or module, so renaming that macro to `disk` leaves `disk::write` visible. Other imports
+are assumed to bind a name in the type namespace unless known otherwise. An unrelated
+macro or function imported under the same name can therefore hide a module from the
+scan. Each file is its own root. The scan does not resolve re-exports across files or
+infer names from ancestor globs.
 Capability checks still compare the expanded import itself, so an
 enumerated declaration can reject a bare crate import before the deny check runs.
 

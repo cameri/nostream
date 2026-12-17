@@ -203,6 +203,47 @@ pub struct UsePath {
     pub absolute: bool,
 }
 
+/// The standard library exports these macros without a same-named module.
+/// `std::env`, `std::vec` and `core::panic`, for example, export both.
+/// shortcut: other crates' exports need name resolution if a surface relies
+/// on overlapping imports in different namespaces.
+pub fn outside_type_namespace(path: &[String]) -> bool {
+    let [root, name] = path else {
+        // The formatting function, like the macro, cannot qualify a path.
+        return matches!(path, [root, module, name]
+            if matches!(root.as_str(), "std" | "core") && module == "fmt" && name == "write");
+    };
+    matches!(
+        (root.as_str(), name.as_str()),
+        ("alloc" | "std", "format")
+            | ("core", "env")
+            | ("std", "dbg" | "eprint" | "eprintln" | "print" | "println")
+            | ("std", "is_x86_feature_detected" | "thread_local")
+            | (
+                "std" | "core",
+                "assert" | "assert_eq" | "assert_matches" | "assert_ne"
+            )
+            | (
+                "std" | "core",
+                "debug_assert" | "debug_assert_eq" | "debug_assert_matches" | "debug_assert_ne"
+            )
+            | (
+                "std" | "core",
+                "cfg" | "cfg_select" | "compile_error" | "concat" | "stringify"
+            )
+            | (
+                "std" | "core",
+                "column" | "file" | "line" | "module_path" | "option_env"
+            )
+            | ("std" | "core", "format_args" | "write" | "writeln")
+            | ("std" | "core", "include" | "include_bytes" | "include_str")
+            | (
+                "std" | "core",
+                "matches" | "todo" | "try" | "unimplemented" | "unreachable"
+            )
+    )
+}
+
 /// Expand one use tree (`foo::{bar, baz::qux as q, *}`) into full paths.
 pub fn expand(body: &str) -> Vec<UsePath> {
     let mut parser = Parser {

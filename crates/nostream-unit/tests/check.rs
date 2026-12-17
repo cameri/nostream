@@ -361,6 +361,18 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
             2,
         ),
         ("use std::fs as disk;\nfn f() { let w = disk::r#write; }", 2),
+        (
+            "use std::fs as disk; fn f() { use core::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "use std::fs as disk; fn f() { use std::fmt::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "use std::fs as Disk; type X<Disk: Source> = Disk::write;\nfn f() { Disk::write(p, b); }",
+            2,
+        ),
         ("use std::fs::{self as disk};\nuse disk::write;", 2),
         (
             "use std as s; use s::fs;\nfn f() { fs ::\n write(p, b); }",
@@ -407,6 +419,10 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         "use std::fs as Disk; impl S<{ type Disk = Local; Disk::write() }> {}",
         "use std::fs as Disk; fn f<Disk: Writer>() -> ! { Disk::write(); loop {} }",
         "use std::fs as Disk; impl<Disk: Writer> S<Disk> { fn f() { Disk::write(); } }",
+        "use std::fs as Disk; fn f<Disk: Source>(_: Disk::write) where Disk::write: Copy {}",
+        "use std::fs as Disk; struct S<Disk: Source>(Disk::write);",
+        "use std::fs as Disk; trait T { fn f<Disk: Source>(_: Disk::write); }",
+        "use std::fs as disk; fn f() { use std::fmt as disk; let _ = disk::write; }",
         "fn f() { use std::fs; self::fs::write(); }",
         "use std::fs; mod child { use self::fs::*; mod fs {} }",
         "use std::fs; // fs::write()\nconst S: &str = \"use std::fs::*;\";",

@@ -961,7 +961,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
         let mut index = 0;
         let mut scope = found.scopes.len();
         found.scopes.push(Scope::default());
-        let mut bodies = BTreeMap::new();
+        let mut bodies = BTreeMap::<usize, Scope>::new();
 
         while index < characters.len() {
             while statement_index < statements.len() && statements[statement_index].end < index {
@@ -975,6 +975,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 for item in imports::expand(&statement.body) {
                     if let Some(name) = &item.binding
                         && name != "_"
+                        && !imports::outside_type_namespace(&item.path)
                     {
                         found.scopes[scope]
                             .bindings
@@ -997,12 +998,16 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
             }
 
             // Scan macro input for paths, but keep names inside its delimiters.
-            if matches!(characters[index], '{' | '(' | '[') {
-                found.scopes.push(Scope {
-                    parent: Some(scope),
-                    ..bodies.remove(&index).unwrap_or_default()
-                });
-                scope = found.scopes.len() - 1;
+            if matches!(characters[index], '{' | '(' | '[' | ';') {
+                let inner = bodies.remove(&index).unwrap_or_default();
+                scope = inner.parent.unwrap_or(scope);
+                if characters[index] != ';' {
+                    found.scopes.push(Scope {
+                        parent: Some(scope),
+                        ..inner
+                    });
+                    scope = found.scopes.len() - 1;
+                }
             } else if matches!(characters[index], '}' | ')' | ']')
                 && let Some(outer) = found.scopes[scope].parent
             {
@@ -1037,7 +1042,18 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                     }
                     header = skip_whitespace(&characters, after);
                 }
-                if let Some((body, inner)) = item_body(&characters, keyword, index, header) {
+                if let Some((body, mut inner)) = item_body(&characters, keyword, index, header) {
+                    inner.parent = Some(scope);
+                    // Parameters also apply to the signature, but imports in the
+                    // body must not change what a name in that signature means.
+                    if !inner.bindings.is_empty() {
+                        found.scopes.push(Scope {
+                            parent: Some(scope),
+                            bindings: inner.bindings.clone(),
+                            ..Scope::default()
+                        });
+                        scope = found.scopes.len() - 1;
+                    }
                     bodies.insert(body, inner);
                 }
             }
@@ -1056,8 +1072,8 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
     found
 }
 
-/// Attach type parameters to the item's body. Const blocks and macro arguments
-/// in the header are separate scopes that the main scan still visits.
+/// Find the item's body or terminating semicolon and its type parameters.
+/// The main scan still visits const blocks and macro arguments in the header.
 fn item_body(
     characters: &[char],
     keyword: &str,
@@ -1071,7 +1087,7 @@ fn item_body(
     }
     let mut in_generics = characters.get(header) == Some(&'<');
     inner.associated_items = matches!(keyword, "impl" | "trait");
-    if keyword == "type" || (!inner.associated_items && !in_generics) {
+    if !inner.associated_items && !in_generics {
         return None;
     }
     if keyword == "impl" {
@@ -1128,7 +1144,7 @@ fn item_body(
                 angles = angles.checked_sub(1)?;
                 in_generics &= angles != 0;
             }
-            ';' if groups == 0 => return None,
+            ';' if groups == 0 => return Some((index, inner)),
             _ => {}
         }
     }
