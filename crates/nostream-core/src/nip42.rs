@@ -7,6 +7,7 @@
 //! event ids, and the optional TTL. The read-authorisation guards are here too, because
 //! `src/utils/nip42.ts` owns them and `nostream-relay` only wires them.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashSet};
 
 use base64::Engine;
@@ -292,6 +293,20 @@ pub fn is_read_authorized(
     restricted_kinds: &[KindSelector],
     authenticated: &HashSet<Pubkey>,
 ) -> bool {
+    is_read_authorized_with(event, restricted_kinds, || authenticated)
+}
+
+/// [`is_read_authorized`] with the authenticated set asked for only when it can matter: an
+/// event whose kind no selector restricts passes without `authenticated` being called. With
+/// restricted reads off the selector list is empty, so the set is never read at all.
+pub fn is_read_authorized_with<S>(
+    event: &Event,
+    restricted_kinds: &[KindSelector],
+    authenticated: impl FnOnce() -> S,
+) -> bool
+where
+    S: Borrow<HashSet<Pubkey>>,
+{
     if !restricted_kinds
         .iter()
         .any(|selector| covers(*selector, event.kind))
@@ -299,7 +314,7 @@ pub fn is_read_authorized(
         return true;
     }
 
-    is_client_authorized_to_read_mention(event, authenticated)
+    is_client_authorized_to_read_mention(event, authenticated().borrow())
 }
 
 /// `isSubscriptionAuthRequired` (`src/utils/nip42.ts:71-91`): a REQ whose every filter asks
@@ -785,6 +800,45 @@ mod tests {
             &restricted(),
             &set(&[])
         ));
+    }
+
+    #[test]
+    fn the_authenticated_set_is_not_read_for_an_unrestricted_event() {
+        let author = Pubkey::from_byte_array([1; 32]);
+        let reads = std::cell::Cell::new(0);
+        let authenticated = || {
+            reads.set(reads.get() + 1);
+            set(&[])
+        };
+
+        assert!(is_read_authorized_with(
+            &event_of_kind(1, author, &[]),
+            &restricted(),
+            authenticated
+        ));
+        assert!(is_read_authorized_with(
+            &event_of_kind(4, author, &[]),
+            &[],
+            authenticated
+        ));
+        assert_eq!(reads.get(), 0);
+    }
+
+    #[test]
+    fn the_authenticated_set_is_read_once_for_a_restricted_event() {
+        let author = Pubkey::from_byte_array([1; 32]);
+        let reads = std::cell::Cell::new(0);
+        let authenticated = || {
+            reads.set(reads.get() + 1);
+            set(&[author])
+        };
+
+        assert!(is_read_authorized_with(
+            &event_of_kind(4, author, &[]),
+            &restricted(),
+            authenticated
+        ));
+        assert_eq!(reads.get(), 1);
     }
 
     #[test]

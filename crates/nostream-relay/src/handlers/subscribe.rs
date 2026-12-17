@@ -315,6 +315,10 @@ async fn fetch_and_send(
     let matches_any =
         |event: &nostream_core::Event| filters.iter().any(|filter| filter.matches(event));
 
+    // One guard for the whole read; it reads the authenticated set per event of a restricted
+    // kind only, so the per-event decision below is unchanged (#1308).
+    let read_guard = context.read_authorization_guard();
+
     // `rows`: every page slot the backend spent, skipped and vanished ones included — a full
     // page is what makes the backend's remaining extent unknown. `matched`: rows that were a match
     // inside the client's window, which is what `limit` bounds. `trimmed`: the guard withheld a
@@ -419,7 +423,7 @@ async fn fetch_and_send(
                 // `createReadAuthorizationGuard` is, so an AUTH that lands mid-read applies to
                 // the rest of the stream. A withheld row still occupied a place inside the
                 // cap, which is why the counter moves before the guard is asked.
-                if !context.read_authorization_guard().allows(&event) {
+                if !read_guard.allows(&event) {
                     trimmed = true;
 
                     continue;
