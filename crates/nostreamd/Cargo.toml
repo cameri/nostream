@@ -45,6 +45,8 @@ futures-util.workspace = true
 log.workspace = true
 sqlx.workspace = true
 nostream-relay = { workspace = true, features = ["testing"] }
+# The daemon's worker-registration test uses `nostream_services::testing` (`ADR 0034, D45`).
+nostream-services = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 

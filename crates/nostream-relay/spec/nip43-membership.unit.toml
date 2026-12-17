@@ -1,5 +1,5 @@
-# The membership-list surface: the publisher, the payments call site and the daemon's
-# reconcile loop, bound to the tests that pin each rule (ADR 0033).
+# The membership-list surface: the publisher, the payments call site, the daemon's
+# reconcile loop and its worker registration, bound to the tests that pin each rule (ADR 0033).
 #
 # The import scan covers `crates/nostream-relay/src/nip43_membership.rs` only: the publisher
 # declares a `nostream_storage` edge and a `nostream_config` edge, which is where the
@@ -227,6 +227,30 @@ when = "the drain begins"
 then = "the task returns Ok(()) within two seconds"
 
 [[story]]
+name = "an_unchanged_revision_tick_does_not_rescan_and_a_user_change_republishes"
+target = "membership_list"
+test = "an_unchanged_revision_tick_does_not_rescan_and_a_user_change_republishes"
+given = "a canonical stored list, one admitted member and the default reconcile interval over a 10 ms tick"
+when = "several ticks pass with no user write and then a second member is admitted"
+then = "the users rows are scanned once before the change and once after it, and the changed set is republished with its frame"
+
+[[story]]
+name = "a_changed_stored_list_is_republished_while_the_revision_holds"
+target = "membership_list"
+test = "a_changed_stored_list_is_republished_while_the_revision_holds"
+given = "a canonical stored list and an unchanged users revision"
+when = "the stored list is replaced with one naming an unadmitted key"
+then = "the next tick republishes the canonical list from the cached admitted set without a new users scan"
+
+[[story]]
+name = "the_daemon_registers_the_membership_list_reconciler"
+target = "nostreamd"
+test = "workers::tests::spawn_workers_registers_the_membership_list_reconciler"
+given = "the daemon's worker registration over the default settings"
+when = "the supervisor is built for spawn_workers"
+then = "the registered worker names include membership-list beside maintenance and the count is two"
+
+[[story]]
 name = "confirm_invoice_publishes_the_list_when_it_admits"
 target = "payments_service"
 test = "confirm_invoice_publishes_the_list_when_it_admits"
@@ -251,5 +275,5 @@ when = "the MCP door revokes B and the reconcile loop over the same store runs"
 then = "the door's write leaves the slot and the revoked key in place, and the loop writes the canonical A list at created_at + 1"
 
 [proof]
-command = "cargo test -p nostream-relay --test nip43_membership && cargo test -p nostream-services --test membership_list && cargo test -p nostream-services --test payments_service && cargo test -p nostream-mcp --test store_families"
+command = "cargo test -p nostream-relay --test nip43_membership && cargo test -p nostream-services --test membership_list && cargo test -p nostream-services --test payments_service && cargo test -p nostream-mcp --test store_families && cargo test -p nostreamd --lib workers::tests::spawn_workers_registers_the_membership_list_reconciler"
 expect = "test result: ok."

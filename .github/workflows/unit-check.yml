@@ -23,8 +23,8 @@ on:
       - 'crates/nostream-config/tests/load.rs'
       - 'crates/nostreamd/tests/check_flag.rs'
       - 'crates/nostream-cli/tests/config_cli.rs'
-      # The membership-list surface: the publisher, the reconcile worker and the four
-      # targets their stories span.
+      # The membership-list surface: the publisher, the reconcile worker, the daemon's
+      # worker registration and the five targets their stories span.
       - 'crates/nostream-relay/spec/nip43-membership.unit.toml'
       - 'crates/nostream-relay/spec/nip43-membership.preview.yml'
       - 'crates/nostream-relay/src/nip43_membership.rs'
@@ -34,6 +34,7 @@ on:
       - 'crates/nostream-services/tests/membership_list.rs'
       - 'crates/nostream-services/tests/payments_service.rs'
       - 'crates/nostream-mcp/tests/store_families.rs'
+      - 'crates/nostreamd/src/workers.rs'
       # The admin settings doors: the declaration, its preview and the six tests. The
       # restore gate needs no entry of its own: `crates/nostream-config/src/**` above
       # already watches `store.rs`.
@@ -89,8 +90,8 @@ jobs:
           | grep -E '^(config_validate_refuses_a_zero_bound|config_validate_reports_a_ceiling_and_a_schema_fault_together|config_validate_reports_a_typed_fault_beside_a_walk_fault|config_validate_reports_a_zero_bound_and_a_retention_fault_together|config_validate_refuses_a_value_the_typed_schema_cannot_hold): test$'
           > "$RUNNER_TEMP/settings-bound-config_cli.txt"
 
-      # The membership-list stories span four targets. The relay and reconcile targets are
-      # whole lists; the two others are grepped down to the claimed names, as settings-bound is.
+      # The membership-list stories span five targets. The relay and reconcile targets are
+      # whole lists; the others are grepped down to the claimed names, as settings-bound is.
       - name: List the membership-list relay tests
         run: cargo test -p nostream-relay --test nip43_membership -- --list > "$RUNNER_TEMP/membership-list-relay.txt"
 
@@ -108,6 +109,12 @@ jobs:
           cargo test -p nostream-mcp --test store_families -- --list
           | grep -E '^(a_sidecar_revoke_is_republished_by_the_relay_reconcile): test$'
           > "$RUNNER_TEMP/membership-list-sidecar.txt"
+
+      - name: List the membership-list daemon test
+        run: >-
+          cargo test -p nostreamd --lib -- --list
+          | grep -E '^(workers::tests::spawn_workers_registers_the_membership_list_reconciler): test$'
+          > "$RUNNER_TEMP/membership-list-daemon.txt"
 
       # The admin doors' two settings-route stories; the target holds more, so the list is
       # filtered to the claimed names as settings-bound's are.
@@ -152,6 +159,7 @@ jobs:
           --test-list membership_list="$RUNNER_TEMP/membership-list-reconcile.txt"
           --test-list payments_service="$RUNNER_TEMP/membership-list-payments.txt"
           --test-list store_families="$RUNNER_TEMP/membership-list-sidecar.txt"
+          --test-list nostreamd="$RUNNER_TEMP/membership-list-daemon.txt"
           --source crates/nostream-relay/src/nip43_membership.rs
           --preview crates/nostream-relay/spec/nip43-membership.preview.yml
 
