@@ -268,6 +268,10 @@ impl UserRepository for PostgresBackend {
     fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
         Box::pin(async move { users::find_admitted_pubkeys(&self.master, limit).await })
     }
+
+    fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
+        Box::pin(async move { users::revision(&self.master).await })
+    }
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
         Box::pin(async move { users::upsert(&self.master, user).await })
     }
@@ -552,6 +556,14 @@ impl UserRepository for PostgresTransaction {
         Box::pin(async move {
             with_transaction!(self, |transaction| {
                 users::find_admitted_pubkeys(&mut **transaction, limit).await
+            })
+        })
+    }
+
+    fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                users::revision(&mut **transaction).await
             })
         })
     }

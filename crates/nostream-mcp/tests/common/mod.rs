@@ -927,4 +927,8 @@ impl nostream_storage::repositories::UserRepository for NoBalanceRead {
     fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
         nostream_storage::repositories::UserRepository::find_admitted_pubkeys(&*self.inner, limit)
     }
+
+    fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
+        nostream_storage::repositories::UserRepository::users_revision(&*self.inner)
+    }
 }

@@ -896,6 +896,10 @@ impl UserRepository for LmdbBackend {
         })
     }
 
+    fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
+        Box::pin(async move { self.read(users::revision).await })
+    }
+
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let user = user.clone();

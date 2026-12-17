@@ -1167,6 +1167,7 @@ pub struct InMemoryUserRepository {
     upserts: Mutex<Vec<UserPatch>>,
     admitted: Mutex<Vec<(Pubkey, chrono::DateTime<chrono::Utc>)>>,
     trace: Mutex<Option<Trace>>,
+    revision: AtomicU64,
 }
 
 impl InMemoryUserRepository {
@@ -1186,6 +1187,7 @@ impl InMemoryUserRepository {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(user.pubkey, user);
+        self.revision.fetch_add(1, Ordering::SeqCst);
     }
 
     /// The `(pubkey, vanished)` each `set_vanished` was called with.
@@ -1308,6 +1310,7 @@ impl UserRepository for InMemoryUserRepository {
             }
 
             user.updated_at = now;
+            self.revision.fetch_add(1, Ordering::SeqCst);
 
             Ok(1)
         })
@@ -1360,6 +1363,7 @@ impl UserRepository for InMemoryUserRepository {
 
             user.is_vanished = vanished;
             user.updated_at = now;
+            self.revision.fetch_add(1, Ordering::SeqCst);
 
             Ok(1)
         })
@@ -1402,6 +1406,7 @@ impl UserRepository for InMemoryUserRepository {
 
             user.is_admitted = true;
             user.updated_at = now;
+            self.revision.fetch_add(1, Ordering::SeqCst);
 
             Ok(())
         })
@@ -1416,11 +1421,16 @@ impl UserRepository for InMemoryUserRepository {
                 .get_mut(pubkey)
             {
                 user.is_admitted = false;
+                self.revision.fetch_add(1, Ordering::SeqCst);
                 return Ok(1);
             }
 
             Ok(0)
         })
+    }
+
+    fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
+        Box::pin(async move { Ok(self.revision.load(Ordering::SeqCst)) })
     }
 }
 

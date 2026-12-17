@@ -15,6 +15,9 @@ use super::rows::{self, StoredUser};
 use crate::error::StorageError;
 use crate::repositories::{FieldUpdate, User, UserPatch};
 
+/// The `meta` key holding the users revision counter.
+const USERS_REVISION: &[u8] = b"users.revision";
+
 /// The stored row of one pubkey.
 pub(crate) fn load(
     txn: &RoTxn<'_>,
@@ -35,6 +38,26 @@ pub(crate) fn store(
 ) -> Result<(), StorageError> {
     let value = rows::encode("users", stored)?;
     databases.users.put(txn, stored.pubkey.as_bytes(), &value)?;
+    Ok(())
+}
+
+/// The users revision counter, `0` before the first bump.
+pub(crate) fn revision(txn: &RoTxn<'_>, databases: &Databases) -> Result<u64, StorageError> {
+    match databases.meta.get(txn, USERS_REVISION)? {
+        Some(value) => rows::decode("meta", value),
+        None => Ok(0),
+    }
+}
+
+/// Advances the users revision counter inside the caller's write transaction.
+fn bump_revision(txn: &mut RwTxn<'_>, databases: &Databases) -> Result<(), StorageError> {
+    let current = match databases.meta.get(txn, USERS_REVISION)? {
+        Some(value) => rows::decode("meta", value)?,
+        None => 0u64,
+    };
+    let next = current.saturating_add(1);
+    let value = rows::encode("meta", &next)?;
+    databases.meta.put(txn, USERS_REVISION, &value)?;
     Ok(())
 }
 
@@ -94,6 +117,7 @@ pub(crate) fn upsert(
         FieldUpdate::Set(value) => stored.tos_accepted_at = Some(encoding::micros(value)),
     }
     store(txn, databases, &stored)?;
+    bump_revision(txn, databases)?;
     Ok(1)
 }
 
@@ -121,6 +145,7 @@ pub(crate) fn upsert_vanish_state(
     stored.is_vanished = vanished;
     stored.updated_at = encoding::micros(now);
     store(txn, databases, &stored)?;
+    bump_revision(txn, databases)?;
     Ok(1)
 }
 
@@ -158,7 +183,8 @@ pub(crate) fn admit_user(
     stored.is_admitted = true;
     stored.tos_accepted_at = Some(encoding::micros(admitted_at));
     stored.updated_at = encoding::micros(now);
-    store(txn, databases, &stored)
+    store(txn, databases, &stored)?;
+    bump_revision(txn, databases)
 }
 
 /// `revokeAdmission`: a targeted update so unrelated columns are never clobbered.
@@ -174,6 +200,7 @@ pub(crate) fn revoke_admission(
     stored.is_admitted = false;
     stored.updated_at = encoding::micros(now);
     store(txn, databases, &stored)?;
+    bump_revision(txn, databases)?;
     Ok(1)
 }
 
@@ -490,5 +517,63 @@ mod tests {
 
         let limited = backend.find_admitted_pubkeys(1).await.expect("the query");
         assert_eq!(limited, vec![admitted_low]);
+    }
+
+    #[tokio::test]
+    async fn writes_advance_the_users_revision_and_reads_hold_it() {
+        let (_directory, backend) = open_store().await;
+        let pubkey = Pubkey::from_byte_array([0x44; 32]);
+        let missing = Pubkey::from_byte_array([0x55; 32]);
+        let admitted_at = DateTime::from_timestamp(1_700_000_000, 0).expect("a timestamp");
+
+        let start = backend.users_revision().await.expect("the revision");
+        backend.find_admitted_pubkeys(10).await.expect("the scan");
+        backend.find_by_pubkey(&pubkey).await.expect("the row");
+        assert_eq!(
+            backend.users_revision().await.expect("the revision"),
+            start,
+            "reads leave the revision alone"
+        );
+
+        backend
+            .admit_user(&pubkey, admitted_at)
+            .await
+            .expect("the admission");
+        let admitted = backend.users_revision().await.expect("the revision");
+        assert_eq!(admitted, start + 1, "an admission advances the revision");
+
+        backend
+            .set_vanished(&pubkey, true)
+            .await
+            .expect("the vanish write");
+        let vanished = backend.users_revision().await.expect("the revision");
+        assert_eq!(vanished, admitted + 1, "a vanish write advances it");
+
+        backend.revoke_admission(&pubkey).await.expect("the revoke");
+        let revoked = backend.users_revision().await.expect("the revision");
+        assert_eq!(revoked, vanished + 1, "a revoke advances it");
+
+        assert_eq!(
+            backend
+                .revoke_admission(&missing)
+                .await
+                .expect("the absent revoke"),
+            0
+        );
+        assert_eq!(
+            backend.users_revision().await.expect("the revision"),
+            revoked,
+            "an absent revoke writes no row and advances nothing"
+        );
+
+        backend
+            .upsert(&patch(pubkey, FieldUpdate::Set(true), FieldUpdate::Absent))
+            .await
+            .expect("the upsert");
+        assert_eq!(
+            backend.users_revision().await.expect("the revision"),
+            revoked + 1,
+            "an upsert advances it"
+        );
     }
 }
