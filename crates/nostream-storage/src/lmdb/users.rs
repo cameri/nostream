@@ -38,7 +38,7 @@ pub(crate) fn store(
 ) -> Result<(), StorageError> {
     let value = rows::encode("users", stored)?;
     databases.users.put(txn, stored.pubkey.as_bytes(), &value)?;
-    Ok(())
+    bump_revision(txn, databases)
 }
 
 /// The users revision counter, `0` before the first bump.
@@ -117,7 +117,6 @@ pub(crate) fn upsert(
         FieldUpdate::Set(value) => stored.tos_accepted_at = Some(encoding::micros(value)),
     }
     store(txn, databases, &stored)?;
-    bump_revision(txn, databases)?;
     Ok(1)
 }
 
@@ -145,7 +144,6 @@ pub(crate) fn upsert_vanish_state(
     stored.is_vanished = vanished;
     stored.updated_at = encoding::micros(now);
     store(txn, databases, &stored)?;
-    bump_revision(txn, databases)?;
     Ok(1)
 }
 
@@ -183,8 +181,7 @@ pub(crate) fn admit_user(
     stored.is_admitted = true;
     stored.tos_accepted_at = Some(encoding::micros(admitted_at));
     stored.updated_at = encoding::micros(now);
-    store(txn, databases, &stored)?;
-    bump_revision(txn, databases)
+    store(txn, databases, &stored)
 }
 
 /// `revokeAdmission`: a targeted update so unrelated columns are never clobbered.
@@ -200,7 +197,6 @@ pub(crate) fn revoke_admission(
     stored.is_admitted = false;
     stored.updated_at = encoding::micros(now);
     store(txn, databases, &stored)?;
-    bump_revision(txn, databases)?;
     Ok(1)
 }
 
