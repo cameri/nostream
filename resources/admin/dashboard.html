@@ -78,25 +78,25 @@
           <section class="dashboard-section">
             <h2 class="section-title">Health</h2>
             <div class="row g-2">
-              <div class="col-6 col-md-3">
+              <div class="col-6 col-md-4" data-health-card>
                 <div class="metric-card h-100" data-metric="sys">
                   <p class="metric-label"><span class="module-code">SYS</span> System</p>
                   <p id="metric-status" class="metric-value status-no-data mb-0"><span class="status-led" aria-hidden="true"></span>Pending</p>
                 </div>
               </div>
-              <div class="col-6 col-md-3">
+              <div class="col-6 col-md-4" data-health-card>
                 <div class="metric-card h-100" data-metric="prom">
                   <p class="metric-label"><span class="module-code">PROM</span> Prometheus</p>
                   <p id="metric-prometheus" class="metric-value status-no-data mb-0"><span class="status-led" aria-hidden="true"></span>Pending</p>
                 </div>
               </div>
-              <div class="col-6 col-md-3">
+              <div class="col-6 col-md-4" data-health-card>
                 <div class="metric-card h-100" data-metric="db">
                   <p class="metric-label"><span class="module-code">DB</span> Database</p>
                   <p id="metric-database" class="metric-value status-no-data mb-0"><span class="status-led" aria-hidden="true"></span>Pending</p>
                 </div>
               </div>
-              <div class="col-6 col-md-3">
+              <div id="metric-redis-card" class="col-6 col-md-3 d-none" data-health-card>
                 <div class="metric-card h-100" data-metric="redis">
                   <p class="metric-label"><span class="module-code">RDS</span> Redis</p>
                   <p id="metric-redis" class="metric-value status-no-data mb-0"><span class="status-led" aria-hidden="true"></span>Pending</p>

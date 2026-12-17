@@ -268,6 +268,50 @@ async fn a_non_matching_backup_name_is_refused() {
     }
 }
 
+/// A restore refusal renders the backup's findings escaped: a key carrying a newline stays
+/// inside the decoded message's one physical line (#1473, ADR 0022 D4).
+#[tokio::test]
+async fn a_restore_refusal_escapes_a_newline_bearing_key() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+
+    let filename = "settings.2026-12-12T00-00-00-000Z.yaml";
+    let backups = server.config_dir.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::write(
+        backups.join(filename),
+        "eventStore:\n  \"back\\nend\": lmdb\n",
+    )
+    .unwrap();
+
+    let response = server
+        .send_json(
+            "POST",
+            "/admin/settings/restore",
+            &cookie,
+            json!({ "filename": filename }),
+        )
+        .await;
+    assert_eq!(response.status, 400, "{}", response.text());
+    let error = response.json()["error"]
+        .as_str()
+        .expect("the refusal is a string")
+        .to_owned();
+    assert_eq!(error.lines().count(), 1, "one physical line: {error:?}");
+    assert!(
+        error.contains("Backup failed validation: eventStore.back\\nend"),
+        "the key is escaped: {error:?}"
+    );
+    assert!(
+        !error.chars().any(char::is_control),
+        "no raw control character: {error:?}"
+    );
+    assert!(
+        !error.contains("eventStore.back\\\\nend"),
+        "the escape is not doubled: {error:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_save_appends_one_audit_line() {
     let server = TestServer::start().await;
@@ -357,6 +401,102 @@ async fn a_restore_of_a_valid_backup_rewrites_the_settings() {
 
     let settings = server.get_with("/admin/settings", &cookie).await;
     assert_ne!(settings.json()["settings"]["info"]["name"], "Changed");
+}
+
+/// The `settings.changed` rows the outbox holds: claiming drains it, so a case may call this
+/// once and read what a refused write left behind.
+async fn outbox_rows(server: &TestServer) -> Vec<nostream_storage::repositories::OutboxMessage> {
+    server
+        .state
+        .stores()
+        .notification_outbox
+        .claim_batch(50)
+        .await
+        .expect("the outbox")
+}
+
+/// The typed-only fault every test in this file seeds: the walk approves it
+/// (`crates/nostream-config/tests/load.rs` measures the same document) and the typed schema
+/// refuses it at `limits.event.pow.periodMs`.
+#[tokio::test]
+async fn a_settings_patch_is_refused_when_the_value_does_not_fit_the_typed_schema() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+    let path = server.config_dir.join("settings.yaml");
+    let before = std::fs::read(&path).expect("the settings file");
+
+    let response = server
+        .send_json(
+            "PATCH",
+            "/admin/settings",
+            &cookie,
+            json!({ "path": "limits.event.pow.periodMs", "value": 1000.5 }),
+        )
+        .await;
+
+    assert_eq!(response.status, 400, "{}", response.text());
+    // Compared as values, never as bytes: this workspace builds `serde_json` without
+    // `preserve_order`, so the refusal's bytes carry `message` before `path`.
+    assert_eq!(
+        response.json(),
+        json!({
+            "error": "Validation failed",
+            "issues": [{ "path": "limits.event.pow.periodMs", "message": "must be a whole number" }],
+        })
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("the settings file"),
+        before,
+        "the refused patch wrote nothing"
+    );
+    assert!(
+        outbox_rows(&server).await.is_empty(),
+        "a refused write queues no settings.changed row"
+    );
+}
+
+#[tokio::test]
+async fn a_restore_is_refused_when_the_backup_does_not_fit_the_typed_schema() {
+    let server = TestServer::start().await;
+    let cookie = server.login().await;
+
+    let backups = server.config_dir.join("backups");
+    std::fs::create_dir_all(&backups).expect("the backups directory");
+    let name = "settings.2026-12-01T00-00-00-000Z.yaml";
+    std::fs::write(
+        backups.join(name),
+        "limits:\n  event:\n    pow:\n      periodMs: 1000.5\n",
+    )
+    .expect("the backup file");
+
+    let path = server.config_dir.join("settings.yaml");
+    let before = std::fs::read(&path).expect("the settings file");
+    let listed = backup_names(&server);
+
+    let response = server
+        .send_json(
+            "POST",
+            "/admin/settings/restore",
+            &cookie,
+            json!({ "filename": name }),
+        )
+        .await;
+
+    assert_eq!(response.status, 400, "{}", response.text());
+    assert_eq!(
+        response.json(),
+        json!({ "error": "Backup failed validation: limits.event.pow.periodMs" })
+    );
+    assert_eq!(
+        std::fs::read(&path).expect("the settings file"),
+        before,
+        "the refused restore wrote nothing"
+    );
+    assert_eq!(
+        backup_names(&server),
+        listed,
+        "the refused restore copied no backup"
+    );
 }
 
 #[tokio::test]

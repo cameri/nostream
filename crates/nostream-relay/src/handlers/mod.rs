@@ -32,29 +32,16 @@ pub mod unsubscribe;
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use tokio::sync::broadcast;
-
-use nostream_config::settings::{Nip42Settings, Settings};
-use nostream_core::adaptive_pow::AdaptivePowState;
-use nostream_core::clock::Clock;
+use nostream_config::settings::Nip42Settings;
 use nostream_core::messages::{ClosedMessage, CommandResult, NoticeMessage, RelayMessage};
 use nostream_core::nip42;
-use nostream_core::random::RandomSource;
 use nostream_core::{Event, KindSelector, Pubkey};
 use nostream_storage::repositories::{
     DvmJobRepository, EventRepository, InviteCodeRepository, Nip05VerificationRepository,
     ReportRepository, UserRepository,
 };
-
-use crate::connection::Connection;
-use crate::hidden_content::HiddenContentCache;
-use crate::limits::RateLimits;
-use crate::metrics::RelayMetrics;
-use crate::relay_key::RelayKeySource;
-use crate::sink::FrameSink;
-use crate::wot::WotGraph;
 
 /// The repository seams a handler may call. Every one is a trait object, so a test supplies
 /// in-memory doubles and no handler knows which backend it has. Storage only: a service the
@@ -82,30 +69,9 @@ impl From<&nostream_storage::Repositories> for Stores {
     }
 }
 
-/// The context one socket shares across handlers (`src/@types/message-handlers.ts`).
-///
-/// `settings` is the loaded document, read through on every check (R27); `pow` is this
-/// process's adaptive-difficulty sample, which the capture keeps as module state.
-#[derive(Clone)]
-pub struct HandlerContext {
-    pub settings: Arc<Settings>,
-    pub clock: Arc<dyn Clock>,
-    /// The server's randomness: the challenge and an invite code (R29's fixture seam).
-    pub random: Arc<dyn RandomSource>,
-    pub sink: FrameSink,
-    pub connection: Arc<Connection>,
-    pub stores: Arc<Stores>,
-    /// The trust graph `contact_list` and `report` reach for, best-effort. A service the relay
-    /// owns rather than a store (`wot.rs`), held here beside `limits`.
-    pub wot: Arc<dyn WotGraph>,
-    pub limits: Arc<RateLimits>,
-    pub hidden: Arc<HiddenContentCache>,
-    pub keys: Arc<RelayKeySource>,
-    pub broadcast: broadcast::Sender<std::sync::Arc<Event>>,
-    pub pow: Arc<Mutex<AdaptivePowState>>,
-    /// The process-wide counters this socket's handlers move.
-    pub metrics: Arc<RelayMetrics>,
-}
+mod context;
+
+pub use context::HandlerContext;
 
 impl HandlerContext {
     /// `Math.floor(Date.now() / 1000)`.

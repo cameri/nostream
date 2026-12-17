@@ -27,6 +27,13 @@ tracing.workspace = true
 base64.workspace = true
 tempfile.workspace = true
 serde_yaml.workspace = true
+# The integration tests link the crate as a dependency, so the `testing` module is visible
+# to them only when their build enables the feature (ADR 0034, D45).
+nostream-relay = { path = ".", features = ["testing"] }
+
+[features]
+# The test-support doubles, off by default and on for the tests that name them.
+testing = ["nostream-core/testing"]
 
 [lints]
 workspace = true

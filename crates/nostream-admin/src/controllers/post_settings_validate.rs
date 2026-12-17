@@ -18,7 +18,7 @@ pub async fn handle(
     _session: Session,
     RequestDocument { merged, defaults }: RequestDocument,
 ) -> HandlerResult {
-    let issues = nostream_config::validate_document(&merged, &defaults);
+    let issues = nostream_config::validate_document_and_fit(&merged, &defaults);
     let issues: Vec<serde_json::Value> = issues
         .iter()
         .map(|issue| serde_json::json!({ "path": issue.path, "message": issue.message }))

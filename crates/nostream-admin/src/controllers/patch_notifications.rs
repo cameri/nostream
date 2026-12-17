@@ -80,7 +80,7 @@ fn update_locked(
     .map_err(|error| crate::error::AdminError::Internal(format!("admin.notifications: {error}")))?;
 
     let merged_next = nostream_config::merge(&defaults, &user);
-    let issues = nostream_config::validate_document(&merged_next, &defaults);
+    let issues = nostream_config::validate_document_and_fit(&merged_next, &defaults);
     if !issues.is_empty() {
         return Ok(Err(validation_failed(&issues)));
     }

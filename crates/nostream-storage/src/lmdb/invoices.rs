@@ -11,7 +11,7 @@ use super::encoding;
 use super::rows;
 use super::users;
 use crate::error::StorageError;
-use crate::repositories::{Invoice, InvoiceStatus};
+use crate::repositories::{Invoice, InvoicePurpose, InvoiceStatus};
 
 /// `findById`: one row by primary key.
 pub(crate) fn find_by_id(
@@ -136,32 +136,36 @@ pub(crate) fn confirm_invoice(
         return Ok(());
     }
 
-    let credit = amount_received
-        .checked_mul(unit_scale(stored.unit))
-        .ok_or_else(|| StorageError::ValueOutOfRange {
-            column: "users.balance",
-            value: amount_received.to_string(),
-        })?;
-    let payee = users::load(txn, databases, &stored.pubkey)?;
-    let balance = match &payee {
-        Some(payee) => Some(payee.balance.checked_add(credit).ok_or_else(|| {
-            StorageError::ValueOutOfRange {
-                column: "users.balance",
-                value: payee.balance.to_string(),
-            }
-        })?),
-        None => None,
-    };
-
     let mut confirmed = stored.clone();
     confirmed.confirmed_at = Some(encoding::micros(confirmed_at));
     confirmed.amount_paid = Some(amount_received);
     confirmed.updated_at = encoding::micros(now);
     write(txn, databases, &confirmed, Some(&stored))?;
 
-    if let (Some(mut payee), Some(balance)) = (payee, balance) {
-        payee.balance = balance;
-        users::store(txn, databases, &payee)?;
+    // A peering invoice is paid by another relay, not by a user, so it must not credit a
+    // user balance (the capture's `purpose <> 'peering'` arm).
+    if stored.purpose != InvoicePurpose::Peering {
+        let credit = amount_received
+            .checked_mul(unit_scale(stored.unit))
+            .ok_or_else(|| StorageError::ValueOutOfRange {
+                column: "users.balance",
+                value: amount_received.to_string(),
+            })?;
+        let payee = users::load(txn, databases, &stored.pubkey)?;
+        let balance = match &payee {
+            Some(payee) => Some(payee.balance.checked_add(credit).ok_or_else(|| {
+                StorageError::ValueOutOfRange {
+                    column: "users.balance",
+                    value: payee.balance.to_string(),
+                }
+            })?),
+            None => None,
+        };
+
+        if let (Some(mut payee), Some(balance)) = (payee, balance) {
+            payee.balance = balance;
+            users::store(txn, databases, &payee)?;
+        }
     }
     Ok(())
 }

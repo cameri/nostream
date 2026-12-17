@@ -35,6 +35,7 @@ uuid = { workspace = true, optional = true }
 [dev-dependencies]
 clap.workspace = true
 serde_yaml.workspace = true
+stats_alloc.workspace = true
 tempfile.workspace = true
 
 # The benchmark rig (`docs/rewrite/benchmarks.md`). Both features are required: the harness holds

@@ -21,7 +21,7 @@ use nostream_services::payments::{
     ProcessorInvoice, resolve_with_env,
 };
 use nostream_services::testing;
-use nostream_storage::repositories::{Invoice, InvoiceStatus, InvoiceUnit};
+use nostream_storage::repositories::{Invoice, InvoicePurpose, InvoiceStatus, InvoiceUnit};
 
 fn payments(processor: Processor) -> Payments {
     Payments {
@@ -356,6 +356,9 @@ fn invoice(id: &str) -> Invoice {
         amount_paid: None,
         unit: InvoiceUnit::Msats,
         status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Admission,
+        term_amount_msats: None,
+        term_period_seconds: None,
         description: "admission".to_owned(),
         confirmed_at: None,
         expires_at: Some(chrono::Utc::now()),

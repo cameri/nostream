@@ -1,4 +1,4 @@
-//! The schema contract: the 38 sqlx migrations apply cleanly from empty, are idempotent, and
+//! The schema contract: the 40 sqlx migrations apply cleanly from empty, are idempotent, and
 //! produce the same `public` catalogue as the capture's knex migrations.
 //!
 //! Run with `--ignored` and `PARITY_ADMIN_URL` set (for example
@@ -25,7 +25,7 @@ use nostream_storage::repositories::{EventRecord, EventRepository};
 const RUST_DATABASE: &str = "nostream_parity_rust";
 const CUCUMBER_DATABASE: &str = "nostream_parity_cucumber";
 const UPGRADE_DATABASE: &str = "nostream_parity_upgrade";
-const EXPECTED_MIGRATIONS: i64 = 38;
+const EXPECTED_MIGRATIONS: i64 = 40;
 
 fn admin_url() -> String {
     std::env::var("PARITY_ADMIN_URL").expect(
@@ -464,6 +464,80 @@ async fn event_tags_snapshot(pool: &PgPool) -> Vec<String> {
     .fetch_all(pool)
     .await
     .expect("event_tags snapshot")
+}
+
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn a_peering_invoice_confirmation_does_not_credit_a_user_balance() {
+    let admin = PgPool::connect(&admin_url())
+        .await
+        .expect("the administrative database is reachable");
+    recreate_database(&admin, RUST_DATABASE).await;
+    let backend = PostgresBackend::connect(&with_database(&admin_url(), RUST_DATABASE))
+        .await
+        .expect("the scratch database is reachable");
+    migrate_pool(backend.master())
+        .await
+        .expect("the schema migrates");
+    let pool = backend.master();
+
+    let payee = vec![12u8; 32];
+    sqlx::query("INSERT INTO users (pubkey, is_admitted) VALUES ($1, true)")
+        .bind(&payee)
+        .execute(pool)
+        .await
+        .expect("the user inserts");
+    sqlx::query(
+        "INSERT INTO invoices (id, pubkey, bolt11, amount_requested, unit, status, purpose, \
+         term_amount_msats, term_period_seconds) \
+         VALUES ('invoice-peering', $1, 'lnbc1', 1000, 'msats', 'pending', 'peering', \
+         21000, 2592000)",
+    )
+    .bind(&payee)
+    .execute(pool)
+    .await
+    .expect("the peering invoice inserts");
+
+    // `confirm_invoice` asserts a serializable transaction (the capture's ASSERT_SERIALIZED).
+    let mut transaction = pool.begin().await.expect("a transaction");
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *transaction)
+        .await
+        .expect("the transaction is serializable");
+    sqlx::query("SELECT confirm_invoice('invoice-peering', 1000, now()::timestamp)")
+        .execute(&mut *transaction)
+        .await
+        .expect("the invoice confirms");
+    transaction.commit().await.expect("the transaction commits");
+
+    let balance: i64 = sqlx::query_scalar("SELECT balance FROM users WHERE pubkey = $1")
+        .bind(&payee)
+        .fetch_one(pool)
+        .await
+        .expect("the balance reads");
+    assert_eq!(
+        balance, 0,
+        "a peering invoice must not credit a user balance"
+    );
+
+    let row = sqlx::query(
+        "SELECT purpose, term_amount_msats, term_period_seconds, confirmed_at, amount_paid \
+         FROM invoices WHERE id = 'invoice-peering'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("the invoice reads");
+    assert_eq!(row.get::<String, _>("purpose"), "peering");
+    assert_eq!(row.get::<Option<i64>, _>("term_amount_msats"), Some(21_000));
+    assert_eq!(
+        row.get::<Option<i32>, _>("term_period_seconds"),
+        Some(2_592_000)
+    );
+    assert!(
+        row.get::<Option<chrono::NaiveDateTime>, _>("confirmed_at")
+            .is_some()
+    );
+    assert_eq!(row.get::<Option<i64>, _>("amount_paid"), Some(1_000));
 }
 
 #[tokio::test]

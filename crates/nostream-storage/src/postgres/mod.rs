@@ -1,7 +1,7 @@
-//! The Postgres backend: a pooled implementation of the nine repository traits, the
-//! serializable transaction that spans users, invoices and the outbox, and the embedded
-//! migrator. Mirrors `src/database/client.ts`, `src/database/transaction.ts` and the nine
-//! files under `src/repositories/`.
+//! The Postgres backend: a pooled implementation of the nine capture repository traits and
+//! the v4 peering payment ledger repository, the serializable transaction that spans users,
+//! invoices and the outbox, and the embedded migrator. Mirrors `src/database/client.ts`,
+//! `src/database/transaction.ts` and the files under `src/repositories/`.
 //!
 //! Queries are composed at runtime (`sqlx::query` with explicit `Row::try_get`
 //! conversions), never through `query!`/`query_as!`: CI has no database to check the
@@ -12,6 +12,7 @@ mod invoices;
 mod metadata;
 mod migration;
 mod notifications;
+mod peering_payments;
 mod repository;
 mod rows;
 mod sql;

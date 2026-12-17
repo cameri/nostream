@@ -60,10 +60,11 @@ pub mod relay;
 pub mod relay_key;
 pub mod sink;
 pub mod strategies;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod transport;
 pub mod unavailable;
 pub mod wot;
 
 pub use error::RelayError;
-pub use relay::{Relay, RelayConfig};
+pub use relay::{PublishedEvent, Relay, RelayConfig};

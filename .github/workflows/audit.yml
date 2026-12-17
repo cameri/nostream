@@ -10,6 +10,7 @@ on:
       - 'crates/**/Cargo.toml'
       - 'fuzz/Cargo.toml'
       - 'fuzz/Cargo.lock'
+      - '.cargo/**'
       - 'deny.toml'
       - '.github/workflows/audit.yml'
   push:
@@ -20,6 +21,7 @@ on:
       - 'crates/**/Cargo.toml'
       - 'fuzz/Cargo.toml'
       - 'fuzz/Cargo.lock'
+      - '.cargo/**'
       - 'deny.toml'
       - '.github/workflows/audit.yml'
   workflow_dispatch:

@@ -26,5 +26,11 @@ thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 
+[features]
+# The test-support seam: the encode counter `messages::encoded_event_bodies` and the
+# `cfg(any(test, feature = "testing"))` items beside it. A default-feature build pays nothing
+# and carries nothing (ADR 0034, D45/D50).
+testing = []
+
 [lints]
 workspace = true

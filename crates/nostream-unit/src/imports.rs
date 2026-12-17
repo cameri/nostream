@@ -181,6 +181,21 @@ fn char_literal_end(characters: &[char], start: usize) -> Option<usize> {
     }
 }
 
+/// Whether `character` continues a Rust identifier.
+///
+/// Rust's rule is XID_Start/XID_Continue; this workspace adds no crate for the
+/// tables, so the test is `char::is_alphanumeric` or `_`. Every letter and digit in
+/// every script counts, so `targeté` is one identifier rather than `target`, while a
+/// combining mark or a letterlike symbol that is XID_Continue but not alphanumeric is
+/// read as a boundary — ADR 0035 D52 states that residual.
+///
+/// shortcut: XID_Start/XID_Continue is approximated by `char::is_alphanumeric` or `_`,
+/// because the workspace adds no crate for the tables; upgrade when a declared
+/// surface spells an identifier with a combining mark or a letterlike XID character.
+pub fn is_identifier_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
 /// Expand one use tree (`foo::{bar, baz::qux as q, *}`) into full paths.
 pub fn expand(body: &str) -> Vec<Vec<String>> {
     let body = body.trim_start().trim_start_matches("::");
@@ -229,12 +244,19 @@ impl Parser {
     }
 
     fn identifier(&mut self) -> Option<String> {
+        if self.peek() == Some('r')
+            && self.characters.get(self.position + 1) == Some(&'#')
+            && self
+                .characters
+                .get(self.position + 2)
+                .is_some_and(|character| is_identifier_character(*character))
+        {
+            self.position += 2;
+        }
+
         let start = self.position;
 
-        while self
-            .peek()
-            .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
-        {
+        while self.peek().is_some_and(is_identifier_character) {
             self.position += 1;
         }
 
@@ -314,6 +336,7 @@ impl Parser {
             if boundary {
                 self.position += 2;
                 self.skip_space();
+                self.eat('$');
                 self.identifier();
             }
         }
@@ -365,6 +388,11 @@ mod tests {
     }
 
     #[test]
+    fn a_unicode_identifier_is_one_segment() {
+        assert_eq!(paths("crate::foo::{targeté}"), ["crate::foo::targeté"]);
+    }
+
+    #[test]
     fn aliases_self_and_globs_keep_the_path_they_import() {
         assert_eq!(
             paths("foo::{self, bar::baz as b, qux::*}"),
@@ -382,6 +410,27 @@ mod tests {
         assert!(!blanked.contains("hyper"));
         assert!(!blanked.contains("sqlx"));
         assert!(!blanked.contains("redis"));
+    }
+
+    #[test]
+    fn raw_identifiers_normalise_before_comparison() {
+        assert_eq!(
+            paths("nostream_config::{r#validate_document as walk}"),
+            ["nostream_config::validate_document"]
+        );
+        assert_eq!(
+            paths("nostream_config::r#validate::validate_document"),
+            ["nostream_config::validate::validate_document"]
+        );
+    }
+
+    #[test]
+    fn a_macro_alias_is_consumed_not_a_second_item() {
+        assert_eq!(
+            paths("nostream_config::{merge as $name}"),
+            ["nostream_config::merge"]
+        );
+        assert_eq!(paths("std::fs::{write as $name}"), ["std::fs::write"]);
     }
 
     #[test]

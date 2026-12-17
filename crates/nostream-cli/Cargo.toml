@@ -34,6 +34,8 @@ xz2.workspace = true
 futures-util.workspace = true
 heed.workspace = true
 tempfile.workspace = true
+# `tests/import_cli.rs` drives `nostream_services::testing` (ADR 0034, D45).
+nostream-services = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

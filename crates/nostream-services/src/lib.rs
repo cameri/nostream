@@ -21,7 +21,8 @@
 //!   (ADR 0015, D11)
 //!
 //! **Implemented here:** the spawn seam the operator CLI and the compose paths drive
-//! (`process`), the supervisor (`scheduler`) and its two workers (`workers`), the
+//! (`process`), the supervisor (`scheduler`) and its three workers (`workers`: the maintenance
+//! pass, the membership-list reconciler and the DVM orchestrators), the
 //! payments trait with all seven processors and the invoice lifecycle (`payments`,
 //! `invoice`, `services::payments_service`), the notification outbox, dispatcher and four
 //! channels, the retention step, the web-of-trust graph, the Tor control-port client and its
@@ -43,6 +44,7 @@ pub mod payments;
 pub mod process;
 pub mod scheduler;
 pub mod services;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tor;
 pub mod unavailable;

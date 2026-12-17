@@ -1,0 +1,26 @@
+[surface]
+name = "fixture-unicode_identifier"
+crate = "fixture"
+module = "m"
+symbol = "s"
+
+[capabilities]
+egress = []
+db = []
+config = []
+
+[[deny]]
+path = "crate::foo::target"
+message = "call crate::foo::target_one instead"
+
+[[story]]
+name = "a_story_with_no_test"
+target = "fixture"
+test = "m::tests::a_test"
+given = "a fixture source"
+when = "the unit is checked"
+then = "the check names the first disagreement"
+
+[proof]
+command = "cargo test -p fixture"
+expect = "test result: ok"

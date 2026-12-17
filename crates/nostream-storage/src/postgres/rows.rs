@@ -14,7 +14,7 @@ use crate::error::StorageError;
 use crate::records::{kind_from_i32, utc_from_naive};
 use crate::repositories::{
     DeliveryLogEntry, DvmJob, InviteCode, Invoice, Nip05Verification, OutboxMessage,
-    ReconciliationItem, Report, User,
+    PeeringPayment, ReconciliationItem, Report, User,
 };
 
 /// One stored event row.
@@ -70,6 +70,9 @@ pub(crate) fn invoice(row: &PgRow) -> Result<Invoice, StorageError> {
         amount_paid: row.try_get::<Option<i64>, _>("amount_paid")?,
         unit: enum_column(row, "unit")?,
         status: enum_column(row, "status")?,
+        purpose: enum_column(row, "purpose")?,
+        term_amount_msats: row.try_get::<Option<i64>, _>("term_amount_msats")?,
+        term_period_seconds: row.try_get::<Option<i32>, _>("term_period_seconds")?,
         description: row
             .try_get::<Option<String>, _>("description")?
             .unwrap_or_default(),
@@ -78,6 +81,27 @@ pub(crate) fn invoice(row: &PgRow) -> Result<Invoice, StorageError> {
         updated_at: timestamptz(row, "updated_at")?,
         created_at: timestamptz(row, "created_at")?,
         verify_url: row.try_get::<Option<String>, _>("verify_url")?,
+    })
+}
+
+/// One peering seller-ledger payment row.
+pub(crate) fn peering_payment(row: &PgRow) -> Result<PeeringPayment, StorageError> {
+    Ok(PeeringPayment {
+        peer_pubkey: pubkey(row, "peer_pubkey")?,
+        direction: enum_column(row, "direction")?,
+        status: enum_column(row, "status")?,
+        current_invoice_id: row.try_get::<Option<String>, _>("current_invoice_id")?,
+        renewal_invoice_id: row.try_get::<Option<String>, _>("renewal_invoice_id")?,
+        period_start: optional_timestamptz(row, "period_start")?,
+        period_end: optional_timestamptz(row, "period_end")?,
+        term_amount_msats: row.try_get::<Option<i64>, _>("term_amount_msats")?,
+        term_period_seconds: row.try_get::<Option<i32>, _>("term_period_seconds")?,
+        last_settled_invoice_id: row.try_get::<Option<String>, _>("last_settled_invoice_id")?,
+        last_settled_at: optional_timestamptz(row, "last_settled_at")?,
+        last_checked_at: optional_timestamptz(row, "last_checked_at")?,
+        last_error: row.try_get::<Option<String>, _>("last_error")?,
+        created_at: timestamptz(row, "created_at")?,
+        updated_at: timestamptz(row, "updated_at")?,
     })
 }
 

@@ -61,6 +61,36 @@ const waitForSnapshot = async (): Promise<RelayProbeRunSnapshot> => {
   throw new Error(`Timed out waiting for probe snapshot at ${RELAY_PROBE_SNAPSHOT_KEY}`)
 }
 
+const DISCOVERY_TAG_WAIT_MS = 5_000
+const DISCOVERY_TAG_POLL_MS = 100
+
+// `waitForSnapshot` returns on the snapshot write, but the worker only publishes the
+// discovery event after it — `saveLatest`, then metrics, the transition, the history
+// append and `publishAfterProbe` (`src/app/relay-monitor-worker.ts`) — and `close()`
+// clears the timers without awaiting the in-flight run. Counting once here therefore
+// races the publish: poll the row instead, and assert what the run eventually wrote.
+const waitForDiscoveryTagRows = async () => {
+  const deadline = Date.now() + DISCOVERY_TAG_WAIT_MS
+  let rows: { tag_name: string; tag_value: string }[] = []
+
+  do {
+    rows = await getMasterDbClient()('event_tags')
+      .join('events', 'events.event_id', 'event_tags.event_id')
+      .where('events.event_kind', EventKinds.RELAY_DISCOVERY)
+      .where('events.event_pubkey', Buffer.from(MONITOR_PUBKEY, 'hex'))
+      .where('event_tags.tag_name', 'd')
+      .select('event_tags.tag_name', 'event_tags.tag_value')
+
+    if (rows.length > 0) {
+      break
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, DISCOVERY_TAG_POLL_MS))
+  } while (Date.now() < deadline)
+
+  return rows
+}
+
 const createMonitorProcess = (): NodeJS.Process => new EventEmitter() as NodeJS.Process
 
 const startMonitorWorker = (): RelayMonitorWorker => {
@@ -192,12 +222,7 @@ Then('the snapshot uses the configured relay URL as its probe target', function 
 })
 
 Then('a kind 30166 event is stored for the monitor identity', async function () {
-  const tagRows = await getMasterDbClient()('event_tags')
-    .join('events', 'events.event_id', 'event_tags.event_id')
-    .where('events.event_kind', EventKinds.RELAY_DISCOVERY)
-    .where('events.event_pubkey', Buffer.from(MONITOR_PUBKEY, 'hex'))
-    .where('event_tags.tag_name', 'd')
-    .select('event_tags.tag_name', 'event_tags.tag_value')
+  const tagRows = await waitForDiscoveryTagRows()
 
   expect(tagRows).to.have.length(1)
   expect(tagRows[0].tag_value).to.equal(`${INTEGRATION_RELAY_URL}/`)

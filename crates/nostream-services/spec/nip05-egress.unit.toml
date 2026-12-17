@@ -11,7 +11,7 @@ module = "nip05_egress"
 symbol = "resolve_proxy"
 
 [capabilities]
-egress = ["http_body_util", "hyper_util", "reqwest", "rustls", "tokio_rustls"]
+egress = ["http_body_util", "hyper", "hyper_util", "reqwest", "rustls", "tokio_rustls"]
 db = []
 config = ["nostream_config::settings"]
 

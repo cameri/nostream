@@ -87,22 +87,39 @@ store and dials no Postgres.
 `settings invalid: {count} issues` line are unchanged, and it never prints the refusal line.
 
 Its finding lines are not `Display`'s bytes, though. `Issue::Display` writes `{path}: {message}`
-verbatim, and five writers put a finding on a human-facing stream through
+verbatim, and seven writers put a finding on a human-facing stream through
 `nostream_storage::error::EscapedStr`: the gate's own report
-(`crates/nostreamd/src/settings_gate.rs:42`), the CLI's `config validate`, the admin's `tracing`
-event (`crates/nostream-admin/src/state.rs:1088`), the admin moderation `AdminError` join
-(`crates/nostream-admin/src/utils/moderation.rs:104`) and the MCP credential path
-(`crates/nostream-mcp/src/credential.rs:223`). Control, line-separator and bidi characters are
-therefore escaped and a literal backslash is doubled, so a finding renders exactly as `Display`
-would only when the text carries no control, line-separator or bidi character **and no
-backslash** — and an operator-controlled key cannot forge a line. Three writers remain raw and
-are this record's named out-of-scope follow-ups: `effective_settings`'s error
-(`crates/nostream-cli/src/config.rs:98`, reached by `info`, `export`, `seed`, `invite` and
-`clean-db`), `config set --validate`'s rejection list (`config.rs:336`) and the backup-restore
-refusal (`crates/nostream-config/src/store.rs:314-315`); `store.rs:314` is the writer that sits
-below `nostream-storage`, which is why the escaping type was not moved. The JSON writers are the
-other layer and are unchanged: `validation_failed_body` and `post_settings_validate` keep
-`path` and `message` as separate strings, whose control characters are `serde_json`'s business.
+(`crates/nostreamd/src/settings_gate.rs:42`), the CLI's `config validate` and
+`effective_settings`'s failure (`crates/nostream-cli/src/config.rs`), `config set --validate`'s
+rejection list (the same file), the admin's two `tracing` events — the validation warning
+(`log_issues`, `crates/nostream-admin/src/state.rs:1144`) and the fallback's fit warning
+(`fn log_fit_issue`, `crates/nostream-admin/src/state.rs:1163`) — and the admin's backup-restore
+refusal (`crates/nostream-admin/src/controllers/post_settings_restore.rs`). Control,
+line-separator and bidi characters are therefore escaped and a literal backslash is doubled, so
+a finding renders exactly as `Display` would only when the text carries no control,
+line-separator or bidi character **and no backslash** — and an operator-controlled key cannot
+forge a line. A path is a different thing: the MCP credential path escapes the file name it
+names, not a finding (`EscapedPath`, `crates/nostream-mcp/src/credential.rs:227`), so it is not
+one of these seven. #1473 closed this record's last three: `effective_settings` renders through
+the CLI's `fit_failure`, `config set --validate` escapes each rejection line at its writer, and
+the backup-restore refusal escapes at its one consumer, the admin controller.
+`crates/nostream-config/src/store.rs` still joins the paths below `nostream-storage`, which is
+why the escaping type was not moved and `nostream-config` re-implements no predicate.
+#1536 closes the admin error class that this record left to a follow-up: the four `AdminError`
+log writers (`with_admin_controller_request_handler.rs:36`, `request_context.rs:43`/`:66` and
+state's `path_prefix` warning at `state.rs:540`) render through
+`nostream_admin::EscapedAdminError`, which escapes
+each variant once — the transparent `Config` variant's `ConfigError` variants, `Io`'s path and
+the free-text variants — while `AdminError`'s own `Display` stays verbatim. The two payloads
+that were previously escaped at construction are now raw at their construction —
+`AdminState::settings`'s defaults finding and the moderation join
+(`crates/nostream-admin/src/utils/moderation.rs:104`) — so the writer is the one escaping layer;
+the moderation join has no caller, because both moderation controllers answer through
+`moderation_error_response`, whose `Validation` arm is the JSON writer `validation_failed_body`
+(`crates/nostream-admin/src/controllers/admin_json_body_middleware.rs:461`). The JSON writers
+are the other layer and are unchanged: `validation_failed_body` and `post_settings_validate`
+keep `path` and `message` as separate strings, whose control characters are `serde_json`'s
+business.
 
 A refusal in `load` was rejected: `run` maps a
 `load` error to `DaemonError::Setup` (`crates/nostreamd/src/main.rs:120-121`), and every other

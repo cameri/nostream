@@ -23,6 +23,7 @@ use nostream_core::clock::Clock;
 use nostream_core::crypto::sign_event;
 use nostream_core::event::{Event, EventId, Kind, Signature};
 use nostream_core::lifecycle::ShutdownState;
+use nostream_relay::PublishedEvent;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_storage::repositories::{
     DvmJob, DvmJobStatus, DvmJobUpdate, EventRecord, FieldUpdate,
@@ -102,7 +103,7 @@ pub struct DvmOrchestrator {
     stores: Arc<ServiceStores>,
     keys: Arc<RelayKeySource>,
     clock: Arc<dyn Clock>,
-    hub: broadcast::Sender<Arc<Event>>,
+    hub: broadcast::Sender<Arc<PublishedEvent>>,
     config: DvmWorkerConfig,
     poll_interval: Duration,
     write_timeout: Duration,
@@ -121,7 +122,7 @@ impl DvmOrchestrator {
         stores: Arc<ServiceStores>,
         keys: Arc<RelayKeySource>,
         clock: Arc<dyn Clock>,
-        hub: broadcast::Sender<Arc<Event>>,
+        hub: broadcast::Sender<Arc<PublishedEvent>>,
         config: DvmWorkerConfig,
         poll_interval: Duration,
     ) -> Self {
@@ -484,7 +485,9 @@ impl DvmOrchestrator {
                 .events
                 .create(&EventRecord::from_event(&event))
                 .await?;
-            let _ = self.hub.send(Arc::new(event.clone()));
+            let _ = self
+                .hub
+                .send(Arc::new(PublishedEvent::new(Arc::new(event.clone()))));
 
             let update = DvmJobUpdate {
                 id: job.id,

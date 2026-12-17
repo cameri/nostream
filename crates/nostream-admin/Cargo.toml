@@ -31,6 +31,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# `tests/rate_limit.rs` drives `nostream_relay::testing::FailingLimiter` (ADR 0034, D45).
+nostream-relay = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

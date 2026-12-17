@@ -18,7 +18,7 @@ use nostream_storage::repositories::{ActionableTarget, NewReport};
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::strategies::{EventStrategy, event_record};
+use crate::strategies::{EventStrategy, broadcast_event, event_record};
 
 /// The `report` arm: kind 1984.
 #[derive(Debug, Clone, Copy, Default)]
@@ -27,7 +27,7 @@ pub struct ReportStrategy;
 impl EventStrategy for ReportStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {
@@ -45,7 +45,7 @@ impl EventStrategy for ReportStrategy {
                 return Ok(());
             }
 
-            let _ = context.broadcast.send(Arc::new(event.clone()));
+            broadcast_event(event, context);
 
             if let Err(error) = record_report(event, context).await {
                 tracing::error!(

@@ -90,7 +90,8 @@ list's length) are untouched.
 
 The admin API is not converted. Five call sites use `validate_document` alone:
 `crates/nostream-admin/src/controllers/post_settings_validate.rs:21`
-(`POST /admin/settings/validate`), `crates/nostream-admin/src/state.rs:1084`,
+(`POST /admin/settings/validate`), `crates/nostream-admin/src/state.rs:1136` (re-targeted by
+the lines #1473 adds above it),
 `crates/nostream-admin/src/controllers/patch_settings.rs:154`,
 `crates/nostream-admin/src/controllers/patch_notifications.rs:58` and
 `crates/nostream-admin/src/utils/moderation.rs:412`. Three of them are **write paths** that
@@ -100,13 +101,18 @@ gate `save_user_settings` on `validate_document` alone — `patch_settings.rs:15
 admin API and discarded by the daemon on the next load. That gap is a follow-up issue, not a
 claim of this record.
 
+**Superseded by ADR 0035 D51.** Every call site named above — and `store.rs:311`, which gates
+`POST /admin/settings/restore` — composes the document with the typed schema, and the two
+log-only sites and the `#[cfg(test)]` caller with them. The clause "the admin API is not
+converted" no longer holds; the composition and its admission rule are unchanged.
+
 ### D39 — Absence and emptiness are still clean
 
 An existing empty directory, a nonexistent directory and a checkout with no `settings.yaml`
 all report `settings valid: 0 issues` at exit 0 on both doors, as they did before this change.
 The shipped defaults are parsed into `Settings` before any walk
-(`crates/nostream-config/src/load.rs:443-444`), and an absent user document returns before the
-walk (`:461-468`), so the composition never runs on either path.
+(`crates/nostream-config/src/load.rs:446-447`), and an absent user document returns before the
+walk (`:464-470`), so the composition never runs on either path.
 
 ## Consequences
 
@@ -122,10 +128,12 @@ walk (`:461-468`), so the composition never runs on either path.
 - A typed fault at a path the walk already reported is reported once, by the walk.
 - The worked surface is declared as a unit (`crates/nostream-config/spec/
   settings-bound-report.unit.toml`, 27 stories across four targets) with empty capability
-  lists, so a storage, egress or settings import in the walk fails `unit-check`.
+  lists, and the declaration's `--source` is `crates/nostream-config/src` — the whole crate,
+  not the walk — so a storage, egress or settings import anywhere in that tree fails
+  `unit-check`.
 - The `unit-check` job filters each `--list` capture to the declaration's names rather than
   supplying the raw list: a raw list fails the check on the first test no story claims
-  (`crates/nostream-unit/src/lib.rs:354-371`), and each of the four targets holds tests outside
+  (`crates/nostream-unit/src/lib.rs:405-419`), and each of the four targets holds tests outside
   this surface, so the enumeration is deliberate (spec R8) and the declaration, not the tree,
   is the index of what the surface covers. The cost is that a newly added test in one of those
   four targets is not reported as unclaimed by this job.

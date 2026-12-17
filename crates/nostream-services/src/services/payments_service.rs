@@ -12,9 +12,11 @@ use nostream_core::Pubkey;
 use nostream_core::clock::Clock;
 use nostream_core::crypto::sign_event;
 use nostream_core::event::{Event, EventId, Signature};
+use nostream_relay::PublishedEvent;
+use nostream_relay::nip43_membership::MembershipListPublisher;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_storage::repositories::{
-    EventRecord, FieldUpdate, Invoice, InvoiceStatus, InvoiceUnit, UserPatch,
+    EventRecord, FieldUpdate, Invoice, InvoicePurpose, InvoiceStatus, InvoiceUnit, UserPatch,
 };
 
 use crate::error::ServicesError;
@@ -37,8 +39,11 @@ pub struct PaymentsService {
     clock: Arc<dyn Clock>,
     keys: Arc<RelayKeySource>,
     stores: Arc<ServiceStores>,
-    hub: broadcast::Sender<Arc<Event>>,
+    hub: broadcast::Sender<Arc<PublishedEvent>>,
     processor: Arc<dyn PaymentProcessor>,
+    /// Publishes the membership list after the admission this service performs; the same rules
+    /// the relay's strategies inherit, over the same relay key and channel.
+    membership_list: MembershipListPublisher,
 }
 
 impl PaymentsService {
@@ -48,9 +53,18 @@ impl PaymentsService {
         clock: Arc<dyn Clock>,
         keys: Arc<RelayKeySource>,
         stores: Arc<ServiceStores>,
-        hub: broadcast::Sender<Arc<Event>>,
+        hub: broadcast::Sender<Arc<PublishedEvent>>,
         processor: Arc<dyn PaymentProcessor>,
     ) -> Self {
+        let membership_list = MembershipListPublisher::new(
+            Arc::clone(&settings),
+            Arc::clone(&clock),
+            Arc::clone(&stores.events),
+            Arc::clone(&stores.users),
+            Arc::clone(&keys),
+            hub.clone(),
+        );
+
         Self {
             settings,
             clock,
@@ -58,6 +72,7 @@ impl PaymentsService {
             stores,
             hub,
             processor,
+            membership_list,
         }
     }
 
@@ -118,6 +133,9 @@ impl PaymentsService {
             amount_paid: None,
             unit: created.unit,
             status: created.status,
+            purpose: InvoicePurpose::Admission,
+            term_amount_msats: None,
+            term_period_seconds: None,
             description: created.description,
             confirmed_at: None,
             expires_at: Some(expires_at),
@@ -153,15 +171,22 @@ impl PaymentsService {
         Ok(self.stores.invoices.update_status(id, status).await?)
     }
 
-    /// `confirmInvoice`: the three guards, the confirmation, admission and the outbox row.
+    /// `confirmInvoice`: the three guards, the confirmation, admission, the paid row and the
+    /// membership list.
     ///
-    /// The capture runs the three writes in one `SERIALIZABLE` transaction. Here they are three
-    /// repository calls on either backend: the traits carry no transaction (only
-    /// `PostgresTransaction` does, and LMDB has no counterpart), so a process that stops between
-    /// them leaves the invoice confirmed without the admission or the notification. Each write
-    /// is safe to repeat — confirming a confirmed invoice and admitting an admitted user change
-    /// nothing — so a retry finishes the work, at the cost of a second outbox row. A
-    /// cross-repository transaction on the seam is what would close this (#1206).
+    /// The capture runs the writes in one `SERIALIZABLE` transaction. Here they are repository
+    /// calls on either backend: the traits carry no transaction (only `PostgresTransaction` does,
+    /// and LMDB has no counterpart), so a process that stops between them leaves the earlier ones
+    /// written. Each write is safe to repeat — confirming a confirmed invoice and admitting an
+    /// admitted user change nothing — so a retry finishes the work, at the cost of a second
+    /// outbox row.
+    ///
+    /// The paid row is enqueued **before** the membership list is published. The publish awaits
+    /// five times inside it, and a process that stopped at one of those awaits would leave an
+    /// admission whose notification was never written: the invoice has left the pending page, so
+    /// nothing returns to it. Writing the row first is what closes that window, so a stop inside
+    /// the publish can no longer lose the notification. A cross-repository transaction on the
+    /// seam would close what this order does not (#1206).
     pub async fn confirm_invoice(&self, invoice: &Invoice) -> Result<(), ServicesError> {
         let Some(confirmed_at) = invoice.confirmed_at else {
             return Err(ServicesError::Payment(
@@ -190,13 +215,16 @@ impl PaymentsService {
         let amount_paid_msats = to_msats(amount_paid, invoice.unit);
         let admission_fee = self.admission_fee(&invoice.pubkey);
 
-        if admission_fee > 0 && amount_paid_msats >= admission_fee {
+        let admits = admission_fee > 0 && amount_paid_msats >= admission_fee;
+
+        if admits {
             self.stores
                 .users
                 .admit_user(&invoice.pubkey, self.now())
                 .await?;
         }
 
+        // Written before the publish, so a stop inside it cannot cost the notification.
         self.stores
             .notification_outbox
             .enqueue(
@@ -210,6 +238,13 @@ impl PaymentsService {
                 }),
             )
             .await?;
+
+        if admits {
+            // The admission this confirm performed changes the member set, so the list is
+            // republished after it — and after the paid row above, so a stop inside this publish
+            // cannot lose the notification. Fire-and-forget, as the strategies treat their call.
+            self.membership_list.publish().await;
+        }
 
         Ok(())
     }
@@ -299,7 +334,9 @@ impl PaymentsService {
                 .events
                 .create(&EventRecord::from_event(&event))
                 .await?;
-            let _ = self.hub.send(Arc::new(event));
+            let _ = self
+                .hub
+                .send(Arc::new(PublishedEvent::new(Arc::new(event))));
 
             Ok::<(), ServicesError>(())
         }

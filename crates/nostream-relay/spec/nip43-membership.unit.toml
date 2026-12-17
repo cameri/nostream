@@ -1,0 +1,255 @@
+# The membership-list surface: the publisher, the payments call site and the daemon's
+# reconcile loop, bound to the tests that pin each rule (ADR 0033).
+#
+# The import scan covers `crates/nostream-relay/src/nip43_membership.rs` only: the publisher
+# declares a `nostream_storage` edge and a `nostream_config` edge, which is where the
+# declaration's two capabilities come from. The call sites in `nostream-services` (the
+# payments service and the reconcile worker) and `nostream-mcp` (the door that writes and
+# does not publish) are pinned by their stories' tests, not by this layer rule — a
+# `unit-check` surface takes one source, and the seam is deliberately one signer.
+[surface]
+name = "nip43-membership"
+crate = "nostream-relay"
+module = "nip43_membership"
+symbol = "MembershipListPublisher"
+
+[capabilities]
+egress = []
+db = ["nostream_storage::repositories"]
+config = ["nostream_config"]
+
+[[story]]
+name = "two_changes_in_one_second_leave_one_row_and_two_frames"
+target = "nip43_membership"
+test = "two_changes_in_one_second_leave_one_row_and_two_frames"
+given = "three admitted members, one of them vanished, and a real LMDB store"
+when = "an admission is added and the list is published twice in one second"
+then = "one kind-13534 row stands, the second publish stores created_at = now + 1, and exactly two frames carry the two tag lists"
+
+[[story]]
+name = "an_unchanged_admitted_set_publishes_nothing"
+target = "nip43_membership"
+test = "an_unchanged_admitted_set_publishes_nothing"
+given = "a published list over a real LMDB store and an unchanged admitted set"
+when = "the list is published again"
+then = "the slot's event_id and created_at stand and no frame is sent"
+
+[[story]]
+name = "an_unchanged_publish_scans_once"
+target = "nip43_membership"
+test = "an_unchanged_publish_scans_once"
+given = "one admitted member and an already published list"
+when = "the list is published again"
+then = "the admitted-set query ran exactly twice, once per publish, and the second publish writes nothing"
+
+[[story]]
+name = "a_vanished_member_leaves_the_republished_list"
+target = "nip43_membership"
+test = "a_vanished_member_leaves_the_republished_list"
+given = "two admitted members, the second then vanished"
+when = "the list is republished"
+then = "the frame names only the first member and the stored created_at moves by one second"
+
+[[story]]
+name = "a_deleted_stored_list_is_republished"
+target = "nip43_membership"
+test = "a_deleted_stored_list_is_republished"
+given = "a published list that is then soft-deleted"
+when = "the list is published again"
+then = "a new live row is written with created_at moved and a different event id"
+
+[[story]]
+name = "a_failed_stored_list_read_still_publishes"
+target = "nip43_membership"
+test = "a_failed_stored_list_read_still_publishes"
+given = "a published list and a store whose find_stored errors"
+when = "the list is published again"
+then = "the publish still builds, upserts and broadcasts a new row rather than skipping"
+
+[[story]]
+name = "the_created_at_is_the_later_of_the_clock_and_the_stored_second"
+target = "nip43_membership"
+test = "the_created_at_is_the_later_of_the_clock_and_the_stored_second"
+given = "a stored list at the frozen second, and a clock later advanced"
+when = "a member is added and the list republished each time"
+then = "the first republish uses stored + 1 and the later one uses the clock reading"
+
+[[story]]
+name = "the_gate_setting_off_publishes_nothing"
+target = "nip43_membership"
+test = "the_gate_setting_off_publishes_nothing"
+given = "nip43 enabled with publishMembershipList absent and then Some(false)"
+when = "the list is published"
+then = "no kind-13534 row is written, no frame is sent and the admitted set is never scanned"
+
+[[story]]
+name = "the_gate_nip43_disabled_publishes_nothing"
+target = "nip43_membership"
+test = "the_gate_nip43_disabled_publishes_nothing"
+given = "nip43 disabled with the publish gate on"
+when = "the list is published"
+then = "nothing is written, broadcast or scanned"
+
+[[story]]
+name = "info_self_matching_hex_publishes"
+target = "nip43_membership"
+test = "info_self_matching_hex_publishes"
+given = "info.self set to the relay's own pubkey in 64-hex form"
+when = "the list is published"
+then = "the publish proceeds"
+
+[[story]]
+name = "info_self_matching_npub_publishes"
+target = "nip43_membership"
+test = "info_self_matching_npub_publishes"
+given = "info.self set to the relay's own pubkey as an npub1 value"
+when = "the list is published"
+then = "the npub decodes to the relay key and the publish proceeds"
+
+[[story]]
+name = "info_self_mismatched_hex_publishes_nothing"
+target = "nip43_membership"
+test = "info_self_mismatched_hex_publishes_nothing"
+given = "info.self set to another 64-hex pubkey"
+when = "the list is published"
+then = "nothing is written or broadcast"
+
+[[story]]
+name = "info_self_mismatched_npub_publishes_nothing"
+target = "nip43_membership"
+test = "info_self_mismatched_npub_publishes_nothing"
+given = "info.self set to another pubkey as an npub1 value"
+when = "the list is published"
+then = "the decode differs and nothing is written or broadcast"
+
+[[story]]
+name = "info_self_malformed_npub_publishes_nothing"
+target = "nip43_membership"
+test = "info_self_malformed_npub_publishes_nothing"
+given = "info.self set to an npub1 value that does not decode"
+when = "the list is published"
+then = "the publish refuses and nothing is written or broadcast"
+
+[[story]]
+name = "info_self_non_pubkey_is_treated_as_unset"
+target = "nip43_membership"
+test = "info_self_non_pubkey_is_treated_as_unset"
+given = "info.self set to a string that is neither 64-hex nor an npub"
+when = "the list is published"
+then = "the value is unset and the publish proceeds"
+
+[[story]]
+name = "the_list_is_cut_to_the_cap"
+target = "nip43_membership"
+test = "the_list_is_cut_to_the_cap"
+given = "10 001 admitted members and the cap of 10 000"
+when = "the list is published"
+then = "the list carries the protected tag and exactly 10 000 member tags"
+
+[[story]]
+name = "concurrent_publishes_are_serialised"
+target = "nip43_membership"
+test = "concurrent_publishes_are_serialised"
+given = "two publishes started concurrently"
+when = "both run to completion"
+then = "the process-wide lock serialises their read-modify-writes and the later one stores created_at = stored + 1"
+
+[[story]]
+name = "a_connected_client_receives_the_full_list"
+target = "nip43_membership"
+test = "a_connected_client_receives_the_full_list"
+given = "a joined member and a connected subscription over a real socket"
+when = "the list is published"
+then = "the subscriber receives the full kind-13534 event"
+
+[[story]]
+name = "an_unwritable_store_does_not_fail_the_membership_change"
+target = "nip43_membership"
+test = "an_unwritable_store_does_not_fail_the_membership_change"
+given = "a store whose upsert fails and a successful join"
+when = "the join strategy runs"
+then = "the request's OK is the capture's welcome and no frame is sent"
+
+[[story]]
+name = "a_store_that_did_not_write_is_not_broadcast"
+target = "nip43_membership"
+test = "a_store_that_did_not_write_is_not_broadcast"
+given = "a store whose upsert answers 0 and writes nothing"
+when = "the list is published"
+then = "the upsert is attempted and no frame is sent"
+
+[[story]]
+name = "a_failed_publish_is_repaired_by_the_next_membership_change"
+target = "nip43_membership"
+test = "a_failed_publish_is_repaired_by_the_next_membership_change"
+given = "a published list naming A and B, B revoked, and every upsert answering 0"
+when = "the revoke's publish fails and a later admission publishes again"
+then = "the stale list stands through the failure, and the next publish writes the canonical A and C list at created_at stored + 1 with one frame"
+
+[[story]]
+name = "a_tick_republishes_a_list_that_names_a_revoked_key"
+target = "membership_list"
+test = "a_tick_republishes_a_list_that_names_a_revoked_key"
+given = "only A admitted and a stored list naming A and B at the frozen second"
+when = "the reconcile loop ticks at a 10 ms interval"
+then = "the slot moves to created_at + 1, the stored tags are exactly the protected tag and A, and one frame carries it"
+
+[[story]]
+name = "a_tick_with_an_unchanged_list_writes_and_broadcasts_nothing"
+target = "membership_list"
+test = "a_tick_with_an_unchanged_list_writes_and_broadcasts_nothing"
+given = "a stored list already canonical for the admitted set"
+when = "the loop ticks for 100 ms"
+then = "the slot's event_id and created_at stand, one row exists and no frame arrives"
+
+[[story]]
+name = "a_tick_with_the_gate_off_writes_nothing"
+target = "membership_list"
+test = "a_tick_with_the_gate_off_writes_nothing"
+given = "publishMembershipList false, and then nip43 disabled, over a stale stored list"
+when = "the loop ticks for 100 ms at a 10 ms interval"
+then = "the slot stands, one row exists and no frame arrives"
+
+[[story]]
+name = "the_first_tick_waits_one_interval"
+target = "membership_list"
+test = "the_first_tick_waits_one_interval"
+given = "the production 60 000 ms interval over a stale stored list"
+when = "100 ms pass after start"
+then = "the slot stands, so there is no boot publish"
+
+[[story]]
+name = "the_worker_stops_on_the_drain"
+target = "membership_list"
+test = "the_worker_stops_on_the_drain"
+given = "a running reconcile loop"
+when = "the drain begins"
+then = "the task returns Ok(()) within two seconds"
+
+[[story]]
+name = "confirm_invoice_publishes_the_list_when_it_admits"
+target = "payments_service"
+test = "confirm_invoice_publishes_the_list_when_it_admits"
+given = "the publish gate on, a positive admission fee and a Completed invoice paid above it"
+when = "confirm_invoice runs"
+then = "the payer is admitted and one stored list names exactly the payer at the clock reading, carried by one frame"
+
+[[story]]
+name = "a_confirm_below_the_admission_fee_publishes_nothing"
+target = "payments_service"
+test = "a_confirm_below_the_admission_fee_publishes_nothing"
+given = "a fee above the paid amount, and separately a fee whitelisting the payer"
+when = "confirm_invoice runs"
+then = "nobody is admitted and no list row or frame is produced"
+
+[[story]]
+name = "a_sidecar_revoke_is_republished_by_the_relay_reconcile"
+target = "store_families"
+test = "a_sidecar_revoke_is_republished_by_the_relay_reconcile"
+given = "a seeded list naming A and B in a real LMDB store, both admitted, and the publish gate on"
+when = "the MCP door revokes B and the reconcile loop over the same store runs"
+then = "the door's write leaves the slot and the revoked key in place, and the loop writes the canonical A list at created_at + 1"
+
+[proof]
+command = "cargo test -p nostream-relay --test nip43_membership && cargo test -p nostream-services --test membership_list && cargo test -p nostream-services --test payments_service && cargo test -p nostream-mcp --test store_families"
+expect = "test result: ok."

@@ -1051,10 +1051,11 @@ maintenance worker runs in another process and its passes are not visible here"
             .as_ref()
             .ok()
             .and_then(|published| published.document.relay_pubkey);
+        let self_pubkey = nip11::resolve_self(&settings, signing_pubkey);
         let nip11 = serde_json::to_value(nip11::document(
             &settings,
             &self.implementation.version,
-            signing_pubkey,
+            self_pubkey,
         ))?;
         let relay = match published {
             Ok(published) => json!({

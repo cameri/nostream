@@ -88,14 +88,44 @@ pub fn merged_documents(paths: &SettingsPaths) -> Result<(Value, Value), CliErro
 ///
 /// Only the file's own failure moves: a document that loads but fails validation stays the
 /// reported class (`Config update rejected by validation:`, D9's exit 2 for `config validate`).
+///
+/// The rendered message is escaped once here, at the writer: `ConfigError` interpolates its
+/// `PathBuf` fields raw, so a `--config-dir` carrying a newline would otherwise forge a second
+/// stderr line (`ConfigError`'s `Display` stays verbatim, ADR 0022 D4, #1473).
 fn settings_failure(error: nostream_config::ConfigError) -> CliError {
-    CliError::command(error.to_string())
+    CliError::command(EscapedStr(&error.to_string()).to_string())
+}
+
+/// A fit failure as the CLI's bare class, escaped once at the writer.
+///
+/// `fit`'s finding is rendered first and escaped here, never in `Issue::Display`: the class
+/// text is schema-spelled today, but the renderer is what keeps that true if it ever is not
+/// (ADR 0022 D4, #1473).
+fn fit_failure(issue: nostream_config::Issue) -> CliError {
+    CliError::Config(EscapedStr(&issue.to_string()).to_string())
+}
+
+/// A config write failure as the captured bare line, escaped once at the writer.
+///
+/// `save` reports the document's write failure without the thrown `Error: ` prefix, and the
+/// `ConfigError` can carry a path with control or bidi characters
+/// (`ConfigError`'s `Display` stays verbatim, ADR 0022 D4, #1536).
+fn config_failure(error: nostream_config::ConfigError) -> CliError {
+    CliError::Config(EscapedStr(&error.to_string()).to_string())
+}
+
+/// A path error as the captured bare line, escaped once at the writer.
+///
+/// `PathError` interpolates the operator's path argument, so a newline in it must not forge a
+/// second stderr line (`PathError`'s `Display` stays verbatim, ADR 0022 D4, #1536).
+fn path_failure(error: nostream_config::path::PathError) -> CliError {
+    CliError::Config(EscapedStr(&error.to_string()).to_string())
 }
 
 /// The merged document as typed settings, which is what a command that opens a store needs.
 pub fn effective_settings(paths: &SettingsPaths) -> Result<nostream_config::Settings, CliError> {
     let (defaults, merged) = merged_documents(paths)?;
-    fit(&merged, &defaults).map_err(|issue| CliError::Config(issue.to_string()))
+    fit(&merged, &defaults).map_err(fit_failure)
 }
 
 /// `config validate`: print one `path: message` line per issue and exit 2, or confirm a clean
@@ -173,13 +203,20 @@ pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutpu
     let served = serde_yaml::to_value(&outcome.settings)
         .map_err(|error| CliError::Config(error.to_string()))?;
 
-    let Some(value) =
-        get_by_path(&served, path).map_err(|error| CliError::Config(error.to_string()))?
-    else {
+    let path_error = |error: nostream_config::path::PathError| {
+        if json {
+            CliError::Config(error.to_string())
+        } else {
+            path_failure(error)
+        }
+    };
+    let Some(value) = get_by_path(&served, path).map_err(path_error)? else {
         return Err(if json {
+            // The `--json` envelope is its own escaping layer: `serde_json` escapes the path's
+            // control bytes in the wire message, so the text stays raw here (ADR 0022 D4).
             CliError::json(format!("Path not found: {path}"), 1)
         } else {
-            CliError::reported_line(format!("Path not found: {path}"))
+            CliError::reported_line(format!("Path not found: {}", EscapedStr(path)))
         });
     };
 
@@ -189,8 +226,7 @@ pub fn get(paths: &SettingsPaths, path: &str, json: bool) -> Result<CommandOutpu
     // for the comparison — a path the merged document never reaches leaves no note — and the
     // comparison is the numeric [`same_value`], not `serde_yaml`'s structural `!=`.
     let note = if outcome.used_defaults
-        && let Some(file) =
-            get_by_path(&merged, path).map_err(|error| CliError::Config(error.to_string()))?
+        && let Some(file) = get_by_path(&merged, path).map_err(path_error)?
         && !same_value(file, value)
     {
         Some(file)
@@ -289,7 +325,7 @@ pub fn set(
     let defaults = load_defaults(&paths.default_settings_file).map_err(settings_failure)?;
 
     let path_issues = nostream_config::path::validate_path_against_defaults(&defaults, path)
-        .map_err(|error| CliError::Config(error.to_string()))?;
+        .map_err(path_failure)?;
     if let Some(issue) = path_issues.first() {
         return Err(CliError::reported_line(issue.message.clone()));
     }
@@ -302,25 +338,25 @@ pub fn set(
     let user = load_user_settings(&paths.config_base_dir)
         .map_err(settings_failure)?
         .unwrap_or(Value::Mapping(Default::default()));
-    let next =
-        set_by_path(&user, path, value).map_err(|error| CliError::Config(error.to_string()))?;
+    let next = set_by_path(&user, path, value).map_err(path_failure)?;
 
     if validate_before_write {
         let (_, merged) = merged_documents(paths)?;
         let introduced = get_by_path(&next, path)
-            .map_err(|error| CliError::Config(error.to_string()))?
+            .map_err(path_failure)?
             .cloned()
             .unwrap_or(Value::Null);
-        let merged_next = set_by_path(&merged, path, introduced)
-            .map_err(|error| CliError::Config(error.to_string()))?;
+        let merged_next = set_by_path(&merged, path, introduced).map_err(path_failure)?;
         let issues = validate_document_and_fit(&merged_next, &defaults);
 
         if !issues.is_empty() {
+            // Each rejection is the rendered finding escaped once, so a key carrying a newline
+            // stays one physical line (`Issue::Display` stays verbatim, ADR 0022 D4, #1473).
             let mut lines = vec!["Config update rejected by validation:".to_owned()];
             lines.extend(
                 issues
                     .iter()
-                    .map(|issue| format!("- {}: {}", issue.path, issue.message)),
+                    .map(|issue| format!("- {}", EscapedStr(&issue.to_string()))),
             );
             return Err(CliError::Reported {
                 lines,
@@ -336,8 +372,7 @@ pub fn set(
 
 /// Writes the settings document with a timestamped backup of the previous file.
 pub fn save(paths: &SettingsPaths, document: &Value) -> Result<(), CliError> {
-    save_with_backup(paths, document, Utc::now())
-        .map_err(|error| CliError::Config(error.to_string()))
+    save_with_backup(paths, document, Utc::now()).map_err(config_failure)
 }
 
 /// `config env list`: the `.env` table, sorted by key, secrets masked unless `--show-secrets`.
@@ -537,6 +572,34 @@ mod tests {
                 "Environment validation failed:",
                 "- WORKER COUNT (WORKER_COUNT): WORKER_COUNT must be an integer"
             ]
+        );
+    }
+
+    /// `effective_settings` renders a fit finding through `fit_failure`, which escapes it once:
+    /// a message carrying a newline stays one physical line with the escape spelled, not
+    /// doubled (`Issue::Display` stays verbatim, ADR 0022 D4, #1473).
+    #[test]
+    fn effective_settings_escapes_a_fit_issue_that_carries_a_newline() {
+        let issue =
+            nostream_config::Issue::new("network.maxPayloadSize", "must not be negative\nforged");
+        let rendered = fit_failure(issue).to_string();
+
+        assert_eq!(
+            rendered.lines().count(),
+            1,
+            "one physical line: {rendered:?}"
+        );
+        assert!(
+            rendered.contains("must not be negative\\nforged"),
+            "the newline is spelled: {rendered:?}"
+        );
+        assert!(
+            !rendered.chars().any(char::is_control),
+            "no raw control character: {rendered:?}"
+        );
+        assert!(
+            !rendered.contains("must not be negative\\\\nforged"),
+            "the escape is not doubled: {rendered:?}"
         );
     }
 }

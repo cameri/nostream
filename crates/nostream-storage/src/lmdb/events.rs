@@ -1849,8 +1849,8 @@ pub(crate) struct Matcher<'a> {
     /// searched filter's keys prove none — the term index selects a row by its content — so a
     /// matcher carrying terms never sees one, whatever the caller's plan says.
     proven: Option<&'a str>,
-    /// The filter's resolved search terms, `None` when it is not a search.
-    terms: Option<Vec<String>>,
+    /// The filter's prepared search query, `None` when the filter is not a search.
+    search: Option<search::SearchQuery>,
 }
 
 impl<'a> Matcher<'a> {
@@ -1888,19 +1888,20 @@ impl<'a> Matcher<'a> {
         proven: Option<&'a str>,
         terms: Option<Vec<String>>,
     ) -> Self {
+        let search = terms.map(search::SearchQuery::new);
         Self {
             filter,
             gates,
             now,
             live,
-            proven: if terms.is_some() { None } else { proven },
-            terms,
+            proven: if search.is_some() { None } else { proven },
+            search,
         }
     }
 
     /// The search terms this matcher carries, `None` when the filter is not a search.
     pub(crate) fn terms(&self) -> Option<&[String]> {
-        self.terms.as_deref()
+        self.search.as_ref().map(search::SearchQuery::terms)
     }
 
     pub(crate) fn matches(
@@ -1915,7 +1916,7 @@ impl<'a> Matcher<'a> {
         let header = rows::event_header(value)?;
         // A search whose query held no token selects nothing: it refuses every row rather than
         // falling through to "no terms, no restriction".
-        if self.terms.as_deref().is_some_and(<[String]>::is_empty) {
+        if self.terms().is_some_and(<[String]>::is_empty) {
             return Ok(None);
         }
 
@@ -1965,15 +1966,15 @@ impl<'a> Matcher<'a> {
         // carries tag criteria pays for its body once, and a row that needs neither reads only
         // the header.
         let mut rank = None;
-        if self.carries_other_tag_criteria() || self.terms.is_some() {
+        if self.carries_other_tag_criteria() || self.search.is_some() {
             let record = rows::decode_event(value)?;
             if self.carries_other_tag_criteria()
                 && !tag_criteria_match(&self.filter.tags, &record, self.proven)
             {
                 return Ok(None);
             }
-            if let Some(terms) = &self.terms {
-                match search::verdict(&record.event.content, terms) {
+            if let Some(search) = &self.search {
+                match search.verdict(&record.event.content) {
                     Some(found) => rank = Some(found),
                     None => return Ok(None),
                 }

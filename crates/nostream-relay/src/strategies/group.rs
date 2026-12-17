@@ -14,7 +14,7 @@ use nostream_core::Event;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::strategies::{EventStrategy, event_record, is_lowercase_hex64};
+use crate::strategies::{EventStrategy, broadcast_event, event_record, is_lowercase_hex64};
 
 /// The `group` arm.
 #[derive(Debug, Clone, Copy, Default)]
@@ -23,7 +23,7 @@ pub struct GroupStrategy;
 impl EventStrategy for GroupStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {
@@ -44,7 +44,7 @@ impl EventStrategy for GroupStrategy {
             );
 
             if count > 0 {
-                let _ = context.broadcast.send(Arc::new(event.clone()));
+                broadcast_event(event, context);
             }
 
             Ok(())

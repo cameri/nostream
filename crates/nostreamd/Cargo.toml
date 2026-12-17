@@ -44,7 +44,7 @@ otlp = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:tracing-opentelemetr
 futures-util.workspace = true
 log.workspace = true
 sqlx.workspace = true
-nostream-relay.workspace = true
+nostream-relay = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 

@@ -29,8 +29,10 @@
 //! and the zod filter schema's rules with `count_filter_values`/`is_generic_tag_query`,
 //! subscription normalisation, NIP-13 difficulty, NIP-40 expiration, NIP-44 v2, the strict
 //! event schema ([`validation::validate_event`] with the kind 7/17/10002 and geohash
-//! refinements), the wire codec ([`messages::decode`] and the one encoder
-//! `RelayMessage::to_text`), NIP-42 ([`nip42::authenticate`], [`nip42::generate_challenge`]
+//! refinements), the wire codec ([`messages::decode`], and
+//! [`messages::RelayMessage::to_text`] beside [`messages::EncodedEventBody`], which frames a
+//! live `EVENT` from a body shared by every subscription), NIP-42 ([`nip42::authenticate`],
+//! [`nip42::generate_challenge`]
 //! and [`nip42::Nip42Session`]), NIP-98 ([`nip98::verify`]; the replay claim on the event
 //! id is the admin job's, ADR 0010), the NIP-43 invite code and its event, the NIP-05 identifier
 //! helpers and [`nip05::verify`] over its [`nip05::Nip05Fetch`] seam, the

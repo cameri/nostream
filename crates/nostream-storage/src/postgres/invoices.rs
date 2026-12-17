@@ -9,7 +9,8 @@ use crate::error::StorageError;
 use crate::repositories::{Invoice, InvoiceStatus};
 
 pub(super) const INVOICE_COLUMNS: &str = "id, pubkey, bolt11, amount_requested, amount_paid, unit, status, \
-description, confirmed_at, expires_at, updated_at, created_at, verify_url";
+purpose, term_amount_msats, term_period_seconds, description, confirmed_at, expires_at, \
+updated_at, created_at, verify_url";
 
 /// `findById`: one row by primary key.
 pub(crate) async fn find_by_id<'e, E>(
@@ -44,6 +45,15 @@ where
     let requested_slot = args.push(Arg::BigInt(invoice.amount_requested));
     let unit_slot = args.push(Arg::Text(invoice.unit.as_str().to_owned()));
     let status_slot = args.push(Arg::Text(invoice.status.as_str().to_owned()));
+    let purpose_slot = args.push(Arg::Text(invoice.purpose.as_str().to_owned()));
+    let term_amount_slot = match invoice.term_amount_msats {
+        Some(amount) => args.push(Arg::BigInt(amount)),
+        None => args.push(Arg::NullBigInt),
+    };
+    let term_period_slot = match invoice.term_period_seconds {
+        Some(seconds) => args.push(Arg::Int(seconds)),
+        None => args.push(Arg::NullInt),
+    };
     let description_slot = args.push(Arg::Text(invoice.description.clone()));
     let expires_slot = match invoice.expires_at {
         Some(expires_at) => args.push(Arg::NaiveTimestamp(expires_at.naive_utc())),
@@ -57,10 +67,11 @@ where
     };
 
     let sql = format!(
-        "INSERT INTO invoices (id, pubkey, bolt11, amount_requested, unit, status, description, \
-         expires_at, updated_at, created_at, verify_url) VALUES ({id_slot}, {pubkey_slot}, \
-         {bolt11_slot}, {requested_slot}, {unit_slot}, {status_slot}, {description_slot}, \
-         {expires_slot}, {updated_slot}, {created_slot}, {verify_slot}) \
+        "INSERT INTO invoices (id, pubkey, bolt11, amount_requested, unit, status, purpose, \
+         term_amount_msats, term_period_seconds, description, expires_at, updated_at, created_at, \
+         verify_url) VALUES ({id_slot}, {pubkey_slot}, {bolt11_slot}, {requested_slot}, \
+         {unit_slot}, {status_slot}, {purpose_slot}, {term_amount_slot}, {term_period_slot}, \
+         {description_slot}, {expires_slot}, {updated_slot}, {created_slot}, {verify_slot}) \
          ON CONFLICT (id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at"
     );
 

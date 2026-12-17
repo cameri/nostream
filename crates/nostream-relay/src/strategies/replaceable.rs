@@ -17,7 +17,7 @@ use nostream_storage::StorageError;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
-use crate::strategies::{EventStrategy, event_record};
+use crate::strategies::{EventStrategy, broadcast_event, event_record};
 
 /// The `replaceable` arm: kinds 0, 3, 41 and 10000..=19999.
 #[derive(Debug, Clone, Copy, Default)]
@@ -26,7 +26,7 @@ pub struct ReplaceableStrategy;
 impl EventStrategy for ReplaceableStrategy {
     fn execute<'a>(
         &'a self,
-        event: &'a Event,
+        event: &'a Arc<Event>,
         context: &'a HandlerContext,
     ) -> Pin<Box<dyn Future<Output = Result<(), RelayError>> + Send + 'a>> {
         Box::pin(async move {
@@ -42,7 +42,7 @@ impl EventStrategy for ReplaceableStrategy {
                     );
 
                     if count > 0 {
-                        let _ = context.broadcast.send(Arc::new(event.clone()));
+                        broadcast_event(event, context);
                     }
                 }
                 Err(StorageError::DuplicateEvent) => {

@@ -3,16 +3,17 @@
 //! Mirrors the capture's one object literal
 //! (`src/handlers/request-handlers/root-request-handler.ts:116-210`), audited field by field
 //! at `docs/rewrite/nip-parity.md:717-767`, with the field-set verdicts recorded in ADR 0016
-//! D4. Nothing serves it: `nostream-cli info` builds its own payload and the HTTP surface is
-//! still shut (D1), so this module is the builder a surface will adopt, not a route.
+//! D4. The daemon serves it on the public listener through the fallback's NIP-11 middleware;
+//! the builder itself stays surface-free.
 //! `info` keeps its own assembly because its output is pinned byte for byte and carries no
 //! document, so sharing this builder would buy it nothing and put the pin at risk.
 //!
 //! The rule behind the drops is the audit's: advertise what the relay enforces.
 //! `max_filters` and `max_filter_values` stay because `subscribe.rs` and `count.rs` check
 //! them; `min_prefix` and `max_event_tags` go because nothing does; `supported_nip_extensions`,
-//! `supported_mips` and `fees.subscription` have no Rust source at all, and `payments_url` and
-//! `peering` name surfaces this relay does not serve.
+//! `supported_mips` and `fees.subscription` have no Rust source at all, and `payments_url`
+//! names a surface this relay does not serve. `peering` is built from the settings, and
+//! disabled is exactly `{"enabled": false}`.
 
 use nostream_config::settings::{ContentLimitsOrVec, FeeSchedule, Settings};
 use nostream_core::Pubkey;
@@ -44,6 +45,7 @@ pub struct RelayInformationDocument {
     pub terms_of_service: Option<String>,
     pub limitation: Limitation,
     pub fees: Fees,
+    pub peering: Peering,
 }
 
 /// The `limitation` block: the bounds this relay enforces, and nothing it does not.
@@ -98,11 +100,62 @@ pub struct Fee {
     pub unit: String,
 }
 
-/// The document for these settings, this version and the identity the published document names.
+/// The `peering` block: the feeds and terms other relays can read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Peering {
+    Disabled(PeeringDisabled),
+    Enabled(PeeringEnabled),
+}
+
+/// Disabled peering advertises only the fact that no feeds are offered, so a half-configured
+/// section never reads as an offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PeeringDisabled {
+    pub enabled: bool,
+}
+
+/// Enabled peering: the trimmed contact/endpoint, the configured proof-of-work floor, the
+/// feeds and the flat-period terms. An empty `terms` list is the settlement-free case and is
+/// serialized as `[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PeeringEnabled {
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    pub min_pow_difficulty: u16,
+    pub scopes: Vec<PeeringScopeDocument>,
+    pub terms: Vec<PeeringTermDocument>,
+}
+
+/// One advertised feed (`peering.scopes`), with the settings' rolling window spelled
+/// `window_seconds` as NIP-11 does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PeeringScopeDocument {
+    pub kinds: Vec<nostream_core::KindSelector>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_seconds: Option<i64>,
+}
+
+/// One advertised price (`peering.terms`), the NIP-11 fee-object shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PeeringTermDocument {
+    pub amount: i64,
+    pub unit: String,
+    pub period: i64,
+}
+
+/// The document for these settings, this version and the resolved identity.
 ///
-/// `relay_pubkey` is the only source of `self`: with no fresh status document there is no
-/// identity, and a settings value or the answering process's environment would be a key the
-/// relay may not sign with (R11).
+/// `relay_pubkey` is the `self` the caller resolved — the fresh status document's key, the
+/// relay's signing key, or a parsable configured value (see [`resolve_self`]). The builder
+/// never derives a key of its own.
 pub fn document(
     settings: &Settings,
     version: &str,
@@ -124,7 +177,70 @@ pub fn document(
         terms_of_service: info.terms_of_service.clone(),
         limitation: limitation(settings),
         fees: fees(settings),
+        peering: peering(settings),
     }
+}
+
+/// `buildPeeringDocument`: disabled is exactly `{"enabled": false}`; enabled carries the
+/// trimmed contact/endpoint, the configured proof-of-work floor, scopes and terms. An empty
+/// terms list is the settlement-free case and is serialized as `[]`.
+fn peering(settings: &Settings) -> Peering {
+    let Some(configured) = settings.peering.as_ref().filter(|peering| peering.enabled) else {
+        return Peering::Disabled(PeeringDisabled { enabled: false });
+    };
+
+    Peering::Enabled(PeeringEnabled {
+        enabled: true,
+        contact: trimmed(configured.contact.as_deref()),
+        endpoint: trimmed(configured.endpoint.as_deref()),
+        min_pow_difficulty: configured.min_request_pow_difficulty.unwrap_or(0),
+        scopes: configured
+            .scopes
+            .iter()
+            .map(|scope| PeeringScopeDocument {
+                kinds: scope.kinds.clone(),
+                since: scope.since,
+                until: scope.until,
+                window_seconds: scope.window_seconds,
+            })
+            .collect(),
+        terms: configured
+            .terms
+            .iter()
+            .map(|term| PeeringTermDocument {
+                amount: term.amount,
+                unit: term.unit.clone(),
+                period: term.period,
+            })
+            .collect(),
+    })
+}
+
+/// A configured string, trimmed, or nothing when it is empty (the capture's
+/// `contact?.trim()` presence test).
+fn trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// The key to advertise as `self`: the status document's key when fresh (or the relay's
+/// signing key), then `info.self` when it parses, then `info.pubkey` when it parses. The
+/// caller supplies the status/signing key; this function never derives one from a settings
+/// value that would be a key the relay may not sign with.
+pub fn resolve_self(settings: &Settings, relay_pubkey: Option<Pubkey>) -> Option<Pubkey> {
+    relay_pubkey
+        .or_else(|| {
+            parse_relay_pubkey(settings.info.self_.as_deref())
+                .ok()
+                .flatten()
+        })
+        .or_else(|| {
+            parse_relay_pubkey(Some(&settings.info.pubkey))
+                .ok()
+                .flatten()
+        })
 }
 
 /// `hasWriteRestriction`: the arms the event handler enforces, and no others.

@@ -38,6 +38,14 @@ webpki-roots.workspace = true
 serde_yaml.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
+# The integration tests link the crate as a dependency, so the `testing` module is visible
+# to them only when their build enables the feature (ADR 0034, D45).
+nostream-services = { path = ".", features = ["testing"] }
+
+[features]
+# The test-support doubles, off by default and on for the tests that name them. The
+# forwarding is mandatory: this crate's testing module calls `nostream_relay::testing`.
+testing = ["nostream-relay/testing"]
 
 [lints]
 workspace = true

@@ -318,12 +318,13 @@ cargo deny --locked --config deny.toml --manifest-path fuzz/Cargo.toml check all
 The second one is the reason this crate is covered at all: `fuzz/` is its own workspace, so the
 root invocation does not see `fuzz/Cargo.lock`. The audit is not a campaign — it runs no
 fuzzing, touches no corpus, and costs seconds — it fails on a vulnerability advisory, on an
-unsound or unmaintained crate that has no `ignore` entry, on a licence outside the policy, or
-on a source outside crates.io. `deny.toml` sets `unmaintained = "all"` and `unsound = "all"` so
-the check sees the whole dependency graph rather than only a workspace member's direct
-dependencies; the three accepted crates (`chrono`, `bincode`, `unsafe-libyaml`) each carry a
-reason and a `2027-03-01` expiry, and `rustix`'s advisory is fixed by its 1.1.6 lock bump
-rather than accepted. A yanked release is still a warning, not a failure.
+unsound or unmaintained crate that has no `ignore` entry, on a licence outside the policy, on a
+source outside crates.io, or on a yanked release. `deny.toml` sets `yanked = "deny"`,
+`unmaintained = "all"` and `unsound = "all"` so the check sees the whole dependency graph
+rather than only a workspace member's direct dependencies; the three accepted crates
+(`chrono`, `bincode`, `unsafe-libyaml`) each carry a reason and a `2027-03-01` expiry, and
+`rustix`'s advisory is fixed by its 1.1.6 lock bump rather than accepted. Duplicate crate
+versions remain warnings (`multiple-versions = "warn"`), not failures.
 
 ## The two premises this replaced
 
