@@ -200,17 +200,17 @@ pub fn is_identifier_character(character: char) -> bool {
 pub struct UsePath {
     pub path: Vec<String>,
     pub binding: Option<String>,
+    pub absolute: bool,
 }
 
 /// Expand one use tree (`foo::{bar, baz::qux as q, *}`) into full paths.
 pub fn expand(body: &str) -> Vec<UsePath> {
-    let body = body.trim_start().trim_start_matches("::");
     let mut parser = Parser {
         characters: body.chars().collect(),
         position: 0,
     };
     let mut paths = Vec::new();
-    parser.tree(&[], &mut paths);
+    parser.tree(&[], false, &mut paths);
     paths
 }
 
@@ -269,8 +269,13 @@ impl Parser {
         (self.position > start).then(|| self.characters[start..self.position].iter().collect())
     }
 
-    fn tree(&mut self, prefix: &[String], out: &mut Vec<UsePath>) {
+    fn tree(&mut self, prefix: &[String], mut absolute: bool, out: &mut Vec<UsePath>) {
         self.skip_space();
+        if self.starts_with("::") {
+            self.position += 2;
+            self.skip_space();
+            absolute = true;
+        }
 
         if self.eat('{') {
             loop {
@@ -280,7 +285,7 @@ impl Parser {
                     break;
                 }
 
-                self.tree(prefix, out);
+                self.tree(prefix, absolute, out);
                 self.skip_space();
 
                 if self.eat(',') {
@@ -321,7 +326,7 @@ impl Parser {
                 if self.peek() == Some('{') {
                     let mut nested = prefix.to_vec();
                     nested.extend(local);
-                    self.tree(&nested, out);
+                    self.tree(&nested, absolute, out);
                     return;
                 }
 
@@ -369,6 +374,7 @@ impl Parser {
             out.push(UsePath {
                 path: full,
                 binding,
+                absolute,
             });
         }
     }

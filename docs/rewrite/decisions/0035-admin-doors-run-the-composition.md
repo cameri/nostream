@@ -164,7 +164,9 @@ type such as `Self::Disk` leaves a bare `Disk` in scope. A const block in an imp
 header has its own local names.
 Unqualified lookup stops at the enclosing module. A leading `self`, `super`
 or `crate` selects a module before lookup, so `use self::fs::*;` also imports the denied
-item when the module imports `std::fs`. The scan treats each source file as its own root.
+item when the module imports `std::fs`. A leading `::` bypasses local bindings.
+The scan checks paths inside macro arguments and keeps bindings inside their delimiters.
+It treats each source file as its own root.
 It does not resolve re-exports across files or infer names from ancestor globs.
 Capability checks still compare the expanded import itself, so an
 enumerated declaration can reject a bare crate import before the deny check runs.

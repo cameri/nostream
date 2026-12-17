@@ -833,12 +833,12 @@ struct PathExpression {
     file: PathBuf,
     line: usize,
     path: Vec<String>,
-    scope: usize,
+    scope: Option<usize>,
 }
 
 struct ScopedImport {
     import: Import,
-    scope: usize,
+    scope: Option<usize>,
     glob: bool,
 }
 
@@ -909,10 +909,11 @@ impl Paths {
 
     /// A glob imports the immediate children of its module. A named import only
     /// reaches a child when another path qualifies it through that binding.
+    /// An absolute path starts with `::` and has no local scope to look up.
     fn denied(
         &self,
         path: &[String],
-        mut scope: usize,
+        mut scope: Option<usize>,
         glob: bool,
         externs: &BTreeMap<String, String>,
         entry: &str,
@@ -933,7 +934,7 @@ impl Paths {
             if path.len() < 2 && !glob {
                 return false;
             }
-            let Some((index, suffix)) = self.binding(scope, &path) else {
+            let Some((index, suffix)) = scope.and_then(|scope| self.binding(scope, &path)) else {
                 return false;
             };
             // The scanner also reads uncompiled fixtures and macro input.
@@ -987,7 +988,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                             layer: layer_of(&item.path[0]),
                             path: item.path,
                         },
-                        scope,
+                        scope: (!item.absolute).then_some(scope),
                         glob: item.binding.is_none(),
                     });
                 }
@@ -995,13 +996,14 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 continue;
             }
 
-            if characters[index] == '{' {
+            // Scan macro input for paths, but keep names inside its delimiters.
+            if matches!(characters[index], '{' | '(' | '[') {
                 found.scopes.push(Scope {
                     parent: Some(scope),
                     ..bodies.remove(&index).unwrap_or_default()
                 });
                 scope = found.scopes.len() - 1;
-            } else if characters[index] == '}'
+            } else if matches!(characters[index], '}' | ')' | ']')
                 && let Some(outer) = found.scopes[scope].parent
             {
                 scope = outer;
@@ -1039,11 +1041,13 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                     bodies.insert(body, inner);
                 }
             }
+            let absolute =
+                characters[..before_whitespace(&characters, index)].ends_with(&[':', ':']);
             found.expressions.push(PathExpression {
                 file: source.path.clone(),
                 line: line_of(&line_starts, index),
                 path,
-                scope,
+                scope: (!absolute).then_some(scope),
             });
             index = end.max(index + 1);
         }
