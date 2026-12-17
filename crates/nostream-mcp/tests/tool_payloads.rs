@@ -207,7 +207,7 @@ async fn a_set_writes_the_file_its_records_and_a_backup() {
     assert_eq!(result.is_error, Some(false), "{}", text(&result));
     assert_eq!(
         payload(&result),
-        json!({ "ok": true, "path": "wot.enabled", "value": false, "reload": "hot-reload" })
+        json!({ "ok": true, "path": "wot.enabled", "value": false, "reload": "restart-required" })
     );
 
     assert_eq!(

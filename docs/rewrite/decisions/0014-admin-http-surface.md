@@ -148,10 +148,9 @@ The capture's `createSettings()`/`loadMergedSettings()` re-reads the files on ev
 correct after a `PATCH` with no shared mutable cache to invalidate. Writes go through the new
 `nostream_config::store` module — save-with-backup, list, restore, the defaults filter and the
 settings-audit append — which is the only place in the tree that writes a settings file.
-Applying a hot reload to a running subsystem from a PATCH is out of scope: the relay has no
-reload seam, and the `reload` class the console prints (`restart-required` for `workers.`,
-`payments`, `network.`, else `hot-reload`, Value 15) is reported faithfully rather than acted
-on.
+Applying a hot reload to a running subsystem from a PATCH is out of scope: the relay reads
+settings only at start and has no reload seam, so the `reload` class the console and write
+routes report is `restart-required` for every path until runtime reload is implemented.
 
 ### D9 — The admin audit log is its own JSONL file
 

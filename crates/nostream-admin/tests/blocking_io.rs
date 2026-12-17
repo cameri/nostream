@@ -394,7 +394,7 @@ async fn a_notifications_patch_queues_its_row_when_the_read_back_fails() {
     assert_eq!(
         queued(&server).await,
         [json!({
-            "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
+            "changes": [{ "path": "admin.notifications", "reload": "restart-required" }],
             "remoteAddress": "127.0.0.1",
         })],
         "the saved change is announced although the answer could not be built"

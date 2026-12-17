@@ -918,11 +918,7 @@
     settingsError?.classList.add('d-none')
   }
 
-  const getReloadBehavior = (path) => {
-    return path.startsWith('workers.') || path.startsWith('payments') || path.startsWith('network.')
-      ? 'restart required'
-      : 'hot reload'
-  }
+  const getReloadBehavior = (_path) => 'restart required'
 
   const updateStagedChangesUi = () => {
     const pendingCount = stagedSettingsChanges.size
@@ -1528,10 +1524,12 @@
         return
       }
 
-      const restartRequired = (body.changes ?? []).some((change) => change.reload === 'restart-required')
+      const restartRequired =
+        (body.changes ?? []).length === 0 ||
+        (body.changes ?? []).some((change) => change.reload === 'restart-required')
       const successMessage = restartRequired
         ? 'Settings saved atomically with a backup. Restart the relay to activate marked changes.'
-        : 'Settings saved atomically with a backup. Changes will hot reload.'
+        : 'Settings saved atomically with a backup.'
       settingsLoaded = false
       await loadSettingsData(true)
       showSettingsSuccess(successMessage)

@@ -40,7 +40,7 @@ pub async fn handle(
                 // Saved: the row is owed from here on, whatever reading the block back does.
                 Ok(Ok(())) => (
                     Some(json!({
-                        "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
+                        "changes": [{ "path": "admin.notifications", "reload": "restart-required" }],
                         "remoteAddress": client.address,
                     })),
                     saved_notifications(state),
@@ -89,7 +89,7 @@ fn update_locked(
     let _ = state.append_settings_audit(json!({
         "timestamp": crate::state::iso8601(state.clock().now_ms()),
         "action": "settings.updated",
-        "changes": [{ "path": "admin.notifications", "reload": "hot-reload" }],
+        "changes": [{ "path": "admin.notifications", "reload": "restart-required" }],
         "remoteAddress": remote_address,
     }));
     crate::controllers::post_login::record_audit(

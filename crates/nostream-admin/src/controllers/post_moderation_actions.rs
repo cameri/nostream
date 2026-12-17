@@ -56,9 +56,9 @@ pub fn persist(
     })?;
     // The paths carry no values, so there is nothing to redact.
     let changes = json!([
-        { "path": "limits.event.pubkey", "reload": "hot-reload" },
-        { "path": "limits.event.kind", "reload": "hot-reload" },
-        { "path": "limits.event.whitelists", "reload": "hot-reload" },
+        { "path": "limits.event.pubkey", "reload": "restart-required" },
+        { "path": "limits.event.kind", "reload": "restart-required" },
+        { "path": "limits.event.whitelists", "reload": "restart-required" },
     ]);
     let _ = state.append_settings_audit(json!({
         "timestamp": crate::state::iso8601(state.clock().now_ms()),
