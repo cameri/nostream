@@ -165,9 +165,12 @@ A const block in an impl header has its own local names.
 Unqualified lookup stops at the enclosing module. A leading `self`, `super`
 or `crate` selects a module before lookup, so `use self::fs::*;` also imports the denied
 item when the module imports `std::fs`. A leading `::` bypasses local bindings.
+When several imports bind the same name in one scope, the scan follows each candidate.
+It does not evaluate `cfg` predicates, so an inactive configuration can trigger a denial.
 The scan checks paths inside macro arguments and keeps bindings inside their delimiters.
-It recognises standard-library root macros such as `core::write` that import no type
-or module, so renaming that macro to `disk` leaves `disk::write` visible. Other imports
+It resolves aliases before recognising standard-library root macros such as `core::write`
+that import no type or module. Renaming that macro to `disk` leaves `disk::write`
+visible, while `use std as core;` makes `core::env` refer to the module. Other imports
 are assumed to bind a name in the type namespace unless known otherwise. An unrelated
 macro or function imported under the same name can therefore hide a module from the
 scan. Each file is its own root. The scan does not resolve re-exports across files or

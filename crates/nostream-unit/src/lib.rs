@@ -360,7 +360,7 @@ pub fn check(
     let sources = load_sources(source)?;
     let paths = scan_paths(&sources);
     let (capabilities, warnings) = check_capabilities(unit, &sources, &paths, source)?;
-    let denials = check_denials(unit, &sources, &paths)?;
+    let denials = check_denials(unit, &sources, paths)?;
     check_preview(unit, unit_path, preview)?;
 
     Ok(Report {
@@ -539,11 +539,12 @@ struct Denial {
 /// shortcut: the scan reads the files under `--source` only, so a module pulled in by
 /// `include!` from outside it, or a macro in another crate that expands to the path, is not
 /// seen; upgrade when either form appears in a declared surface's tree.
-fn check_denials(unit: &Unit, sources: &[SourceFile], paths: &Paths) -> Result<usize, Failure> {
+fn check_denials(unit: &Unit, sources: &[SourceFile], mut paths: Paths) -> Result<usize, Failure> {
     if unit.deny.is_empty() {
         return Ok(0);
     }
 
+    paths.retain_type_bindings();
     let externs: BTreeMap<&Path, BTreeMap<String, String>> = sources
         .iter()
         .map(|source| (source.path.as_path(), extern_crate_bindings(&source.code)))
@@ -847,8 +848,8 @@ struct Scope {
     parent: Option<usize>,
     module: bool,
     associated_items: bool,
-    /// Index in `Paths::imports`, or `None` for a local item hiding an outer import.
-    bindings: BTreeMap<String, Option<usize>>,
+    /// Possible import indices across configurations. A local type has no indices.
+    bindings: BTreeMap<String, Vec<usize>>,
 }
 
 #[derive(Default)]
@@ -873,7 +874,7 @@ impl Paths {
         &self,
         mut scope: usize,
         mut path: &'a [String],
-    ) -> Option<(usize, &'a [String])> {
+    ) -> Option<(&[usize], &'a [String])> {
         match path.first()?.as_str() {
             "self" => {
                 scope = self.module(scope);
@@ -897,13 +898,84 @@ impl Paths {
         let (name, suffix) = path.split_first()?;
         loop {
             let current = &self.scopes[scope];
-            if let Some(index) = current.bindings.get(name) {
-                return index.map(|index| (index, suffix));
+            if let Some(indices) = current.bindings.get(name) {
+                return Some((indices, suffix));
             }
             if current.module {
                 return None;
             }
             scope = current.parent?;
+        }
+    }
+
+    /// Follow every alternative at the nearest scope. The scan reads all cfg
+    /// branches, so source order cannot choose which import is in effect.
+    fn any_path(
+        &self,
+        path: &[String],
+        scope: Option<usize>,
+        matches: impl Fn(&[String], Option<&[usize]>) -> bool,
+    ) -> bool {
+        let mut pending = vec![(Cow::Borrowed(path), scope, Vec::new())];
+        let mut expanded = BTreeSet::new();
+        while let Some((path, scope, seen)) = pending.pop() {
+            let binding = scope.and_then(|scope| self.binding(scope, &path));
+            // A cycle (including a self-import) ends at an unresolved local
+            // name, not a known standard-library export.
+            let candidates = binding.map(|(indices, _)| {
+                if indices.iter().all(|index| seen.contains(index)) {
+                    &[][..]
+                } else {
+                    indices
+                }
+            });
+            if matches(&path, candidates) {
+                return true;
+            }
+            if let Some((indices, suffix)) = binding {
+                for &index in indices {
+                    // Conditional aliases can converge on the same path.
+                    if seen.contains(&index)
+                        || (indices.len() > 1 && !expanded.insert((index, suffix.to_vec())))
+                    {
+                        continue;
+                    }
+                    let mut chain = seen.clone();
+                    chain.push(index);
+                    let item = &self.imports[index];
+                    let next = [&item.import.path[..], suffix].concat();
+                    pending.push((Cow::Owned(next), item.scope, chain));
+                }
+            }
+        }
+        false
+    }
+
+    /// Only classify a library export after resolving its root. For example,
+    /// after `use std as core`, `core::env` names the standard environment module.
+    fn retain_type_bindings(&mut self) {
+        let keep: Vec<bool> = self
+            .imports
+            .iter()
+            .map(|item| {
+                self.any_path(
+                    &item.import.path,
+                    item.scope,
+                    |path, binding| match binding {
+                        Some(indices) => indices.is_empty(),
+                        None => !imports::outside_type_namespace(path),
+                    },
+                )
+            })
+            .collect();
+        for scope in &mut self.scopes {
+            scope.bindings.retain(|_, indices| {
+                if indices.is_empty() {
+                    return true;
+                }
+                indices.retain(|&index| keep[index]);
+                !indices.is_empty()
+            });
         }
     }
 
@@ -913,38 +985,24 @@ impl Paths {
     fn denied(
         &self,
         path: &[String],
-        mut scope: Option<usize>,
+        scope: Option<usize>,
         glob: bool,
         externs: &BTreeMap<String, String>,
         entry: &str,
     ) -> bool {
-        let mut path = Cow::Borrowed(path);
-        let mut seen = BTreeSet::new();
-        loop {
-            let resolved = resolve_extern_path(&path, externs);
-            if path_starts_with(&resolved, entry)
+        let matches = |path: &[String]| {
+            let resolved = resolve_extern_path(path, externs);
+            path_starts_with(&resolved, entry)
                 || (glob
                     && entry.rsplit_once("::").is_some_and(|(parent, _)| {
                         resolved.len() == parent.split("::").count()
                             && path_starts_with(&resolved, parent)
                     }))
-            {
-                return true;
-            }
-            if path.len() < 2 && !glob {
-                return false;
-            }
-            let Some((index, suffix)) = scope.and_then(|scope| self.binding(scope, &path)) else {
-                return false;
-            };
-            // The scanner also reads uncompiled fixtures and macro input.
-            if !seen.insert(index) {
-                return false;
-            }
-            let binding = &self.imports[index];
-            path = Cow::Owned([&binding.import.path[..], suffix].concat());
-            scope = binding.scope;
+        };
+        if path.len() < 2 && !glob {
+            return matches(path);
         }
+        self.any_path(path, scope, |path, _| matches(path))
     }
 }
 
@@ -975,11 +1033,12 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 for item in imports::expand(&statement.body) {
                     if let Some(name) = &item.binding
                         && name != "_"
-                        && !imports::outside_type_namespace(&item.path)
                     {
                         found.scopes[scope]
                             .bindings
-                            .insert(name.clone(), Some(found.imports.len()));
+                            .entry(name.clone())
+                            .or_default()
+                            .push(found.imports.len());
                     }
                     found.imports.push(ScopedImport {
                         import: Import {
@@ -1038,7 +1097,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                     if keyword != "fn"
                         && !(keyword == "type" && found.scopes[scope].associated_items)
                     {
-                        found.scopes[scope].bindings.insert(name, None);
+                        found.scopes[scope].bindings.entry(name).or_default();
                     }
                     header = skip_whitespace(&characters, after);
                 }
@@ -1116,7 +1175,7 @@ fn item_body(
             if let Some((name, _)) = parse_segment(characters, index)
                 && !keyword_at(characters, index, "const")
             {
-                inner.bindings.insert(name, None);
+                inner.bindings.entry(name).or_default();
             }
             at_parameter = false;
         }

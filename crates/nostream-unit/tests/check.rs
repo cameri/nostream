@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nostream_unit::{Failure, Report, check, load_unit, read_test_list};
+use nostream_unit::{Failure, Report, Unit, check, load_unit, read_test_list};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,13 +25,17 @@ fn run(name: &str) -> Result<Report, Failure> {
 fn run_with_source(name: &str, source: &Path) -> Result<Report, Failure> {
     let directory = fixture(name);
     let unit = load_unit(&directory.join("unit.toml"))?;
+    run_with_unit(&directory, &unit, source)
+}
+
+fn run_with_unit(directory: &Path, unit: &Unit, source: &Path) -> Result<Report, Failure> {
     let lists = BTreeMap::from([(
         "fixture".to_owned(),
         read_test_list(&directory.join("tests.txt"))?,
     )]);
 
     check(
-        &unit,
+        unit,
         &directory.join("unit.toml"),
         &lists,
         source,
@@ -366,6 +370,18 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
             2,
         ),
         (
+            "use std::fs as disk; use core as c; fn f() { use c::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "#[cfg(unix)] use std::fs as disk; #[cfg(not(unix))] use std::fmt as disk;\nuse disk::write;",
+            2,
+        ),
+        (
+            "#[cfg(unix)] use std::fmt as disk; #[cfg(not(unix))] use std::fs as disk;\nuse disk::write;",
+            2,
+        ),
+        (
             "use std::fs as disk; fn f() { use std::fmt::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
             2,
         ),
@@ -423,6 +439,7 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         "use std::fs as Disk; struct S<Disk: Source>(Disk::write);",
         "use std::fs as Disk; trait T { fn f<Disk: Source>(_: Disk::write); }",
         "use std::fs as disk; fn f() { use std::fmt as disk; let _ = disk::write; }",
+        "#[cfg(unix)] use std::fmt as disk; #[cfg(not(unix))] use core::fmt as disk; use disk::write;",
         "fn f() { use std::fs; self::fs::write(); }",
         "use std::fs; mod child { use self::fs::*; mod fs {} }",
         "use std::fs; // fs::write()\nconst S: &str = \"use std::fs::*;\";",
@@ -431,6 +448,26 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         run_with_source("internal_group", &source)
             .unwrap_or_else(|error| panic!("{code}: {error}"));
     }
+}
+
+#[test]
+fn the_resolved_crate_decides_whether_an_import_names_a_module() {
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("aliased_env.rs");
+    let directory = fixture("internal_group");
+    let mut unit = load_unit(&directory.join("unit.toml")).expect("fixture");
+    unit.deny[0].path = "std::env::var".to_owned();
+    std::fs::write(
+        &source,
+        "use std as core; use core::env; fn f() { let _ = env::var(\"HOME\"); }",
+    )
+    .expect("write the scratch source");
+    let Err(Failure::Check(message)) = run_with_unit(&directory, &unit, &source) else {
+        panic!("the alias names std::env, not the core::env macro");
+    };
+    assert!(
+        message.contains("forbidden path \"std::env::var\""),
+        "{message}"
+    );
 }
 
 #[test]
