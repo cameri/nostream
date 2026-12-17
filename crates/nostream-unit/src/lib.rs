@@ -954,28 +954,38 @@ impl Paths {
     /// Only classify a library export after resolving its root. For example,
     /// after `use std as core`, `core::env` names the standard environment module.
     fn retain_type_bindings(&mut self) {
-        let keep: Vec<bool> = self
-            .imports
-            .iter()
-            .map(|item| {
-                self.any_path(
-                    &item.import.path,
-                    item.scope,
-                    |path, binding| match binding {
-                        Some(indices) => indices.is_empty(),
-                        None => !imports::outside_type_namespace(path),
-                    },
-                )
-            })
-            .collect();
-        for scope in &mut self.scopes {
-            scope.bindings.retain(|_, indices| {
-                if indices.is_empty() {
-                    return true;
-                }
-                indices.retain(|&index| keep[index]);
-                !indices.is_empty()
-            });
+        // Removing a macro can expose the root of another import. Each pass
+        // either removes at least one binding or finishes.
+        loop {
+            let keep: Vec<bool> = self
+                .imports
+                .iter()
+                .map(|item| {
+                    self.any_path(
+                        &item.import.path,
+                        item.scope,
+                        |path, binding| match binding {
+                            Some(indices) => indices.is_empty(),
+                            None => !imports::outside_type_namespace(path),
+                        },
+                    )
+                })
+                .collect();
+            let mut removed = false;
+            for scope in &mut self.scopes {
+                scope.bindings.retain(|_, indices| {
+                    if indices.is_empty() {
+                        return true;
+                    }
+                    let count = indices.len();
+                    indices.retain(|&index| keep[index]);
+                    removed |= indices.len() < count;
+                    !indices.is_empty()
+                });
+            }
+            if !removed {
+                break;
+            }
         }
     }
 
@@ -1031,6 +1041,16 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 && index <= statement.end
             {
                 for item in imports::expand(&statement.body) {
+                    // In `use core::write as core`, the root must resolve
+                    // outside the binding that the import itself introduces.
+                    let lookup = if item.absolute {
+                        None
+                    } else if item.binding.as_ref() == item.path.first() {
+                        let current = &found.scopes[scope];
+                        current.parent.filter(|_| !current.module)
+                    } else {
+                        Some(scope)
+                    };
                     if let Some(name) = &item.binding
                         && name != "_"
                     {
@@ -1048,7 +1068,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                             layer: layer_of(&item.path[0]),
                             path: item.path,
                         },
-                        scope: (!item.absolute).then_some(scope),
+                        scope: lookup,
                         glob: item.binding.is_none(),
                     });
                 }

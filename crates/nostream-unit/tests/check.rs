@@ -374,6 +374,14 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
             2,
         ),
         (
+            "use std::fs as disk; fn f() { use ::core::write as core; use core::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "use std::fs as disk; fn f() { use core::write as disk; use core::write as core;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
             "#[cfg(unix)] use std::fs as disk; #[cfg(not(unix))] use std::fmt as disk;\nuse disk::write;",
             2,
         ),
