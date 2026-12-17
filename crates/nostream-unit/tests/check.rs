@@ -341,6 +341,14 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
             "use std::fs as Disk; trait T { type Disk; fn f(); }\nimpl T for () { type Disk = (); fn f() { let _ = Disk::write(\"p\", b\"\"); } }",
             2,
         ),
+        (
+            "use std::fs as Disk;\nimpl T for S<{ 1 + 1 }> { type Disk = (); fn f() { Disk::write(p, b); } }",
+            2,
+        ),
+        (
+            "use std::fs as Disk; fn f<Disk: Writer>() { Disk::write(); }\nfn g() { Disk::write(p, b); }",
+            2,
+        ),
         ("use std::fs as disk;\nfn f() { let w = disk::r#write; }", 2),
         ("use std::fs::{self as disk};\nuse disk::write;", 2),
         (
@@ -381,6 +389,9 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         "use std::fs as Disk; fn f() { Disk::write(); type Disk = Local; }",
         "use std::fs as Disk; fn f(_: impl Clone) { type Disk = Local; Disk::write(); }",
         "use std::fs as Disk; trait T { type Disk; fn f() { type Disk = Local; Disk::write(); } }",
+        "use std::fs as Disk; impl S<{ type Disk = Local; Disk::write() }> {}",
+        "use std::fs as Disk; fn f<Disk: Writer>() -> ! { Disk::write(); loop {} }",
+        "use std::fs as Disk; impl<Disk: Writer> S<Disk> { fn f() { Disk::write(); } }",
         "fn f() { use std::fs; self::fs::write(); }",
         "use std::fs; mod child { use self::fs::*; mod fs {} }",
         "use std::fs; // fs::write()\nconst S: &str = \"use std::fs::*;\";",

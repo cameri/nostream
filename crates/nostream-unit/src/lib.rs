@@ -960,8 +960,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
         let mut index = 0;
         let mut scope = found.scopes.len();
         found.scopes.push(Scope::default());
-        let mut module_body = None;
-        let mut associated_items = false;
+        let mut bodies = BTreeMap::new();
 
         while index < characters.len() {
             while statement_index < statements.len() && statements[statement_index].end < index {
@@ -999,9 +998,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
             if characters[index] == '{' {
                 found.scopes.push(Scope {
                     parent: Some(scope),
-                    module: module_body == Some(index),
-                    associated_items: std::mem::take(&mut associated_items),
-                    ..Scope::default()
+                    ..bodies.remove(&index).unwrap_or_default()
                 });
                 scope = found.scopes.len() - 1;
             } else if characters[index] == '}'
@@ -1021,28 +1018,25 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
             };
 
             let keyword = path[0].as_str();
-            if keyword == "impl" && keyword_at(&characters, index, "impl") {
-                // An `impl Trait` parameter or return type does not start an impl block.
-                let before = before_whitespace(&characters, index);
-                associated_items = matches!(
-                    characters[..before].last(),
-                    None | Some('{' | '}' | ';' | ']')
-                ) || identifier_ends_at(&characters, before, "unsafe");
-            }
             if matches!(
                 keyword,
-                "mod" | "struct" | "enum" | "union" | "type" | "trait"
+                "mod" | "struct" | "enum" | "union" | "type" | "trait" | "impl" | "fn"
             ) && keyword_at(&characters, index, keyword)
-                // An associated type is named through `Self`, never a bare name.
-                && !(keyword == "type" && found.scopes[scope].associated_items)
-                && let Some((name, after)) =
-                    parse_segment(&characters, skip_whitespace(&characters, end))
             {
-                found.scopes[scope].bindings.insert(name, None);
-                if keyword == "mod" {
-                    module_body = Some(skip_whitespace(&characters, after));
-                } else if keyword == "trait" {
-                    associated_items = true;
+                let mut header = skip_whitespace(&characters, end);
+                if keyword != "impl"
+                    && let Some((name, after)) = parse_segment(&characters, header)
+                {
+                    // An associated type is named through `Self`, never a bare name.
+                    if keyword != "fn"
+                        && !(keyword == "type" && found.scopes[scope].associated_items)
+                    {
+                        found.scopes[scope].bindings.insert(name, None);
+                    }
+                    header = skip_whitespace(&characters, after);
+                }
+                if let Some((body, inner)) = item_body(&characters, keyword, index, header) {
+                    bodies.insert(body, inner);
                 }
             }
             found.expressions.push(PathExpression {
@@ -1056,6 +1050,85 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
     }
 
     found
+}
+
+/// Attach type parameters to the item's body. Const blocks and macro arguments
+/// in the header are separate scopes that the main scan still visits.
+fn item_body(
+    characters: &[char],
+    keyword: &str,
+    start: usize,
+    header: usize,
+) -> Option<(usize, Scope)> {
+    let mut inner = Scope::default();
+    if keyword == "mod" {
+        inner.module = true;
+        return (characters.get(header) == Some(&'{')).then_some((header, inner));
+    }
+    let mut in_generics = characters.get(header) == Some(&'<');
+    inner.associated_items = matches!(keyword, "impl" | "trait");
+    if keyword == "type" || (!inner.associated_items && !in_generics) {
+        return None;
+    }
+    if keyword == "impl" {
+        // An `impl Trait` parameter or return type does not start an impl block.
+        let before = before_whitespace(characters, start);
+        if !matches!(
+            characters[..before].last(),
+            None | Some('{' | '}' | ';' | ']')
+        ) && !identifier_ends_at(characters, before, "unsafe")
+        {
+            return None;
+        }
+    }
+
+    let mut groups = 0usize;
+    let mut angles = 0usize;
+    let mut at_parameter = false;
+    for index in header..characters.len() {
+        // Only a type parameter shadows an imported module. Skip attributes,
+        // lifetimes and const parameters.
+        if at_parameter
+            && groups == 0
+            && !characters[index].is_whitespace()
+            && !matches!(characters[index], '#' | '[')
+        {
+            if let Some((name, _)) = parse_segment(characters, index)
+                && !keyword_at(characters, index, "const")
+            {
+                inner.bindings.insert(name, None);
+            }
+            at_parameter = false;
+        }
+        match characters[index] {
+            '{' if groups == 0 && angles == 0 => {
+                // A macro invocation has a name before `!`. A diverging function returns `!`.
+                let before = before_whitespace(characters, index);
+                let macro_input = characters[..before].last() == Some(&'!')
+                    && characters[..before_whitespace(characters, before - 1)]
+                        .last()
+                        .is_some_and(|c| imports::is_identifier_character(*c));
+                if !macro_input {
+                    return Some((index, inner));
+                }
+                groups += 1;
+            }
+            '(' | '[' | '{' => groups += 1,
+            ')' | ']' | '}' => groups = groups.checked_sub(1)?,
+            '<' if groups == 0 => {
+                angles += 1;
+                at_parameter = index == header;
+            }
+            ',' if groups == 0 && angles == 1 && in_generics => at_parameter = true,
+            '>' if groups == 0 && characters[index - 1] != '-' => {
+                angles = angles.checked_sub(1)?;
+                in_generics &= angles != 0;
+            }
+            ';' if groups == 0 => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One identifier-led path at `index`: its first segment and every `::`-joined segment
