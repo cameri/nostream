@@ -17,7 +17,31 @@ export class DefaultEventStrategy implements IEventStrategy<Event, Promise<void>
   public async execute(event: Event): Promise<void> {
     logger('received event: %o', event)
     const count = await this.eventRepository.create(event)
-    this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, true, count ? '' : 'duplicate:'))
+
+    if (!count) {
+      // Nothing was written: a duplicate, or an insert the ban trigger refused. The ban may have been lifted since,
+      // so the outcome is read from what is stored, not from the ban state alone.
+      if (await this.eventRepository.isEventBanned(event.id)) {
+        this.webSocket.emit(
+          WebSocketAdapterEvent.Message,
+          createEventCommandResult(event.id, false, 'blocked: this event has been banned by the relay'),
+        )
+        return
+      }
+
+      if (!(await this.eventRepository.isEventStored(event.id))) {
+        this.webSocket.emit(
+          WebSocketAdapterEvent.Message,
+          createEventCommandResult(event.id, false, 'error: unable to store event'),
+        )
+        return
+      }
+    }
+
+    this.webSocket.emit(
+      WebSocketAdapterEvent.Message,
+      createEventCommandResult(event.id, true, count ? '' : 'duplicate:'),
+    )
 
     if (count) {
       this.webSocket.emit(WebSocketAdapterEvent.Broadcast, event)

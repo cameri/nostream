@@ -1,10 +1,11 @@
 import axios from 'axios'
-import { expect } from 'chai'
+import * as chai from 'chai'
 import express from 'express'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import Sinon from 'sinon'
+import sinonChai from 'sinon-chai'
 
 import { EventKinds, EventTags } from '../../../src/constants/base'
 import { getPublicKey, identifyEvent, signEvent } from '../../../src/utils/event'
@@ -17,6 +18,9 @@ import { readAdminModerationLimits } from '../../../src/utils/admin-moderation'
 import { getSettingsFilePath, loadDefaults, loadMergedSettings, saveSettings } from '../../../src/utils/settings-config'
 import { PostNip86Controller } from '../../../src/controllers/nip86/post-nip86-controller'
 import { Tag } from '../../../src/@types/base'
+
+chai.use(sinonChai)
+const { expect } = chai
 
 const NIP86 = 'application/nostr+json+rpc'
 const PRIVKEY = 'a'.repeat(64)
@@ -32,8 +36,14 @@ describe('NIP-86 relay management', () => {
   let baseUrl: string
   let settings: Record<string, any>
   let claimStub: Sinon.SinonStub
+  let eventRepository: { banEvent: Sinon.SinonStub; unbanEvent: Sinon.SinonStub; findBannedEvents: Sinon.SinonStub }
 
   const startServer = async () => {
+    eventRepository = {
+      banEvent: Sinon.stub().resolves(),
+      unbanEvent: Sinon.stub().resolves(true),
+      findBannedEvents: Sinon.stub().resolves([]),
+    }
     const passthrough = async (_request: any, _response: any, next: any) => next()
     claimStub = Sinon.stub(nip98Replay, 'claimNip98AuthEventId').resolves('claimed')
     stubs = [
@@ -49,7 +59,7 @@ describe('NIP-86 relay management', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     stubs.push(
       Sinon.stub(require(factoryPath), 'createPostNip86Controller').callsFake(
-        () => new PostNip86Controller({ enqueue: Sinon.stub().resolves() } as any),
+        () => new PostNip86Controller({ enqueue: Sinon.stub().resolves() } as any, eventRepository as any),
       ),
     )
 
@@ -199,6 +209,9 @@ describe('NIP-86 relay management', () => {
       expect(response.status).to.equal(200)
       expect(response.data.result).to.deep.equal([
         'supportedmethods',
+        'banevent',
+        'allowevent',
+        'listbannedevents',
         'blockip',
         'unblockip',
         'listblockedips',
@@ -271,6 +284,37 @@ describe('NIP-86 relay management', () => {
       expect((await call('blockip', ['example.com'])).data).to.deep.equal({ error: message })
       expect((await call('blockip', ['203.0.113.0/24'])).data).to.deep.equal({ error: message })
       expect((await call('listblockedips')).data).to.deep.equal({ result: [] })
+    })
+
+    it('bans an event with its reason and lowercases the id', async () => {
+      const id = 'ab'.repeat(32)
+
+      expect((await call('banevent', [id.toUpperCase(), 'spam'])).data).to.deep.equal({ result: true })
+
+      expect(eventRepository.banEvent).to.have.been.calledOnceWithExactly(id, 'spam')
+    })
+
+    it('allows an event again', async () => {
+      const id = 'ab'.repeat(32)
+
+      expect((await call('allowevent', [id])).data).to.deep.equal({ result: true })
+
+      expect(eventRepository.unbanEvent).to.have.been.calledOnceWithExactly(id)
+    })
+
+    it('lists the banned events', async () => {
+      eventRepository.findBannedEvents.resolves([{ id: 'ab'.repeat(32), reason: 'spam' }])
+
+      expect((await call('listbannedevents')).data).to.deep.equal({
+        result: [{ id: 'ab'.repeat(32), reason: 'spam' }],
+      })
+    })
+
+    it('refuses an event id that is not 64 hex characters, without touching the store', async () => {
+      const response = await call('banevent', ['not-an-id'])
+
+      expect(response.data).to.deep.equal({ error: 'params must be ["<32-byte-hex-event-id>", "<optional-reason>"]' })
+      expect(eventRepository.banEvent).not.to.have.been.called
     })
 
     it('bans a pubkey and lists it', async () => {
@@ -446,10 +490,10 @@ describe('NIP-86 relay management', () => {
     })
 
     it('answers an error for a method it does not support', async () => {
-      const response = await call('banevent', [ALICE])
+      const response = await call('listeventsneedingmoderation', [])
 
       expect(response.status).to.equal(200)
-      expect(response.data.error).to.equal('unsupported method: banevent')
+      expect(response.data.error).to.equal('unsupported method: listeventsneedingmoderation')
     })
 
     it('does not run a method named after an Object property', async () => {

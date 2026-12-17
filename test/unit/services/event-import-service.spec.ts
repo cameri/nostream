@@ -391,6 +391,7 @@ describe('EventImportService', () => {
         return events.length
       },
       deleteByPubkeyAndIds: async () => 0,
+      isEventBanned: async () => false,
     } as any
 
     const persistBatch = createEventBatchPersister(eventRepository)
@@ -440,6 +441,7 @@ describe('EventImportService', () => {
       upsert: async () => 0,
       upsertMany: async () => 0,
       deleteByPubkeyAndIds: async () => 0,
+      isEventBanned: async () => false,
       deleteByPubkeyExceptKinds: async (pubkey: string, kinds: number[]) => {
         deletedExcept.push([pubkey, ...kinds.map(String)])
         return 1
@@ -463,6 +465,117 @@ describe('EventImportService', () => {
     expect(vanishedPubkeys).to.deep.equal([vanish.pubkey])
   })
 
+  it('ignores a banned deletion request, so it deletes nothing', async () => {
+    const deletion: Event = {
+      id: 'd'.repeat(64),
+      pubkey: '1'.repeat(64),
+      created_at: 1,
+      kind: EventKinds.DELETE,
+      tags: [['e', '9'.repeat(64)]],
+      content: '',
+      sig: 'c'.repeat(128),
+    }
+    const deleted: string[][] = []
+    const created: string[] = []
+    const eventRepository = {
+      create: async (event: Event) => {
+        created.push(event.id)
+        return 1
+      },
+      createMany: async () => 0,
+      upsertMany: async () => 0,
+      deleteByPubkeyAndIds: async (_pubkey: string, ids: string[]) => {
+        deleted.push(ids)
+        return 1
+      },
+      isEventBanned: async (id: string) => id === deletion.id,
+    } as any
+
+    const persistBatch = createEventBatchPersister(eventRepository)
+
+    expect(await persistBatch([deletion])).to.equal(0)
+    expect(deleted).to.deep.equal([])
+    expect(created).to.deep.equal([])
+  })
+
+  it('writes the events before a banned deletion request apart from those after it', async () => {
+    const author = '1'.repeat(64)
+    const profile = (id: string, createdAt: number): Event => ({
+      id: id.repeat(64),
+      pubkey: author,
+      created_at: createdAt,
+      kind: EventKinds.SET_METADATA,
+      tags: [],
+      content: '',
+      sig: 'c'.repeat(128),
+    })
+    const first = profile('a', 1)
+    const second = profile('b', 2)
+    const deletion: Event = {
+      id: 'd'.repeat(64),
+      pubkey: author,
+      created_at: 1,
+      kind: EventKinds.DELETE,
+      tags: [['e', '9'.repeat(64)]],
+      content: '',
+      sig: 'c'.repeat(128),
+    }
+    const upserts: string[][] = []
+    const eventRepository = {
+      create: async () => 1,
+      createMany: async () => 0,
+      upsertMany: async (events: Event[]) => {
+        upserts.push(events.map((event) => event.id))
+        return events.length
+      },
+      deleteByPubkeyAndIds: async () => 1,
+      isEventBanned: async (id: string) => id === deletion.id,
+    } as any
+
+    const persistBatch = createEventBatchPersister(eventRepository)
+
+    expect(await persistBatch([first, deletion, second])).to.equal(2)
+    expect(upserts).to.deep.equal([[first.id], [second.id]])
+  })
+
+  it('ignores a banned request to vanish, so it deletes nothing', async () => {
+    const vanish: Event = {
+      id: 'e'.repeat(64),
+      pubkey: '1'.repeat(64),
+      created_at: 1,
+      kind: EventKinds.REQUEST_TO_VANISH,
+      tags: [['relay', 'ALL_RELAYS']],
+      content: '',
+      sig: 'c'.repeat(128),
+    }
+    const deleted: string[] = []
+    const vanished: string[] = []
+    const eventRepository = {
+      create: async () => 1,
+      createMany: async () => 0,
+      upsertMany: async () => 0,
+      deleteByPubkeyExceptKinds: async (pubkey: string) => {
+        deleted.push(pubkey)
+        return 1
+      },
+      isEventBanned: async (id: string) => id === vanish.id,
+    } as any
+
+    const persistBatch = createEventBatchPersister(eventRepository, {
+      userRepository: {
+        isVanished: async () => false,
+        setVanished: async (pubkey: string) => {
+          vanished.push(pubkey)
+          return 1
+        },
+      },
+    })
+
+    expect(await persistBatch([vanish])).to.equal(0)
+    expect(deleted).to.deep.equal([])
+    expect(vanished).to.deep.equal([])
+  })
+
   it('sets the vanish flag before it deletes the events of the author', async () => {
     const vanish: Event = {
       id: 'f'.repeat(64),
@@ -482,6 +595,7 @@ describe('EventImportService', () => {
       createMany: async () => 0,
       upsertMany: async () => 0,
       deleteByPubkeyAndIds: async () => 0,
+      isEventBanned: async () => false,
       deleteByPubkeyExceptKinds: async () => {
         steps.push('delete')
         return 1
@@ -519,6 +633,7 @@ describe('EventImportService', () => {
       upsert: async () => 0,
       upsertMany: async (events: Event[]) => events.length,
       deleteByPubkeyAndIds: async () => 0,
+      isEventBanned: async () => false,
     } as any
 
     const persistBatch = createEventBatchPersister(eventRepository, {
@@ -553,6 +668,7 @@ describe('EventImportService', () => {
       upsert: async () => 0,
       upsertMany: async () => 0,
       deleteByPubkeyAndIds: async () => 0,
+      isEventBanned: async () => false,
       deleteByPubkeyExceptKinds: async () => {
         throw new Error('must not delete for another relay')
       },
@@ -591,6 +707,7 @@ describe('EventImportService', () => {
       upsert: async () => 0,
       upsertMany: async () => 0,
       deleteByPubkeyAndIds: async () => 0,
+      isEventBanned: async () => false,
       deleteByPubkeyExceptKinds: async () => {
         throw new Error('import must not apply vanish deletions')
       },
@@ -626,6 +743,7 @@ describe('EventImportService', () => {
       upsert: async () => 0,
       upsertMany: async (events: Event[]) => events.length,
       deleteByPubkeyAndIds: async () => 0,
+      isEventBanned: async () => false,
     } as any
 
     const persistBatch = createEventBatchPersister(eventRepository)
@@ -662,6 +780,7 @@ describe('EventImportService', () => {
           deletions.push(ids)
           return ids.length
         },
+        isEventBanned: async () => false,
       } as any
 
       return { deletions, eventRepository, inserted }
