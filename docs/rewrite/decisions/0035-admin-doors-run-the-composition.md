@@ -158,9 +158,12 @@ For #1538, the same scan already catches a grouped import inside a one-line bloc
 `std::fs::write` now rejects `use std::fs::*;` at the import, even without a call.
 `use std::*;` alone does not import `write`. With `use std::fs;` or `use std::fs as disk;`,
 the check reports the line naming `fs::write` or `disk::write` and permits `fs::read`.
-Bindings apply throughout their block, stop at nested modules and yield to a closer
-named import. The scan does not resolve re-exports across files or infer names from
-ancestor globs. Capability checks still compare the expanded import itself, so an
+Bindings apply throughout their block. A closer import, local type or module hides an
+outer import. Unqualified lookup stops at the enclosing module. A leading `self`, `super`
+or `crate` selects a module before lookup, so `use self::fs::*;` also imports the denied
+item when the module imports `std::fs`. The scan treats each source file as its own root.
+It does not resolve re-exports across files or infer names from ancestor globs.
+Capability checks still compare the expanded import itself, so an
 enumerated declaration can reject a bare crate import before the deny check runs.
 
 ### D53 — An enumerated declaration, twenty-two capabilities wide and two deny entries deep

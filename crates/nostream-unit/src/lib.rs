@@ -845,8 +845,9 @@ struct ScopedImport {
 #[derive(Default)]
 struct Scope {
     parent: Option<usize>,
-    /// Local name to index in `Paths::imports`.
-    bindings: BTreeMap<String, usize>,
+    module: bool,
+    /// Index in `Paths::imports`, or `None` for a local item hiding an outer import.
+    bindings: BTreeMap<String, Option<usize>>,
 }
 
 #[derive(Default)]
@@ -857,11 +858,49 @@ struct Paths {
 }
 
 impl Paths {
-    fn binding(&self, mut scope: usize, name: &str) -> Option<usize> {
+    fn module(&self, mut scope: usize) -> usize {
+        while !self.scopes[scope].module
+            && let Some(parent) = self.scopes[scope].parent
+        {
+            scope = parent;
+        }
+        scope
+    }
+
+    /// A qualified path starts in the named module, bypassing block-local bindings.
+    fn binding<'a>(
+        &self,
+        mut scope: usize,
+        mut path: &'a [String],
+    ) -> Option<(usize, &'a [String])> {
+        match path.first()?.as_str() {
+            "self" => {
+                scope = self.module(scope);
+                path = &path[1..];
+            }
+            "crate" => {
+                while let Some(parent) = self.scopes[scope].parent {
+                    scope = parent;
+                }
+                path = &path[1..];
+            }
+            "super" => {
+                scope = self.module(scope);
+                while path.first().is_some_and(|name| name == "super") {
+                    scope = self.module(self.scopes[scope].parent?);
+                    path = &path[1..];
+                }
+            }
+            _ => {}
+        }
+        let (name, suffix) = path.split_first()?;
         loop {
             let current = &self.scopes[scope];
             if let Some(index) = current.bindings.get(name) {
-                return Some(*index);
+                return index.map(|index| (index, suffix));
+            }
+            if current.module {
+                return None;
             }
             scope = current.parent?;
         }
@@ -893,7 +932,7 @@ impl Paths {
             if path.len() < 2 && !glob {
                 return false;
             }
-            let Some(index) = self.binding(scope, &path[0]) else {
+            let Some((index, suffix)) = self.binding(scope, &path) else {
                 return false;
             };
             // The scanner also reads uncompiled fixtures and macro input.
@@ -901,7 +940,7 @@ impl Paths {
                 return false;
             }
             let binding = &self.imports[index];
-            path = Cow::Owned([&binding.import.path[..], &path[1..]].concat());
+            path = Cow::Owned([&binding.import.path[..], suffix].concat());
             scope = binding.scope;
         }
     }
@@ -920,7 +959,6 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
         let mut index = 0;
         let mut scope = found.scopes.len();
         found.scopes.push(Scope::default());
-        let mut stack = Vec::new();
         let mut module_body = None;
 
         while index < characters.len() {
@@ -938,7 +976,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                     {
                         found.scopes[scope]
                             .bindings
-                            .insert(name.clone(), found.imports.len());
+                            .insert(name.clone(), Some(found.imports.len()));
                     }
                     found.imports.push(ScopedImport {
                         import: Import {
@@ -957,15 +995,14 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
             }
 
             if characters[index] == '{' {
-                stack.push(scope);
-                let parent = (module_body != Some(index)).then_some(scope);
-                scope = found.scopes.len();
                 found.scopes.push(Scope {
-                    parent,
+                    parent: Some(scope),
+                    module: module_body == Some(index),
                     ..Scope::default()
                 });
+                scope = found.scopes.len() - 1;
             } else if characters[index] == '}'
-                && let Some(outer) = stack.pop()
+                && let Some(outer) = found.scopes[scope].parent
             {
                 scope = outer;
             }
@@ -980,9 +1017,18 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 continue;
             };
 
-            if keyword_at(&characters, index, "mod") {
-                module_body = parse_segment(&characters, skip_whitespace(&characters, end))
-                    .map(|(_, end)| skip_whitespace(&characters, end));
+            let keyword = path[0].as_str();
+            if matches!(
+                keyword,
+                "mod" | "struct" | "enum" | "union" | "type" | "trait"
+            ) && keyword_at(&characters, index, keyword)
+                && let Some((name, after)) =
+                    parse_segment(&characters, skip_whitespace(&characters, end))
+            {
+                found.scopes[scope].bindings.insert(name, None);
+                if keyword == "mod" {
+                    module_body = Some(skip_whitespace(&characters, after));
+                }
             }
             found.expressions.push(PathExpression {
                 file: source.path.clone(),

@@ -316,6 +316,20 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         ("use std::{fs::{read, *}};", 1),
         ("use::std::fs::*;", 1),
         ("use{std::fs as disk};\nuse disk::*;", 2),
+        ("use std::fs;\nuse self::fs::*;", 2),
+        ("use std::fs as disk;\nmod child { use super::disk::*; }", 2),
+        (
+            "use std::fs;\nmod child { fn f() { crate::fs::write(p, b); } }",
+            2,
+        ),
+        (
+            "use std::fs;\nfn f() { use other::fs; self::fs::write(p, b); }",
+            2,
+        ),
+        (
+            "use std::fs;\nmod a { mod b { use super::super::fs::write; } }",
+            2,
+        ),
         ("fn f() { use std::{fs::write}; }", 1),
         ("use std::fs::r#write;", 1),
         ("use std::fs;\nfn f() { fs::write(p, b); }", 2),
@@ -354,6 +368,11 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         "fn f() { use std::fs; } fn g() { fs::write(); }",
         "use std::fs; mod other { fn f() { fs::write(); } }",
         "use std::fs; fn f() { use other::fs; fs::write(); }",
+        "use std::fs as Disk; fn f() { struct Disk; impl Disk { fn write() {} } Disk::write(); }",
+        "use std::fs as disk; fn f() { mod disk { pub fn write() {} } disk::write(); }",
+        "use std::fs as Disk; fn f() { Disk::write(); type Disk = Local; }",
+        "fn f() { use std::fs; self::fs::write(); }",
+        "use std::fs; mod child { use self::fs::*; mod fs {} }",
         "use std::fs; // fs::write()\nconst S: &str = \"use std::fs::*;\";",
     ] {
         std::fs::write(&source, code).expect("write the scratch source");
