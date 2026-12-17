@@ -309,6 +309,60 @@ fn a_grouped_import_of_an_internal_rooted_path_fails_the_deny_rule() {
 }
 
 #[test]
+fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("denied_write.rs");
+    for (code, line) in [
+        ("use std::fs::*;\nfn f() { write(p, b); }", 1),
+        ("use std::{fs::{read, *}};", 1),
+        ("use::std::fs::*;", 1),
+        ("use{std::fs as disk};\nuse disk::*;", 2),
+        ("fn f() { use std::{fs::write}; }", 1),
+        ("use std::fs::r#write;", 1),
+        ("use std::fs;\nfn f() { fs::write(p, b); }", 2),
+        ("use std::fs as disk;\nfn f() { let w = disk::r#write; }", 2),
+        ("use std::fs::{self as disk};\nuse disk::write;", 2),
+        (
+            "use std as s; use s::fs;\nfn f() { fs ::\n write(p, b); }",
+            2,
+        ),
+        ("mod inner { use std::fs; fn f() { fs::write(p, b); } }", 1),
+        ("fn f() { let w = fs::write; use std::fs; }", 1),
+    ] {
+        std::fs::write(&source, code).expect("write the scratch source");
+        let Err(Failure::Check(message)) = run_with_source("internal_group", &source) else {
+            panic!("expected a denied write in {code}");
+        };
+        assert!(
+            message.contains("forbidden path \"std::fs::write\""),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("denied_write.rs:{line}:")),
+            "{message}"
+        );
+        assert!(message.contains("write through the store"), "{message}");
+    }
+
+    for code in [
+        "use std::fs; fn f() { fs::read(p); }",
+        "use std::fs::{self}; fn f() { fs::write_all(); }",
+        "use std::{io::*, fs::read};",
+        "use std::*;",
+        "use std::fs as disk; fn f() { fs::write(); }",
+        "use std::fs as _; fn f() { fs::write(); }",
+        "use a as b; use b as a; fn f() { a::write(); }",
+        "fn f() { use std::fs; } fn g() { fs::write(); }",
+        "use std::fs; mod other { fn f() { fs::write(); } }",
+        "use std::fs; fn f() { use other::fs; fs::write(); }",
+        "use std::fs; // fs::write()\nconst S: &str = \"use std::fs::*;\";",
+    ] {
+        std::fs::write(&source, code).expect("write the scratch source");
+        run_with_source("internal_group", &source)
+            .unwrap_or_else(|error| panic!("{code}: {error}"));
+    }
+}
+
+#[test]
 fn a_use_split_after_the_keyword_is_still_one_statement() {
     // `use` and its tree on separate lines is valid Rust; the reader joins the
     // continuation, so the import is seen like the joined form.

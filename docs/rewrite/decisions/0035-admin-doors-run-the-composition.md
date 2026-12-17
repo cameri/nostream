@@ -98,7 +98,7 @@ statement's `;`. `check` reads and blanks every file under `--source` once
 (`load_sources`) and hands that text to the import scan and to every entry, so the tree is
 traversed once and each file is read and blanked once per check — a new `[[deny]]` entry adds
 one in-memory scan per file, no I/O and no second blanking. The deny and capability arms share
-one `scan_path_expressions` pass over the blanked text (job 087, #1527): every maximal
+one `scan_paths` pass over the blanked text (job 087, #1527): every maximal
 `::`-joined path expression outside `use` statements, with whitespace — a newline included —
 allowed around each `::`, raw identifiers normalised by stripping `r#` before comparison,
 and the same identifier class (`char::is_alphanumeric` or `_`) bounding every segment. Each
@@ -114,7 +114,7 @@ and whitespace, no expression tokens or unmatched brace — so a macro input lik
 inside a macro definition such as `use std::fs::{write as $name};` still expands and reaches
 the deny rule — the parser consumes the whole `$name` alias, so `use nostream_config::{merge as $name};`
 exports only `nostream_config::merge` and not a second `nostream_config::name` item. Deny
-keeps every root and resolves only a crate-root
+keeps every root and resolves a crate-root
 `extern crate nostream_config as nc;` binding so `nc::validate_document` is the denied path:
 only crate-root `extern crate` items join the extern prelude, so a nested module's alias
 cannot erase an outer direct match or leak into its children; capability keeps only layer
@@ -151,10 +151,17 @@ The four bypasses job 087 measured are closed: a `use` in statement position or 
 statement on its line, an `extern crate` alias, raw-identifier spellings, and a grouped import
 under a filtered root are all read by the shared scan. Those four bypass measurements were
 taken at base `30865f15` (the earlier recorded measurement commit in #1513 was `6f30277f`,
-an ancestor of that base). A `use` alias or glob still expands to
-the bare root (`use nostream_config as nc;`), which an enumerated declaration does not cover,
-so capability ↔ code fails first there; the expression scan also closes the old
-import-shaped-teeth gap for every fully-qualified path.
+an ancestor of that base).
+
+For #1538, the same scan already catches a grouped import inside a one-line block and
+`use std::fs::r#write;`. A glob imports the immediate children of its module, so denying
+`std::fs::write` now rejects `use std::fs::*;` at the import, even without a call.
+`use std::*;` alone does not import `write`. With `use std::fs;` or `use std::fs as disk;`,
+the check reports the line naming `fs::write` or `disk::write` and permits `fs::read`.
+Bindings apply throughout their block, stop at nested modules and yield to a closer
+named import. The scan does not resolve re-exports across files or infer names from
+ancestor globs. Capability checks still compare the expanded import itself, so an
+enumerated declaration can reject a bare crate import before the deny check runs.
 
 ### D53 — An enumerated declaration, twenty-two capabilities wide and two deny entries deep
 

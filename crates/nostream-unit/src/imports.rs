@@ -196,8 +196,14 @@ pub fn is_identifier_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
+/// The imported path and the name it binds. A glob has no single binding.
+pub struct UsePath {
+    pub path: Vec<String>,
+    pub binding: Option<String>,
+}
+
 /// Expand one use tree (`foo::{bar, baz::qux as q, *}`) into full paths.
-pub fn expand(body: &str) -> Vec<Vec<String>> {
+pub fn expand(body: &str) -> Vec<UsePath> {
     let body = body.trim_start().trim_start_matches("::");
     let mut parser = Parser {
         characters: body.chars().collect(),
@@ -263,7 +269,7 @@ impl Parser {
         (self.position > start).then(|| self.characters[start..self.position].iter().collect())
     }
 
-    fn tree(&mut self, prefix: &[String], out: &mut Vec<Vec<String>>) {
+    fn tree(&mut self, prefix: &[String], out: &mut Vec<UsePath>) {
         self.skip_space();
 
         if self.eat('{') {
@@ -327,6 +333,7 @@ impl Parser {
 
         self.skip_space();
 
+        let mut alias = None;
         if self.starts_with("as") {
             let after = self.characters.get(self.position + 2).copied();
             let boundary = after.is_none_or(|character| {
@@ -336,8 +343,12 @@ impl Parser {
             if boundary {
                 self.position += 2;
                 self.skip_space();
-                self.eat('$');
-                self.identifier();
+                let metavariable = self.eat('$');
+                alias = self.identifier();
+                // A macro placeholder, like `as _`, binds no literal name here.
+                if metavariable {
+                    alias = Some("_".to_owned());
+                }
             }
         }
 
@@ -348,15 +359,17 @@ impl Parser {
         let mut full = prefix.to_vec();
         full.extend(local);
 
-        match full.last().map(String::as_str) {
-            Some("self") | Some("*") => {
-                full.pop();
-            }
-            _ => {}
+        let glob = full.last().is_some_and(|part| part == "*");
+        if glob || full.last().is_some_and(|part| part == "self") {
+            full.pop();
         }
 
-        if !full.is_empty() {
-            out.push(full);
+        if let Some(last) = full.last() {
+            let binding = (!glob).then(|| alias.unwrap_or_else(|| last.clone()));
+            out.push(UsePath {
+                path: full,
+                binding,
+            });
         }
     }
 }
@@ -370,7 +383,7 @@ mod tests {
     fn paths(body: &str) -> Vec<String> {
         expand(body)
             .into_iter()
-            .map(|path| path.join("::"))
+            .map(|item| item.path.join("::"))
             .collect()
     }
 

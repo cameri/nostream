@@ -358,9 +358,9 @@ pub fn check(
 ) -> Result<Report, Failure> {
     let tests = check_stories(unit, test_lists)?;
     let sources = load_sources(source)?;
-    let expressions = scan_path_expressions(&sources);
-    let (capabilities, warnings) = check_capabilities(unit, &sources, &expressions, source)?;
-    let denials = check_denials(unit, &sources, &expressions)?;
+    let paths = scan_paths(&sources);
+    let (capabilities, warnings) = check_capabilities(unit, &sources, &paths, source)?;
+    let denials = check_denials(unit, &sources, &paths)?;
     check_preview(unit, unit_path, preview)?;
 
     Ok(Report {
@@ -427,22 +427,22 @@ fn check_stories(
 fn check_capabilities(
     unit: &Unit,
     sources: &[SourceFile],
-    expressions: &[PathExpression],
+    paths: &Paths,
     source: &Path,
 ) -> Result<(usize, Vec<String>), Failure> {
-    let imports = scan_imports(sources, false);
+    let imports = &paths.imports;
+    let expressions = &paths.expressions;
     let mut warnings = Vec::new();
 
     for (layer, entries) in layers_of(&unit.capabilities) {
         for entry in entries {
-            let used = imports
-                .iter()
-                .any(|import| import.layer == Some(layer) && path_starts_with(&import.path, entry))
-                || expressions.iter().any(|expression| {
-                    expression.path.len() > 1
-                        && expression.path.first().and_then(|root| layer_of(root)) == Some(layer)
-                        && path_starts_with(&expression.path, entry)
-                });
+            let used = imports.iter().any(|item| {
+                item.import.layer == Some(layer) && path_starts_with(&item.import.path, entry)
+            }) || expressions.iter().any(|expression| {
+                expression.path.len() > 1
+                    && expression.path.first().and_then(|root| layer_of(root)) == Some(layer)
+                    && path_starts_with(&expression.path, entry)
+            });
 
             if !used {
                 warnings.push(format!(
@@ -453,7 +453,7 @@ fn check_capabilities(
         }
     }
 
-    for import in &imports {
+    for ScopedImport { import, .. } in imports {
         let Some(layer) = import.layer else {
             continue;
         };
@@ -539,19 +539,11 @@ struct Denial {
 /// shortcut: the scan reads the files under `--source` only, so a module pulled in by
 /// `include!` from outside it, or a macro in another crate that expands to the path, is not
 /// seen; upgrade when either form appears in a declared surface's tree.
-fn check_denials(
-    unit: &Unit,
-    sources: &[SourceFile],
-    expressions: &[PathExpression],
-) -> Result<usize, Failure> {
+fn check_denials(unit: &Unit, sources: &[SourceFile], paths: &Paths) -> Result<usize, Failure> {
     if unit.deny.is_empty() {
         return Ok(0);
     }
 
-    // Every expanded path, internal roots included: the import scan drops them because a
-    // capability names a crate the surface consumes, while a deny entry prohibits a path
-    // expression wherever it is rooted.
-    let imports = scan_imports(sources, true);
     let externs: BTreeMap<&Path, BTreeMap<String, String>> = sources
         .iter()
         .map(|source| (source.path.as_path(), extern_crate_bindings(&source.code)))
@@ -559,14 +551,15 @@ fn check_denials(
     let mut found = Vec::new();
 
     for deny in &unit.deny {
-        for import in &imports {
-            let resolved = externs
-                .get(import.file.as_path())
-                .map_or(Cow::Borrowed(import.path.as_slice()), |bindings| {
-                    resolve_extern_path(&import.path, bindings)
-                });
-
-            if path_starts_with(&resolved, &deny.path) {
+        for item in &paths.imports {
+            let import = &item.import;
+            if paths.denied(
+                &import.path,
+                item.scope,
+                item.glob,
+                &externs[import.file.as_path()],
+                &deny.path,
+            ) {
                 found.push(Denial {
                     file: import.file.clone(),
                     line: import.line,
@@ -577,14 +570,14 @@ fn check_denials(
             }
         }
 
-        for expression in expressions {
-            let resolved = externs
-                .get(expression.file.as_path())
-                .map_or(Cow::Borrowed(expression.path.as_slice()), |bindings| {
-                    resolve_extern_path(&expression.path, bindings)
-                });
-
-            if path_starts_with(&resolved, &deny.path) {
+        for expression in &paths.expressions {
+            if paths.denied(
+                &expression.path,
+                expression.scope,
+                false,
+                &externs[expression.file.as_path()],
+                &deny.path,
+            ) {
                 found.push(Denial {
                     file: expression.file.clone(),
                     line: expression.line,
@@ -840,13 +833,84 @@ struct PathExpression {
     file: PathBuf,
     line: usize,
     path: Vec<String>,
+    scope: usize,
 }
 
-/// Every path expression outside `use` statements in the tree, in file and character
-/// order. Comments and string contents are already blanked in `source.code`; a raw
-/// identifier is normalised by [`parse_segment`] before it reaches any comparison.
-fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
-    let mut found = Vec::new();
+struct ScopedImport {
+    import: Import,
+    scope: usize,
+    glob: bool,
+}
+
+#[derive(Default)]
+struct Scope {
+    parent: Option<usize>,
+    /// Local name to index in `Paths::imports`.
+    bindings: BTreeMap<String, usize>,
+}
+
+#[derive(Default)]
+struct Paths {
+    imports: Vec<ScopedImport>,
+    expressions: Vec<PathExpression>,
+    scopes: Vec<Scope>,
+}
+
+impl Paths {
+    fn binding(&self, mut scope: usize, name: &str) -> Option<usize> {
+        loop {
+            let current = &self.scopes[scope];
+            if let Some(index) = current.bindings.get(name) {
+                return Some(*index);
+            }
+            scope = current.parent?;
+        }
+    }
+
+    /// A glob imports the immediate children of its module. A named import only
+    /// reaches a child when another path qualifies it through that binding.
+    fn denied(
+        &self,
+        path: &[String],
+        mut scope: usize,
+        glob: bool,
+        externs: &BTreeMap<String, String>,
+        entry: &str,
+    ) -> bool {
+        let mut path = Cow::Borrowed(path);
+        let mut seen = BTreeSet::new();
+        loop {
+            let resolved = resolve_extern_path(&path, externs);
+            if path_starts_with(&resolved, entry)
+                || (glob
+                    && entry.rsplit_once("::").is_some_and(|(parent, _)| {
+                        resolved.len() == parent.split("::").count()
+                            && path_starts_with(&resolved, parent)
+                    }))
+            {
+                return true;
+            }
+            if path.len() < 2 && !glob {
+                return false;
+            }
+            let Some(index) = self.binding(scope, &path[0]) else {
+                return false;
+            };
+            // The scanner also reads uncompiled fixtures and macro input.
+            if !seen.insert(index) {
+                return false;
+            }
+            let binding = &self.imports[index];
+            path = Cow::Owned([&binding.import.path[..], &path[1..]].concat());
+            scope = binding.scope;
+        }
+    }
+}
+
+/// Collect the bindings before checking paths: Rust items are visible throughout
+/// their block, including before the `use`. A nested module starts a fresh scope.
+fn scan_paths(sources: &[SourceFile]) -> Paths {
+    let mut found = Paths::default();
 
     for source in sources {
         let characters: Vec<char> = source.code.chars().collect();
@@ -854,6 +918,10 @@ fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
         let statements = scan_use_statements(source);
         let mut statement_index = 0;
         let mut index = 0;
+        let mut scope = found.scopes.len();
+        found.scopes.push(Scope::default());
+        let mut stack = Vec::new();
+        let mut module_body = None;
 
         while index < characters.len() {
             while statement_index < statements.len() && statements[statement_index].end < index {
@@ -864,8 +932,42 @@ fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
                 && statement.start <= index
                 && index <= statement.end
             {
+                for item in imports::expand(&statement.body) {
+                    if let Some(name) = &item.binding
+                        && name != "_"
+                    {
+                        found.scopes[scope]
+                            .bindings
+                            .insert(name.clone(), found.imports.len());
+                    }
+                    found.imports.push(ScopedImport {
+                        import: Import {
+                            file: source.path.clone(),
+                            line: statement.line,
+                            text: statement.text.clone(),
+                            layer: layer_of(&item.path[0]),
+                            path: item.path,
+                        },
+                        scope,
+                        glob: item.binding.is_none(),
+                    });
+                }
                 index = statement.end.saturating_add(1);
                 continue;
+            }
+
+            if characters[index] == '{' {
+                stack.push(scope);
+                let parent = (module_body != Some(index)).then_some(scope);
+                scope = found.scopes.len();
+                found.scopes.push(Scope {
+                    parent,
+                    ..Scope::default()
+                });
+            } else if characters[index] == '}'
+                && let Some(outer) = stack.pop()
+            {
+                scope = outer;
             }
 
             if index > 0 && imports::is_identifier_character(characters[index - 1]) {
@@ -878,10 +980,15 @@ fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
                 continue;
             };
 
-            found.push(PathExpression {
+            if keyword_at(&characters, index, "mod") {
+                module_body = parse_segment(&characters, skip_whitespace(&characters, end))
+                    .map(|(_, end)| skip_whitespace(&characters, end));
+            }
+            found.expressions.push(PathExpression {
                 file: source.path.clone(),
                 line: line_of(&line_starts, index),
                 path,
+                scope,
             });
             index = end.max(index + 1);
         }
@@ -1213,48 +1320,16 @@ fn is_use_tree_shaped(characters: &[char]) -> bool {
     depth == 0
 }
 
-/// Every expanded `use` path in the tree. A path rooted at `crate`, `self`, `super`, `std`,
-/// `core` or `alloc` is kept only when `include_internal` is set, which is the deny scan's
-/// rule and not the capability scan's.
-fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
-    let mut found = Vec::new();
-
-    for source in sources {
-        for statement in scan_use_statements(source) {
-            for path in imports::expand(&statement.body) {
-                if path.is_empty() || (!include_internal && is_internal(&path[0])) {
-                    continue;
-                }
-
-                found.push(Import {
-                    file: source.path.clone(),
-                    line: statement.line,
-                    text: statement.text.clone(),
-                    layer: layer_of(&path[0]),
-                    path,
-                });
-            }
-        }
-    }
-
-    found
-}
-
 /// Whether the `use` keyword starts at `index`: the whole word, with an
 /// identifier character neither before it nor after it, and not the tail of a raw
 /// identifier (`r#use` is an identifier, not the keyword).
-///
-/// shortcut: the keyword must be followed by whitespace, so the tight
-/// `use::nostream_config::{…}` spelling is not read as a statement (rustc accepts
-/// `use::std::fmt;`); upgrade when a declared surface spells a grouped import that
-/// way.
 fn starts_use_keyword(characters: &[char], index: usize) -> bool {
     characters[index..].starts_with(&['u', 's', 'e'])
         && (index == 0 || !imports::is_identifier_character(characters[index - 1]))
         && !(index >= 2 && characters[index - 2] == 'r' && characters[index - 1] == '#')
         && characters
             .get(index + 3)
-            .is_none_or(|character| character.is_whitespace())
+            .is_none_or(|character| character.is_whitespace() || matches!(character, '{' | ':'))
 }
 
 /// Whether `character` can begin a `use` tree: a path segment, an absolute
@@ -1363,10 +1438,6 @@ fn statement_text(original: &[char], start: usize, end: usize) -> String {
         .join(" ")
         .trim()
         .to_owned()
-}
-
-fn is_internal(root: &str) -> bool {
-    matches!(root, "crate" | "self" | "super" | "std" | "core" | "alloc")
 }
 
 fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failure> {
