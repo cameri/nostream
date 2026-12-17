@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::poll_fn;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use nostream_config::Settings;
 use serde_json::{Value, json};
 
@@ -22,8 +22,9 @@ use nostream_storage::repositories::{
     EventRetentionOptions, FieldUpdate, InviteCode, InviteCodeRepository, Invoice,
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
-    OutboxMessage, QueryStream, ReconciliationItem, Report, ReportRepository, User, UserPatch,
-    UserRepository, collect_records,
+    OutboxMessage, PeeringPayment, PeeringPaymentCursor, PeeringPaymentDirection,
+    PeeringPaymentRepository, PeeringPaymentStatus, QueryStream, ReconciliationItem, Report,
+    ReportRepository, User, UserPatch, UserRepository, collect_records,
 };
 
 /// The nine repositories one replay calls, as the traits rather than a concrete backend.
@@ -1051,4 +1052,246 @@ pub async fn assert_geohash_prefix_matches_literally(
     .await;
 
     corpus
+}
+
+/// Shared peering payment ledger contract: the same sequence of reads, writes, state
+/// transitions, and cursor pages must hold for Postgres and LMDB.
+pub async fn assert_peering_payment_ledger(repo: &dyn PeeringPaymentRepository) {
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 16, 12, 0, 0)
+        .single()
+        .expect("a fixture instant");
+    let peer = Pubkey::from_byte_array([61; 32]);
+
+    // ensure_row creates one unpaid sell row and repeated calls are idempotent.
+    repo.ensure_row(&peer).await.expect("ensure_row");
+    repo.ensure_row(&peer).await.expect("ensure_row again");
+    let created = repo
+        .find_by_peer(&peer)
+        .await
+        .expect("find_by_peer")
+        .expect("ensure_row creates the sell row");
+    assert_eq!(created.peer_pubkey, peer);
+    assert_eq!(created.direction, PeeringPaymentDirection::Sell);
+    assert_eq!(created.status, PeeringPaymentStatus::Unpaid);
+    assert_eq!(created.current_invoice_id, None);
+    assert_eq!(created.renewal_invoice_id, None);
+    assert_eq!(created.period_start, None);
+    assert_eq!(created.period_end, None);
+    assert_eq!(created.term_amount_msats, None);
+    assert_eq!(created.term_period_seconds, None);
+    assert_eq!(created.last_settled_invoice_id, None);
+    assert_eq!(created.last_settled_at, None);
+    assert_eq!(created.last_checked_at, None);
+    assert_eq!(created.last_error, None);
+    assert_eq!(repo.list().await.expect("list").len(), 1);
+
+    // A full field set round-trips through save/find_by_peer.
+    let period_end = now + Duration::days(30);
+    let mut payment = created.clone();
+    payment.status = PeeringPaymentStatus::Invoiced;
+    payment.current_invoice_id = Some("inv-current".to_owned());
+    payment.renewal_invoice_id = Some("inv-renewal".to_owned());
+    payment.period_start = Some(now);
+    payment.period_end = Some(period_end);
+    payment.term_amount_msats = Some(21_000);
+    payment.term_period_seconds = Some(2_592_000);
+    payment.last_settled_invoice_id = Some("inv-settled".to_owned());
+    payment.last_settled_at = Some(now);
+    payment.last_checked_at = Some(now);
+    payment.last_error = Some("processor pending".to_owned());
+    let saved = repo.save(&payment).await.expect("save");
+    assert_eq!(saved.status, PeeringPaymentStatus::Invoiced);
+    assert!(saved.updated_at >= payment.updated_at);
+
+    let stored = repo
+        .find_by_peer(&peer)
+        .await
+        .expect("find_by_peer")
+        .expect("the saved row reads back");
+    assert_eq!(stored.status, PeeringPaymentStatus::Invoiced);
+    assert_eq!(stored.current_invoice_id, payment.current_invoice_id);
+    assert_eq!(stored.renewal_invoice_id, payment.renewal_invoice_id);
+    assert_eq!(stored.period_start, payment.period_start);
+    assert_eq!(stored.period_end, payment.period_end);
+    assert_eq!(stored.term_amount_msats, payment.term_amount_msats);
+    assert_eq!(stored.term_period_seconds, payment.term_period_seconds);
+    assert_eq!(
+        stored.last_settled_invoice_id,
+        payment.last_settled_invoice_id
+    );
+    assert_eq!(stored.last_settled_at, payment.last_settled_at);
+    assert_eq!(stored.last_checked_at, payment.last_checked_at);
+    assert_eq!(stored.last_error, payment.last_error);
+    assert_eq!(
+        stored.created_at, created.created_at,
+        "save preserves created_at"
+    );
+
+    // Every billing state persists through save, with the term snapshot intact.
+    for status in [
+        PeeringPaymentStatus::Active,
+        PeeringPaymentStatus::RenewalPending,
+        PeeringPaymentStatus::Lapsed,
+    ] {
+        let mut next = stored.clone();
+        next.status = status;
+        let saved = repo.save(&next).await.expect("save transition");
+        assert_eq!(saved.status, status);
+        let reread = repo
+            .find_by_peer(&peer)
+            .await
+            .expect("find_by_peer")
+            .expect("the row still exists");
+        assert_eq!(reread.status, status);
+        assert_eq!(reread.term_amount_msats, Some(21_000));
+        assert_eq!(reread.term_period_seconds, Some(2_592_000));
+    }
+
+    // save rejects a missing (peer_pubkey, direction) pair.
+    let missing = PeeringPayment {
+        peer_pubkey: Pubkey::from_byte_array([99; 32]),
+        ..created.clone()
+    };
+    let error = repo.save(&missing).await.expect_err("missing row save");
+    assert!(
+        matches!(
+            error,
+            nostream_storage::StorageError::InvalidArgument {
+                message: "peering payment row does not exist"
+            }
+        ),
+        "unexpected error: {error:?}"
+    );
+
+    // Cursor paging is total and stable by (period_end, peer_pubkey). Two rows share t1,
+    // ordered by the peer pubkey; t2 is included, t3/lapsed/null-period rows are not.
+    let t1 = now;
+    let t2 = now + Duration::hours(1);
+    let t3 = now + Duration::days(1);
+    let rows = [
+        (
+            Pubkey::from_byte_array([71; 32]),
+            PeeringPaymentStatus::Active,
+            Some(t1),
+        ),
+        (
+            Pubkey::from_byte_array([72; 32]),
+            PeeringPaymentStatus::RenewalPending,
+            Some(t1),
+        ),
+        (
+            Pubkey::from_byte_array([73; 32]),
+            PeeringPaymentStatus::Active,
+            Some(t2),
+        ),
+        (
+            Pubkey::from_byte_array([74; 32]),
+            PeeringPaymentStatus::Active,
+            Some(t3),
+        ),
+        (
+            Pubkey::from_byte_array([75; 32]),
+            PeeringPaymentStatus::Lapsed,
+            Some(t1),
+        ),
+        (
+            Pubkey::from_byte_array([76; 32]),
+            PeeringPaymentStatus::Active,
+            None,
+        ),
+    ];
+    for (peer, status, period_end) in rows {
+        repo.ensure_row(&peer).await.expect("ensure_row");
+        let mut row = repo
+            .find_by_peer(&peer)
+            .await
+            .expect("find_by_peer")
+            .expect("the ensured row exists");
+        row.status = status;
+        row.period_end = period_end;
+        repo.save(&row).await.expect("save paging fixture");
+    }
+
+    assert!(
+        repo.find_period_ended(t2, 0, None)
+            .await
+            .expect("zero limit")
+            .is_empty()
+    );
+
+    let first_page = repo
+        .find_period_ended(t2, 2, None)
+        .await
+        .expect("first period page");
+    let first_peers: Vec<Pubkey> = first_page.iter().map(|row| row.peer_pubkey).collect();
+    assert_eq!(
+        first_peers,
+        vec![
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32])
+        ]
+    );
+    let cursor = PeeringPaymentCursor {
+        period_end: first_page[1]
+            .period_end
+            .expect("a paged row has period_end"),
+        peer_pubkey: first_page[1].peer_pubkey,
+    };
+    let second_page = repo
+        .find_period_ended(t2, 2, Some(cursor))
+        .await
+        .expect("second period page");
+    let second_peers: Vec<Pubkey> = second_page.iter().map(|row| row.peer_pubkey).collect();
+    assert_eq!(second_peers, vec![Pubkey::from_byte_array([73; 32])]);
+    let cursor = PeeringPaymentCursor {
+        period_end: second_page[0]
+            .period_end
+            .expect("a paged row has period_end"),
+        peer_pubkey: second_page[0].peer_pubkey,
+    };
+    assert!(
+        repo.find_period_ended(t2, 2, Some(cursor))
+            .await
+            .expect("third period page")
+            .is_empty(),
+        "the walk ends without repeating or skipping a row"
+    );
+
+    let due: Vec<Pubkey> = repo
+        .find_due_for_renewal(t2, 10, None)
+        .await
+        .expect("find_due_for_renewal")
+        .iter()
+        .map(|row| row.peer_pubkey)
+        .collect();
+    assert_eq!(
+        due,
+        vec![
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32]),
+            Pubkey::from_byte_array([73; 32])
+        ]
+    );
+
+    // list returns only seller-side rows, ordered by peer pubkey.
+    let listed = repo.list().await.expect("list");
+    assert!(
+        listed
+            .iter()
+            .all(|row| row.direction == PeeringPaymentDirection::Sell)
+    );
+    let listed_peers: Vec<Pubkey> = listed.iter().map(|row| row.peer_pubkey).collect();
+    assert_eq!(
+        listed_peers,
+        vec![
+            Pubkey::from_byte_array([61; 32]),
+            Pubkey::from_byte_array([71; 32]),
+            Pubkey::from_byte_array([72; 32]),
+            Pubkey::from_byte_array([73; 32]),
+            Pubkey::from_byte_array([74; 32]),
+            Pubkey::from_byte_array([75; 32]),
+            Pubkey::from_byte_array([76; 32])
+        ]
+    );
 }

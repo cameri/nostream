@@ -2705,3 +2705,9 @@ async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn peering_payments_match_the_postgres_ledger_contract() {
+    let (_directory, backend) = open_store().await;
+    common::assert_peering_payment_ledger(&backend).await;
+}
