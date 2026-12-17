@@ -170,6 +170,18 @@ describe('PatchAdminSettingsController settings write lock', () => {
     expect(JSON.stringify(response.send.firstCall.args[0])).not.to.include(url)
   })
 
+  it('still answers 200 when the audit log write fails', async () => {
+    ;(settingsConfig.appendSettingsAuditLog as Sinon.SinonStub).throws(new Error('disk full'))
+    const controller = new PatchAdminSettingsController(outboxRepository as any)
+
+    await controller.handleRequest(request as any, response as any)
+
+    expect(settingsConfig.saveSettings).to.have.been.calledOnce
+    expect(response.status).to.have.been.calledOnceWithExactly(200)
+    expect(recordAdminAudit.recordAdminAuditFromRequest).to.have.been.calledOnce
+    expect(outboxRepository.enqueue).to.have.been.calledOnce
+  })
+
   it('does not save when merged validation fails', async () => {
     ;(settingsConfig.validateSettings as Sinon.SinonStub).returns([{ path: 'payments', message: 'bad' }])
 

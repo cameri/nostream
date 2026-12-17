@@ -74,11 +74,15 @@ export class PatchAdminNotificationsController implements IController {
       return
     }
 
-    appendSettingsAuditLog({
-      action: 'settings.updated',
-      changes: [{ path: 'admin.notifications', reload: 'hot-reload' }],
-      remoteAddress: request.ip,
-    })
+    try {
+      appendSettingsAuditLog({
+        action: 'settings.updated',
+        changes: [{ path: 'admin.notifications', reload: 'hot-reload' }],
+        remoteAddress: request.ip,
+      })
+    } catch (error) {
+      logger.error('Unable to append notifications settings change to the audit log', error)
+    }
     await recordAdminAuditFromRequest('notifications.updated', request)
 
     try {
