@@ -1045,15 +1045,11 @@ fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
                 2,
             ));
             cases.push((
-                format!(
-                    "use {prefix}::*;\nmod inner {{\n    fn f() {{ super::{suffix}(); }}\n}}"
-                ),
+                format!("use {prefix}::*;\nmod inner {{\n    fn f() {{ super::{suffix}(); }}\n}}"),
                 3,
             ));
             cases.push((
-                format!(
-                    "use {prefix}::*;\nmod inner {{\n    fn f() {{ crate::{suffix}(); }}\n}}"
-                ),
+                format!("use {prefix}::*;\nmod inner {{\n    fn f() {{ crate::{suffix}(); }}\n}}"),
                 3,
             ));
         }
@@ -1101,7 +1097,9 @@ fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
         let leaf = segments[len - 1];
         let after_first = segments[2..].join("::");
         cases.push((
-            format!("use {root}::*;\nuse {first_tail} as disk;\nfn f() {{ disk::{after_first}(); }}"),
+            format!(
+                "use {root}::*;\nuse {first_tail} as disk;\nfn f() {{ disk::{after_first}(); }}"
+            ),
             3,
         ));
         cases.push((format!("use {root}::*;\nuse {suffix};"), 2));

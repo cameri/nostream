@@ -942,9 +942,7 @@ impl Paths {
                     scope.bindings.contains_key(name) || !scope.globs.is_empty()
                 }));
             }
-            if self.scopes[scope].bindings.contains_key(module_name)
-                || self.scopes[scope].module
-            {
+            if self.scopes[scope].bindings.contains_key(module_name) || self.scopes[scope].module {
                 return None;
             }
             current = self.scopes[scope].parent;
@@ -1030,7 +1028,7 @@ impl Paths {
             let Some((base_scope, rest)) = self.strip_prefix(scope, &path) else {
                 continue;
             };
-            let Some(&first) = rest.first() else {
+            let Some(first) = rest.first().map(String::as_str) else {
                 continue;
             };
             for index in self.glob_candidates(base_scope, first) {
@@ -1182,7 +1180,11 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                     });
                     let child = found.scopes.len() - 1;
                     if let Some(name) = module_name {
-                        found.scopes[scope].modules.entry(name).or_default().push(child);
+                        found.scopes[scope]
+                            .modules
+                            .entry(name)
+                            .or_default()
+                            .push(child);
                     }
                     scope = child;
                 }
