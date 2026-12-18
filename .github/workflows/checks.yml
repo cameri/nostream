@@ -172,9 +172,7 @@ jobs:
         if: ${{ always() }}
         with:
           path-to-lcov: ./.coverage/unit/lcov.info
-          flag-name: Unit
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          parallel: true
 
   test-integrations-and-cover:
     name: Integration Tests and Coverage
@@ -204,40 +202,6 @@ jobs:
         with:
           access-token: ${{ secrets.GITHUB_TOKEN }}
           path: .test-reports/integration/report.json
-      - name: Run coverage for integration tests
-        run: pnpm run docker:cover:integration
-      - name: Coveralls
-        uses: coverallsapp/github-action@v2.3.6
-        if: ${{ always() }}
-        with:
-          path-to-lcov: .coverage/integration/lcov.info
-          flag-name: Integration
-          parallel: true
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/upload-artifact@v4.6.2
-        name: Upload coverage report for integration tests
-        if: ${{ always() }}
-        with:
-          name: integration-coverage-lcov
-          path: .coverage/integration/lcov.info
-
-  post-tests:
-    name: Post Tests
-    runs-on: ubuntu-latest
-    needs:
-      - changes
-      - test-units-and-cover
-      - test-integrations-and-cover
-    if: ${{ always() }}
-    steps:
-      - name: Coveralls Finished
-        uses: coverallsapp/github-action@v2.3.6
-        if: |
-          needs.test-units-and-cover.result != 'skipped' ||
-          needs.test-integrations-and-cover.result != 'skipped'
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          parallel-finished: true
 
   rust-checks:
     name: Rust Checks
@@ -499,14 +463,13 @@ jobs:
           name: rust-coverage-lcov
           path: .coverage/rust/lcov.info
       # No Coveralls upload, and the reason is measured rather than preferred. Coveralls keeps
-      # one build per workflow run: the TS uploads are its parallel group and `post-tests`
-      # closes it with `parallel-finished`. An upload from this job arrives after the close and
-      # is refused — run 48359396514: "Can't add a job to a build that is already closed"
-      # (HTTP 422), the same build carrying the TS jobs; with absolute `SF:` paths it answered
-      # "Nothing to report" instead (run 48354810183). Joining the parallel group would mean
-      # this job's 12 minutes gate `post-tests`, and a second build needs its own service id,
-      # which is a Coveralls decision, not this row's. The report is measured, guarded and
-      # uploaded as an artifact; the total is in the job summary. See #1465.
+      # one build per workflow run: the TS unit upload now uses that build without a parallel
+      # group, and an upload from this job would need its own service id or a merged lcov
+      # file. An upload from this job previously arrived after the close and was refused —
+      # run 48359396514: "Can't add a job to a build that is already closed" (HTTP 422), the
+      # same build carrying the TS jobs; with absolute `SF:` paths it answered "Nothing to
+      # report" instead (run 48354810183). The report is measured, guarded and uploaded as an
+      # artifact; the total is in the job summary. See #1465.
       - name: Coverage summary
         run: |
           set -euo pipefail
