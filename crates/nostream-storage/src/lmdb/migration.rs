@@ -13,7 +13,10 @@ use heed::types::Bytes;
 use heed::{Database, RoTxn, RwTxn};
 
 use super::rows::StoredUser;
-use super::{Databases, LmdbBackend, encoding, events, invoices, metadata, notifications, rows};
+use super::{
+    Databases, LmdbBackend, encoding, events, invoices, metadata, notifications, peering_payments,
+    rows,
+};
 use crate::error::StorageError;
 use crate::migration::{MigratedTable, MigratedUser, MigrationRow, MigrationTarget};
 use crate::repositories::StorageFuture;
@@ -76,6 +79,9 @@ fn write_batch(
             }
             MigrationRow::OutboxMessage(message) => {
                 notifications::outbox_write(txn, databases, &message, None)?;
+            }
+            MigrationRow::PeeringPayment(payment) => {
+                peering_payments::write_migrated(txn, databases, &payment)?;
             }
             MigrationRow::Report(report) => {
                 metadata::report_write(txn, databases, &report)?;
@@ -143,6 +149,7 @@ fn database(databases: &Databases, table: MigratedTable) -> Database<Bytes, Byte
         MigratedTable::Nip05Verifications => databases.nip05,
         MigratedTable::NotificationDeliveryLog => databases.notification_delivery_log,
         MigratedTable::NotificationOutbox => databases.outbox,
+        MigratedTable::PeeringPayments => databases.peering_payments,
         MigratedTable::Reports => databases.reports,
         MigratedTable::Users => databases.users,
     }
@@ -165,6 +172,9 @@ fn decode(table: MigratedTable, value: &[u8]) -> Result<MigrationRow, StorageErr
         }
         MigratedTable::NotificationOutbox => {
             rows::decode("notification_outbox", value).map(MigrationRow::OutboxMessage)
+        }
+        MigratedTable::PeeringPayments => {
+            rows::decode("peering_payments", value).map(MigrationRow::PeeringPayment)
         }
         MigratedTable::Reports => rows::decode("reports", value).map(MigrationRow::Report),
         MigratedTable::Users => {

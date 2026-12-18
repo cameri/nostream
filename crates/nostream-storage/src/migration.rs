@@ -7,13 +7,13 @@
 //!
 //! It lives here rather than in the CLI because the pieces a copy needs are in this crate: the
 //! Postgres row decoders (`crate::postgres::rows`), the event column list, and the LMDB
-//! per-table write paths with their index entries. A CLI-side copy would restate nine column
-//! lists and nine index write paths and drift from them.
+//! per-table write paths with their index entries. A CLI-side copy would restate ten column
+//! lists and ten index write paths and drift from them.
 //!
 //! The seam is two traits and the rows they move. [`MigrationSource`] reads a table one keyset
 //! page at a time with no filter of any kind, and answers the table's own row count once before
 //! the first page; [`MigrationTarget`] writes a page exactly as the source carries it and reads
-//! a page back for the verification pass. Neither goes through the nine repository traits: no
+//! a page back for the verification pass. Neither goes through the ten repository traits: no
 //! trait enumerates a table, and every trait write stamps, clears or drops at least one column,
 //! so a trait-shaped copy would be both lossy and partial.
 //!
@@ -25,14 +25,14 @@ use chrono::{DateTime, Utc};
 use crate::error::StorageError;
 use crate::repositories::{
     DeliveryLogEntry, DvmJob, EventRecord, InviteCode, Invoice, InvoicePurpose, InvoiceStatus,
-    InvoiceUnit, Nip05Verification, OutboxMessage, Report, StorageFuture, User,
+    InvoiceUnit, Nip05Verification, OutboxMessage, PeeringPayment, Report, StorageFuture, User,
 };
 
 /// One table the migration moves, in the order the copy walks them.
 ///
-/// The nine are the tables the store has a repository and a database for. Two of the capture's
-/// ten repository tables are not here: `event_tags`, whose LMDB `tags` database the event write
-/// path maintains itself, and `user_subscriptions`, which has no trait and no database
+/// The ten are the tables the store has a repository and a database for. Two of the capture's
+/// tables are not here: `event_tags`, whose LMDB `tags` database the event write path maintains
+/// itself, and `user_subscriptions`, which has no trait and no database
 /// (`MigratedTable::NOT_MIGRATED` records both).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MigratedTable {
@@ -43,13 +43,14 @@ pub enum MigratedTable {
     Nip05Verifications,
     NotificationDeliveryLog,
     NotificationOutbox,
+    PeeringPayments,
     Reports,
     Users,
 }
 
 impl MigratedTable {
     /// Every table, in the order the copy walks them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::DvmJobs,
         Self::Events,
         Self::InviteCodes,
@@ -57,6 +58,7 @@ impl MigratedTable {
         Self::Nip05Verifications,
         Self::NotificationDeliveryLog,
         Self::NotificationOutbox,
+        Self::PeeringPayments,
         Self::Reports,
         Self::Users,
     ];
@@ -74,6 +76,7 @@ impl MigratedTable {
             Self::Nip05Verifications => "nip05_verifications",
             Self::NotificationDeliveryLog => "notification_delivery_log",
             Self::NotificationOutbox => "notification_outbox",
+            Self::PeeringPayments => "peering_payments",
             Self::Reports => "reports",
             Self::Users => "users",
         }
@@ -93,6 +96,7 @@ impl MigratedTable {
             | Self::Nip05Verifications
             | Self::NotificationDeliveryLog
             | Self::NotificationOutbox
+            | Self::PeeringPayments
             | Self::Reports
             | Self::Users => false,
         }
@@ -123,13 +127,14 @@ pub enum MigrationRow {
     Nip05Verification(Nip05Verification),
     DeliveryLogEntry(DeliveryLogEntry),
     OutboxMessage(OutboxMessage),
+    PeeringPayment(PeeringPayment),
     Report(Report),
     User(MigratedUser),
 }
 
-/// The pre-peering invoice projection: the fields a format-2 manifest written before the
-/// peering columns existed checksummed. It exists only so an admission invoice with no terms
-/// keeps exactly its old canonical bytes and an existing manifest still verifies.
+/// The pre-peering invoice projection: the fields the canonical projection serialised before
+/// the peering columns existed. It is kept so an admission invoice with no terms keeps the same
+/// canonical bytes after the manifest format moved to 3 for `peering_payments`.
 #[derive(serde::Serialize)]
 enum LegacyMigrationRow<'a> {
     Invoice(LegacyInvoice<'a>),
@@ -163,6 +168,7 @@ impl MigrationRow {
             Self::Nip05Verification(_) => MigratedTable::Nip05Verifications,
             Self::DeliveryLogEntry(_) => MigratedTable::NotificationDeliveryLog,
             Self::OutboxMessage(_) => MigratedTable::NotificationOutbox,
+            Self::PeeringPayment(_) => MigratedTable::PeeringPayments,
             Self::Report(_) => MigratedTable::Reports,
             Self::User(_) => MigratedTable::Users,
         }
@@ -180,6 +186,9 @@ impl MigrationRow {
             Self::Nip05Verification(verification) => verification.pubkey.as_bytes().to_vec(),
             Self::DeliveryLogEntry(entry) => entry.id.as_bytes().to_vec(),
             Self::OutboxMessage(message) => message.id.as_bytes().to_vec(),
+            Self::PeeringPayment(payment) => {
+                crate::keys::peering_payment_key(&payment.peer_pubkey, payment.direction)
+            }
             Self::Report(report) => report_key(report.id).to_vec(),
             Self::User(user) => user.user.pubkey.as_bytes().to_vec(),
         }
@@ -192,15 +201,14 @@ impl MigrationRow {
     /// (`crate::lmdb::rows` sets it to `None` on every read) — and every instant is truncated
     /// to the microsecond precision a PostgreSQL `timestamp` column has.
     ///
-    /// An invoice's projection is also frozen at the format-2 shape: one that is admission and
-    /// carries no terms serialises without the peering columns, so a manifest written before
-    /// those columns existed still checksums the same bytes (ADR 0013 D4/D7).
+    /// An invoice's projection is also frozen at the pre-peering shape: one that is admission and
+    /// carries no terms serialises without the peering columns, so its canonical bytes did not
+    /// move when the manifest format advanced (ADR 0013 D4/D7).
     pub fn canonical(&self) -> Result<Vec<u8>, StorageError> {
         let row = self.normalised();
         let bytes = match &row {
-            // A format-2 manifest written before the peering columns existed checksums the
-            // pre-peering invoice projection. An admission invoice with no terms is byte-for-byte
-            // the old row, so an existing manifest still verifies after the upgrade (ADR 0013
+            // The pre-peering invoice projection keeps an admission invoice with no terms
+            // byte-for-byte the row it serialised before the peering columns existed (ADR 0013
             // D4/D7). Peering or subscription rows are new data and carry the new fields.
             Self::Invoice(invoice)
                 if invoice.purpose == InvoicePurpose::Admission
@@ -278,6 +286,15 @@ impl MigrationRow {
                 created_at: micros(message.created_at),
                 updated_at: micros(message.updated_at),
                 ..message.clone()
+            }),
+            Self::PeeringPayment(payment) => Self::PeeringPayment(PeeringPayment {
+                period_start: payment.period_start.map(micros),
+                period_end: payment.period_end.map(micros),
+                last_settled_at: payment.last_settled_at.map(micros),
+                last_checked_at: payment.last_checked_at.map(micros),
+                created_at: micros(payment.created_at),
+                updated_at: micros(payment.updated_at),
+                ..payment.clone()
             }),
             Self::Report(report) => Self::Report(Report {
                 created_at: micros(report.created_at),

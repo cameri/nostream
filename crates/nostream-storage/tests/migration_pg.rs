@@ -1,7 +1,7 @@
 //! The migration against a real Postgres source.
 //!
 //! `PARITY_ADMIN_URL` names an administrative database; this target creates, migrates and seeds
-//! a scratch one, copies the nine tables into a temporary LMDB store through the seam, and
+//! a scratch one, copies the ten tables into a temporary LMDB store through the seam, and
 //! compares them row for row. It is `#[ignore]`d for the repository's own reason — a checkout
 //! without a database still has to pass `cargo test --workspace` — and CI's `Rust Checks` job
 //! runs it with `--ignored`.
@@ -29,6 +29,7 @@ use sqlx::{Executor, Row};
 use nostream_storage::LmdbBackend;
 use nostream_storage::migration::{MigratedTable, MigrationRow, MigrationSource, MigrationTarget};
 use nostream_storage::postgres::PostgresBackend;
+use nostream_storage::repositories::PeeringPaymentRepository;
 
 const DATABASE: &str = "nostream_migration_rust";
 
@@ -132,6 +133,7 @@ async fn source_count(pool: &PgPool, table: MigratedTable) -> i64 {
         MigratedTable::Nip05Verifications => "SELECT count(*) FROM nip05_verifications",
         MigratedTable::NotificationDeliveryLog => "SELECT count(*) FROM notification_delivery_log",
         MigratedTable::NotificationOutbox => "SELECT count(*) FROM notification_outbox",
+        MigratedTable::PeeringPayments => "SELECT count(*) FROM peering_payments",
         MigratedTable::Reports => "SELECT count(*) FROM reports",
         MigratedTable::Users => "SELECT count(*) FROM users",
     };
@@ -211,6 +213,34 @@ async fn a_seeded_source_copies_into_an_lmdb_store_that_matches_it() {
             table.name()
         );
     }
+
+    // The migration-only writer rebuilt the seller sweep index as well as the primary rows, so
+    // the LMDB repository answers the same seller reads and renewal pages as Postgres.
+    let cutoff = timestamptz(3_000);
+    assert_eq!(
+        target.list().await.expect("the LMDB seller list reads"),
+        source.list().await.expect("the Postgres seller list reads")
+    );
+    assert_eq!(
+        target
+            .find_due_for_renewal(cutoff, 10, None)
+            .await
+            .expect("the LMDB renewal page reads"),
+        source
+            .find_due_for_renewal(cutoff, 10, None)
+            .await
+            .expect("the Postgres renewal page reads")
+    );
+    assert_eq!(
+        target
+            .find_period_ended(cutoff, 10, None)
+            .await
+            .expect("the LMDB ended-period page reads"),
+        source
+            .find_period_ended(cutoff, 10, None)
+            .await
+            .expect("the Postgres ended-period page reads")
+    );
 }
 
 /// Three rows at a batch size of two makes the second page real, which is the statement a wrong
@@ -265,6 +295,15 @@ async fn every_text_and_uuid_cursor_pages_over_its_own_column_type() {
             .execute(pool)
             .await
             .expect("the invite code inserts");
+
+        sqlx::query(
+            "INSERT INTO peering_payments (peer_pubkey, direction, status) \
+             VALUES ($1, 'sell', 'unpaid')",
+        )
+        .bind(vec![60 + seed; 32])
+        .execute(pool)
+        .await
+        .expect("the peering payment inserts");
     }
 
     for table in [
@@ -272,6 +311,7 @@ async fn every_text_and_uuid_cursor_pages_over_its_own_column_type() {
         MigratedTable::Invoices,
         MigratedTable::NotificationDeliveryLog,
         MigratedTable::NotificationOutbox,
+        MigratedTable::PeeringPayments,
     ] {
         let first = MigrationSource::read_batch(&source, table, None, BATCH)
             .await
@@ -322,8 +362,8 @@ async fn count_rows_matches_each_seeded_table() {
     }
 }
 
-/// Two rows in each seeded table, except events (three, one per liveness state) and the two
-/// tables the manifest does not move.
+/// Two rows in each seeded table, except events (three, one per liveness state) and
+/// peering_payments (three, across both directions and the sweep statuses).
 async fn seed(backend: &PostgresBackend) {
     let pool = backend.master();
 
@@ -461,4 +501,58 @@ async fn seed(backend: &PostgresBackend) {
     .execute(pool)
     .await
     .expect("the delivery-log row inserts");
+
+    // Three payment rows: a buy and a sell for the same peer to exercise the composite cursor,
+    // and a second peer's renewal-pending seller row so the sweep index has two entries.
+    for (peer, direction, status, invoice, period_end, settled, last_error) in [
+        (
+            vec![50u8; 32],
+            "buy",
+            "active",
+            "inv-buy",
+            timestamptz(2_000),
+            Some("inv-settled-buy"),
+            None::<&str>,
+        ),
+        (
+            vec![50u8; 32],
+            "sell",
+            "active",
+            "inv-sell",
+            timestamptz(1_500),
+            Some("inv-settled-sell"),
+            None::<&str>,
+        ),
+        (
+            vec![51u8; 32],
+            "sell",
+            "renewal_pending",
+            "inv-renewal",
+            timestamptz(2_500),
+            None,
+            Some("processor pending"),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO peering_payments (peer_pubkey, direction, status, current_invoice_id, \
+             period_start, period_end, term_amount_msats, term_period_seconds, \
+             last_settled_invoice_id, last_settled_at, last_checked_at, last_error, created_at, \
+             updated_at) VALUES ($1, $2, $3, $4, $5, $6, 21000, 2592000, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(peer)
+        .bind(direction)
+        .bind(status)
+        .bind(invoice)
+        .bind(timestamptz(900))
+        .bind(period_end)
+        .bind(settled)
+        .bind(settled.map(|_| timestamptz(700)))
+        .bind(timestamptz(1_000))
+        .bind(last_error)
+        .bind(timestamptz(0))
+        .bind(timestamptz(10))
+        .execute(pool)
+        .await
+        .expect("the peering payment row inserts");
+    }
 }
