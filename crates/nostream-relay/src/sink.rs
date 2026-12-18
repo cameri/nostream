@@ -116,12 +116,11 @@ impl Refusal {
 }
 
 /// The most one address may hold is one of these shares of the budget; the shipped 256 MiB
-/// budget divided 32 ways gives 8 MiB, one socket's `frame_queue_bytes` bound (ADR 0008
-/// amendment).
+/// budget divided 32 ways gives 8 MiB, one socket's `frame_queue_bytes` bound (ADR 0038).
 pub const FRAME_BUDGET_ADDRESS_SHARES: usize = 32;
 
 /// The process-wide bound on queued outbound payload bytes, shared by every socket of one
-/// relay (ADR 0008), and the per-address shares it is divided into.
+/// relay (ADRs 0008 and 0038), and the per-address shares it is divided into.
 ///
 /// The unit is `text.len()`, the same bytes `frame_queue_bytes` counts: not `String`
 /// capacity, and not resident memory. One source address may hold at most
@@ -254,7 +253,7 @@ impl FrameBudget {
     }
 }
 
-/// One socket's membership in a [`FrameBudget`], keyed by its source address.
+/// One socket's membership in a [`FrameBudget`], keyed by its source address (ADR 0038).
 ///
 /// The membership charges the address's share before the process-wide budget, so an address
 /// at its share never touches the counter other addresses read. Its drop removes the

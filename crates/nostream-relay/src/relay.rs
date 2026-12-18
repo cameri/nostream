@@ -65,7 +65,7 @@ pub struct RelayConfig {
     pub write_timeout: Duration,
     /// The queued outbound payload bytes every socket of this relay shares, divided into one
     /// share per source address (`FRAME_BUDGET_ADDRESS_SHARES`). The capture has no
-    /// counterpart: it bounds neither one socket's queue nor their sum (ADR 0008).
+    /// counterpart: it bounds neither one socket's queue nor their sum (ADRs 0008 and 0038).
     pub frame_memory_budget_bytes: usize,
     /// The live sockets one source address may hold at once. The capture has no counterpart
     /// either: its connection limits are rates, not counts (`src/@types/settings.ts:163-167`;
@@ -256,7 +256,8 @@ impl Relay {
     /// The process-wide bound on queued outbound payload bytes, its per-address shares, and
     /// the accounted and refusal counters it carries. The transport tests read it; the
     /// scrape endpoint (ADR 0021) renders none of it — the frame-budget families are outside
-    /// its seven — and the warn line on a refusal is what an operator has today (ADR 0008).
+    /// its seven — and the warn line on a refusal is what an operator has today (ADRs 0008
+    /// and 0038).
     pub fn frame_budget(&self) -> &Arc<FrameBudget> {
         &self.frame_budget
     }
