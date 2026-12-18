@@ -995,6 +995,14 @@ fn nested_use_tree(segments: &[&str]) -> String {
     }
 }
 
+fn nested_local_modules(segments: &[&str], leaf: &str) -> String {
+    let mut text = format!("pub fn {leaf}() {{}}");
+    for segment in segments.iter().rev() {
+        text = format!("pub mod {segment} {{ {text} }}");
+    }
+    text
+}
+
 fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
     let len = segments.len();
     let joined = segments.join("::");
@@ -1032,6 +1040,22 @@ fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
             cases.push((format!("use {prefix}::*;"), 1));
         } else {
             cases.push((format!("use {prefix}::*;\nfn f() {{ {suffix}(); }}"), 2));
+            cases.push((
+                format!("use {prefix}::*;\nfn f() {{ self::{suffix}(); }}"),
+                2,
+            ));
+            cases.push((
+                format!(
+                    "use {prefix}::*;\nmod inner {{\n    fn f() {{ super::{suffix}(); }}\n}}"
+                ),
+                3,
+            ));
+            cases.push((
+                format!(
+                    "use {prefix}::*;\nmod inner {{\n    fn f() {{ crate::{suffix}(); }}\n}}"
+                ),
+                3,
+            ));
         }
         cases.push((
             format!("use {prefix} as {alias};\nfn f() {{ {alias}::{suffix}(); }}"),
@@ -1068,6 +1092,25 @@ fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
                 3,
             ));
         }
+    }
+    if len >= 3 {
+        let root = segments[0];
+        let first_tail = segments[1];
+        let suffix = segments[1..].join("::");
+        let tail_parent = segments[1..len - 1].join("::");
+        let leaf = segments[len - 1];
+        let after_first = segments[2..].join("::");
+        cases.push((
+            format!("use {root}::*;\nuse {first_tail} as disk;\nfn f() {{ disk::{after_first}(); }}"),
+            3,
+        ));
+        cases.push((format!("use {root}::*;\nuse {suffix};"), 2));
+        cases.push((
+            format!(
+                "use {root}::*;\nmod local {{ pub mod other {{ pub fn {leaf}() {{}} }} }}\nfn f() {{\n    use local::*;\n    {tail_parent}::{leaf}();\n}}"
+            ),
+            5,
+        ));
     }
     cases
 }
@@ -1109,6 +1152,19 @@ fn generated_permits(segments: &[&str]) -> Vec<String> {
         ));
         cases.push(format!(
             "use {ancestor}::*;\nfn f() {{ mod {first_tail} {{ pub fn item() {{}} }} {tail_parent}::allowed(); }}"
+        ));
+    }
+    if len >= 3 {
+        let root = segments[0];
+        let first_tail = segments[1];
+        let suffix = segments[1..].join("::");
+        let leaf = segments[len - 1];
+        let exports = nested_local_modules(&segments[1..len - 1], leaf);
+        cases.push(format!(
+            "use {root}::*;\nmod local {{ {exports} }}\nfn f() {{\n    use local::*;\n    {suffix}();\n}}"
+        ));
+        cases.push(format!(
+            "use {root}::*;\nuse other::{first_tail};\nfn f() {{ self::{suffix}(); }}"
         ));
     }
     cases

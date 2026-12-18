@@ -852,6 +852,10 @@ struct Scope {
     bindings: BTreeMap<String, Vec<usize>>,
     /// Glob imports visible in this scope.
     globs: Vec<usize>,
+    /// Local modules declared in this scope, by name, with their body scopes.
+    modules: BTreeMap<String, Vec<usize>>,
+    /// The module name carried while a module body scope is opened.
+    module_name: Option<String>,
 }
 
 #[derive(Default)]
@@ -871,13 +875,12 @@ impl Paths {
         scope
     }
 
-    /// A qualified path starts in the named module, bypassing block-local bindings.
-    fn binding<'a>(
+    /// Resolve `self`, `super` and `crate` to the scope their path starts in.
+    fn strip_prefix<'a>(
         &self,
         mut scope: usize,
         mut path: &'a [String],
-        seen: &[usize],
-    ) -> Option<(&[usize], &'a [String])> {
+    ) -> Option<(usize, &'a [String])> {
         match path.first()?.as_str() {
             "self" => {
                 scope = self.module(scope);
@@ -898,6 +901,17 @@ impl Paths {
             }
             _ => {}
         }
+        Some((scope, path))
+    }
+
+    /// A qualified path starts in the named module, bypassing block-local bindings.
+    fn binding<'a>(
+        &self,
+        scope: usize,
+        path: &'a [String],
+        seen: &[usize],
+    ) -> Option<(&[usize], &'a [String])> {
+        let (mut scope, path) = self.strip_prefix(scope, path)?;
         let (name, suffix) = path.split_first()?;
         loop {
             let current = &self.scopes[scope];
@@ -915,6 +929,61 @@ impl Paths {
         }
     }
 
+    /// Whether a glob import from a local module is known not to export `name`.
+    fn local_glob_exports(&self, scope: usize, path: &[String], name: &str) -> Option<bool> {
+        let [module_name] = path else {
+            return None;
+        };
+        let mut current = Some(scope);
+        while let Some(scope) = current {
+            if let Some(modules) = self.scopes[scope].modules.get(module_name) {
+                return Some(modules.iter().any(|&module| {
+                    let scope = &self.scopes[module];
+                    scope.bindings.contains_key(name) || !scope.globs.is_empty()
+                }));
+            }
+            if self.scopes[scope].bindings.contains_key(module_name)
+                || self.scopes[scope].module
+            {
+                return None;
+            }
+            current = self.scopes[scope].parent;
+        }
+        None
+    }
+
+    fn glob_may_supply(&self, index: usize, name: &str) -> bool {
+        let item = &self.imports[index];
+        let Some(scope) = item.scope else {
+            return true;
+        };
+        self.local_glob_exports(scope, &item.import.path, name) != Some(false)
+    }
+
+    /// Globs in the nearest scope that can supply `name`. A closer glob from
+    /// the scanned file shadows an outer one; an inner glob known not to export
+    /// the name leaves the outer lookup reachable.
+    fn glob_candidates(&self, mut scope: usize, name: &str) -> Vec<usize> {
+        loop {
+            let candidates: Vec<usize> = self.scopes[scope]
+                .globs
+                .iter()
+                .copied()
+                .filter(|&index| self.glob_may_supply(index, name))
+                .collect();
+            if !candidates.is_empty() {
+                return candidates;
+            }
+            if self.scopes[scope].module {
+                return Vec::new();
+            }
+            let Some(parent) = self.scopes[scope].parent else {
+                return Vec::new();
+            };
+            scope = parent;
+        }
+    }
+
     /// Follow every alternative at the nearest scope. The scan reads all cfg
     /// branches, so source order cannot choose which import is in effect.
     fn any_path(
@@ -928,9 +997,10 @@ impl Paths {
             Cow::Borrowed(path),
             scope,
             origin.into_iter().collect::<Vec<_>>(),
+            true,
         )];
         let mut expanded = BTreeSet::new();
-        while let Some((path, scope, seen)) = pending.pop() {
+        while let Some((path, scope, seen, allow_globs)) = pending.pop() {
             let binding = scope.and_then(|scope| self.binding(scope, &path, &seen));
             if matches(&path, binding.map(|(indices, _)| indices)) {
                 return true;
@@ -947,8 +1017,32 @@ impl Paths {
                     chain.push(index);
                     let item = &self.imports[index];
                     let next = [&item.import.path[..], suffix].concat();
-                    pending.push((Cow::Owned(next), item.scope, chain));
+                    pending.push((Cow::Owned(next), item.scope, chain, allow_globs));
                 }
+                continue;
+            }
+            if !allow_globs {
+                continue;
+            }
+            let Some(scope) = scope else {
+                continue;
+            };
+            let Some((base_scope, rest)) = self.strip_prefix(scope, &path) else {
+                continue;
+            };
+            let Some(&first) = rest.first() else {
+                continue;
+            };
+            for index in self.glob_candidates(base_scope, first) {
+                if seen.contains(&index) {
+                    continue;
+                }
+                let item = &self.imports[index];
+                let mut expanded = item.import.path.clone();
+                expanded.extend_from_slice(rest);
+                let mut chain = seen.clone();
+                chain.push(index);
+                pending.push((Cow::Owned(expanded), item.scope, chain, false));
             }
         }
         false
@@ -994,40 +1088,10 @@ impl Paths {
         }
     }
 
-    /// An ancestor glob can supply the first segment of a qualified expression,
-    /// for example `use std::*; fn f() { fs::write(..); }`. Try each glob
-    /// visible from the expression's scope, after an explicit binding has had
-    /// its chance to shadow the glob.
-    fn denied_through_globs(
-        &self,
-        path: &[String],
-        mut scope: Option<usize>,
-        matches: impl Fn(&[String]) -> bool,
-    ) -> bool {
-        while let Some(current) = scope {
-            for &index in &self.scopes[current].globs {
-                let item = &self.imports[index];
-                let mut expanded = item.import.path.clone();
-                expanded.extend_from_slice(path);
-                if self.any_path(&expanded, item.scope, Some(index), |candidate, _| {
-                    matches(candidate)
-                }) {
-                    return true;
-                }
-            }
-            scope = if self.scopes[current].module {
-                None
-            } else {
-                self.scopes[current].parent
-            };
-        }
-        false
-    }
-
     /// A glob imports the immediate children of its module. A named import only
     /// reaches a child when another path qualifies it through that binding.
-    /// A qualified expression reaches further through an ancestor glob.
-    /// An absolute path starts with `::` and has no local scope to look up.
+    /// A qualified expression or import path reaches further through an ancestor
+    /// glob. An absolute path starts with `::` and has no local scope to look up.
     fn denied(
         &self,
         path: &[String],
@@ -1049,23 +1113,7 @@ impl Paths {
         if path.len() < 2 && !glob {
             return matches(path);
         }
-        if self.any_path(path, scope, origin, |path, _| matches(path)) {
-            return true;
-        }
-        if origin.is_some() {
-            return false;
-        }
-        let Some(scope) = scope else {
-            return false;
-        };
-        if matches!(
-            path.first().map(String::as_str),
-            Some("self" | "super" | "crate")
-        ) || self.binding(scope, path, &[]).is_some()
-        {
-            return false;
-        }
-        self.denied_through_globs(path, Some(scope), matches)
+        self.any_path(path, scope, origin, |path, _| matches(path))
     }
 }
 
@@ -1127,11 +1175,16 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 let inner = bodies.remove(&index).unwrap_or_default();
                 scope = inner.parent.unwrap_or(scope);
                 if characters[index] != ';' {
+                    let module_name = inner.module_name.clone();
                     found.scopes.push(Scope {
                         parent: Some(scope),
                         ..inner
                     });
-                    scope = found.scopes.len() - 1;
+                    let child = found.scopes.len() - 1;
+                    if let Some(name) = module_name {
+                        found.scopes[scope].modules.entry(name).or_default().push(child);
+                    }
+                    scope = child;
                 }
             } else if matches!(characters[index], '}' | ')' | ']')
                 && let Some(outer) = found.scopes[scope].parent
@@ -1156,6 +1209,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
             ) && keyword_at(&characters, index, keyword)
             {
                 let mut header = skip_whitespace(&characters, end);
+                let mut module_name = None;
                 if keyword != "impl"
                     && let Some((name, after)) = parse_segment(&characters, header)
                 {
@@ -1163,12 +1217,18 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                     if keyword != "fn"
                         && !(keyword == "type" && found.scopes[scope].associated_items)
                     {
+                        if keyword == "mod" {
+                            module_name = Some(name.clone());
+                        }
                         found.scopes[scope].bindings.entry(name).or_default();
                     }
                     header = skip_whitespace(&characters, after);
                 }
                 if let Some((body, mut inner)) = item_body(&characters, keyword, index, header) {
                     inner.parent = Some(scope);
+                    if keyword == "mod" {
+                        inner.module_name = module_name;
+                    }
                     // Parameters also apply to the signature, but imports in the
                     // body must not change what a name in that signature means.
                     if !inner.bindings.is_empty() {

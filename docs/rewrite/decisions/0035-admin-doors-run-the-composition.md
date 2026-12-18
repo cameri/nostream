@@ -162,9 +162,11 @@ A qualified expression can also reach a denied item through an ancestor glob:
 `use std::*; fn f() { fs::write(..); }` now fails at the `fs::write` line, while
 `use std::*;` alone and `use std::*;` followed by `fs::read(..)` pass. The glob's own path
 may be an alias (`use std as s; use s::*;`), and an explicit local binding still hides the
-glob. A generated matrix in `tests/check.rs` derives direct, grouped, raw, aliased, glob,
-qualified, `cfg` and `extern crate` spellings for two-, three- and four-segment paths, and
-checks both denied and permitted siblings.
+glob. A closer glob from a module declared in the scanned file hides an outer glob only
+when that module exports the looked-up segment; a glob from outside the file is assumed to
+supply it. A generated matrix in `tests/check.rs` derives direct, grouped, raw, aliased,
+glob, qualified, `cfg` and `extern crate` spellings for two-, three- and four-segment paths,
+and checks both denied and permitted siblings.
 Bindings apply throughout their block. A closer import, local type or module hides an
 outer import. Type parameters apply throughout the item, including its signature and
 `where` clause. An associated type such as `Self::Disk` leaves a bare `Disk` in scope.
