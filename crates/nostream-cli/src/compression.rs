@@ -7,6 +7,8 @@
 use std::io::Write;
 use std::path::Path;
 
+use xz2::stream::{Check, MtStreamBuilder};
+
 use crate::env_file::Environment;
 use crate::error::CliError;
 
@@ -60,16 +62,18 @@ impl Compression {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct XzOptions {
     pub preset: u32,
-    /// The threads this run may use. `xz2` 0.1 exposes no multithreaded encoder, so the number is
-    /// resolved and validated here and does not reach the encoder:
-    ///
-    /// shortcut: the xz stream is written single-threaded; upgrade when `xz2` exposes
-    /// `lzma_stream_encoder_mt`, which is the only way this number can take effect.
     pub threads: usize,
 }
 
 /// `getXzCompressionOptions`: the preset, then the thread cap.
 pub fn xz_options(env: &Environment) -> Result<XzOptions, CliError> {
+    xz_options_for_cores(
+        env,
+        std::thread::available_parallelism().map_or(1, usize::from),
+    )
+}
+
+fn xz_options_for_cores(env: &Environment, cores: usize) -> Result<XzOptions, CliError> {
     let preset = match parse_integer("NOSTREAM_XZ_PRESET", env)? {
         Some(preset) => u32::try_from(preset).unwrap_or(0),
         None => DEFAULT_XZ_PRESET,
@@ -89,19 +93,28 @@ pub fn xz_options(env: &Environment) -> Result<XzOptions, CliError> {
                     "Invalid NOSTREAM_XZ_THREADS: expected a positive integer.",
                 ));
             }
-            usize::try_from(threads).unwrap_or(DEFAULT_MAX_XZ_THREADS)
+            usize::try_from(threads).unwrap_or(usize::MAX)
         }
         None => DEFAULT_MAX_XZ_THREADS,
     };
 
-    let available = std::thread::available_parallelism()
-        .map(|count| count.get().saturating_sub(1).max(1))
-        .unwrap_or(1);
-
     Ok(XzOptions {
         preset,
-        threads: available.min(cap).max(1),
+        threads: cores.saturating_sub(1).clamp(1, cap),
     })
+}
+
+impl XzOptions {
+    fn builder(self) -> Result<MtStreamBuilder, CliError> {
+        let threads = u32::try_from(self.threads)
+            .map_err(|_| CliError::command(format!("too many xz threads: {}", self.threads)))?;
+        let mut builder = MtStreamBuilder::new();
+        builder
+            .threads(threads)
+            .preset(self.preset)
+            .check(Check::Crc64);
+        Ok(builder)
+    }
 }
 
 /// `parseIntegerEnv`: an unset or blank value is absent; anything else must be an integer.
@@ -171,7 +184,7 @@ impl Sink<'_> {
 
 /// The sink that compresses `inner` in `format`.
 ///
-/// The xz encoder's preset comes from the environment, so this can fail; gzip's cannot.
+/// The xz encoder's options come from the environment and liblzma can reject them.
 pub fn encoder<'a>(
     format: Compression,
     inner: &'a mut dyn Write,
@@ -183,8 +196,10 @@ pub fn encoder<'a>(
             flate2::Compression::default(),
         ))),
         Compression::Xz => {
-            let options = xz_options(env)?;
-            Ok(Sink::Xz(xz2::write::XzEncoder::new(inner, options.preset)))
+            let stream = xz_options(env)?.builder()?.encoder().map_err(|error| {
+                CliError::command(format!("unable to initialise the xz encoder: {error}"))
+            })?;
+            Ok(Sink::Xz(xz2::write::XzEncoder::new_stream(inner, stream)))
         }
     }
 }
@@ -241,12 +256,6 @@ mod tests {
             "Invalid NOSTREAM_XZ_PRESET: 10. Expected an integer between 0 and 9."
         );
 
-        let error = xz_options(&environment(&[("NOSTREAM_XZ_THREADS", "0")])).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Invalid NOSTREAM_XZ_THREADS: expected a positive integer."
-        );
-
         let error = xz_options(&environment(&[("NOSTREAM_XZ_PRESET", "high")])).unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -255,9 +264,45 @@ mod tests {
     }
 
     #[test]
-    fn the_threads_never_exceed_the_cap_or_the_cores() {
-        let options = xz_options(&environment(&[("NOSTREAM_XZ_THREADS", "2")])).unwrap();
-        assert!(options.threads >= 1 && options.threads <= 2);
+    fn invalid_thread_caps_keep_their_messages() {
+        for cap in ["0", "-1"] {
+            let error = xz_options(&environment(&[("NOSTREAM_XZ_THREADS", cap)])).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Invalid NOSTREAM_XZ_THREADS: expected a positive integer."
+            );
+        }
+        let error = xz_options(&environment(&[("NOSTREAM_XZ_THREADS", "abc")])).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid NOSTREAM_XZ_THREADS: abc. Expected an integer."
+        );
+    }
+
+    #[test]
+    fn the_xz_builder_uses_the_preset_and_resolved_thread_count() {
+        for (cores, cap, expected) in [
+            (1, "", 1),
+            (2, "", 1),
+            (16, "", 4),
+            (8, "2", 2),
+            (4, "99", 3),
+            (16, "6", 6),
+            (8, "4294967296", 7),
+        ] {
+            let env = environment(&[("NOSTREAM_XZ_THREADS", cap), ("NOSTREAM_XZ_PRESET", "1")]);
+            let options = xz_options_for_cores(&env, cores).expect("valid xz options");
+            assert_eq!(options.threads, expected as usize);
+
+            // Worker counts are absent from the archive. liblzma's memory estimate accounts
+            // for each worker, so compare against the requested count without starting any.
+            let reference = MtStreamBuilder::new()
+                .preset(1)
+                .threads(expected)
+                .memusage();
+            let builder = options.builder().expect("the thread count fits");
+            assert_eq!(builder.memusage(), reference, "{cores} cores, cap {cap:?}");
+        }
     }
 
     #[test]
