@@ -792,6 +792,11 @@ async fn the_default_bounds_are_the_policy_numbers() {
         server.relay.connection_cap().max_per_ip(),
         RelayConfig::default().max_connections_per_ip
     );
+    assert_eq!(
+        server.relay.frame_budget().address_share(),
+        8 * 1024 * 1024,
+        "the 256 MiB budget is divided into 32 shares of one socket queue bound"
+    );
     assert_eq!(server.relay.frame_budget().accounted(), 0);
     assert_eq!(server.relay.frame_budget().refusals(), 0);
 }
@@ -967,13 +972,14 @@ async fn a_frame_that_exceeds_the_budget_closes_the_socket_with_1013_and_no_text
 
 #[tokio::test]
 async fn a_shared_budget_refusal_closes_the_socket_without_waiting_for_a_tick() {
-    // The budget is shared, so the frame that does not fit may be refused while *this*
-    // socket's own queue is empty: nothing here is ready to wake its loop — no queued frame,
-    // no inbound message, no handler finishing — and the close must not wait for the 600 s
-    // liveness tick. One socket holds the budget and never reads, so its write blocks with
-    // ~7 MiB of the 8 MiB still counted; the second socket's 2 MiB frame then does not fit
-    // what is left (7 + 2 > 8).
-    const BUDGET: usize = 8 * 1024 * 1024;
+    // An address's share of the budget is shared across its sockets, so the frame that does
+    // not fit may be refused while *this* socket's own queue is empty: nothing here is
+    // ready to wake its loop — no queued frame, no inbound message, no handler finishing —
+    // and the close must not wait for the 600 s liveness tick. One socket holds 7 MiB of the
+    // address's 8 MiB share (the 256 MiB budget divided 32 ways) and never reads, so its
+    // write blocks with those bytes still counted; the second socket's 2 MiB frame then does
+    // not fit what is left (7 + 2 > 8).
+    const BUDGET: usize = 256 * 1024 * 1024;
     const HELD: usize = 7 * 1024 * 1024;
 
     let fixture = Fixture::new(settings());
@@ -1020,8 +1026,12 @@ async fn a_shared_budget_refusal_closes_the_socket_without_waiting_for_a_tick() 
     holder.send_text(r#"["REQ","hold",{"kinds":[1]}]"#).await;
 
     assert!(
-        eventually(|| server.relay.frame_budget().accounted() > BUDGET / 2).await,
-        "the socket that never reads holds its frame in the budget, found {}",
+        eventually(|| {
+            server.relay.frame_budget().accounted()
+                > server.relay.frame_budget().address_share() / 2
+        })
+        .await,
+        "the socket that never reads holds its frame in its address's share, found {}",
         server.relay.frame_budget().accounted()
     );
     assert_eq!(server.relay.frame_budget().refusals(), 0);

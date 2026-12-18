@@ -665,7 +665,7 @@ mod tests {
     use crate::connection::Connection;
     use crate::metrics::RelayMetrics;
     use crate::relay_key::RelayKeySource;
-    use crate::sink::{FrameBudget, FrameSink, Refusal};
+    use crate::sink::{FRAME_BUDGET_ADDRESS_SHARES, FrameBudget, FrameSink, Refusal};
     use crate::testing::{Fixture, settings};
 
     /// An event the fixture can hold, signed by `secret`.
@@ -687,13 +687,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_eose_records_no_sample() {
-        // An empty read ends at the EOSE send, and an 8-byte budget refuses the ~12-byte
-        // `["EOSE","s"]` frame (the budget has no empty-queue exception). A refused EOSE was
-        // never queued, so the histogram must record no sample and the queue must stay empty.
+        // An empty read ends at the EOSE send, and an address share of 8 bytes refuses the
+        // ~12-byte `["EOSE","s"]` frame (the share has no empty-queue exception). A refused
+        // EOSE was never queued, so the histogram must record no sample and the queue must
+        // stay empty.
         let fixture = Fixture::new(settings());
 
-        let budget = Arc::new(FrameBudget::new(8));
-        let (sink, mut frames) = FrameSink::channel(64 * 1024, Some(Arc::clone(&budget)));
+        let budget = Arc::new(FrameBudget::new(8 * FRAME_BUDGET_ADDRESS_SHARES));
+        let (sink, mut frames) = FrameSink::channel(64 * 1024, Some(budget.member("127.0.0.1")));
         let connection = Arc::new(Connection::new(
             "127.0.0.1".to_owned(),
             Nip42Session::with_challenge("challenge", 0),
@@ -729,11 +730,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_sink_stops_the_read_instead_of_encoding_the_rest_of_it() {
-        // Three stored events behind a per-item gate, and a 64-byte budget: every event frame
-        // is refused, so the read must neither take another record nor encode one. The gate is
-        // the measure — two permits left means one record was taken and the stream was not
-        // drained — and the queue is the other: a read that ran on to the end would leave the
-        // 12-byte `EOSE` in it, which does fit.
+        // Three stored events behind a per-item gate, and a 64-byte address share: every
+        // event frame is refused, so the read must neither take another record nor encode
+        // one. The gate is the measure — two permits left means one record was taken and the
+        // stream was not drained — and the queue is the other: a read that ran on to the end
+        // would leave the 12-byte `EOSE` in it, which does fit.
         let fixture = Fixture::new(settings());
         let gate = fixture.events.gate_reads_per_item();
 
@@ -743,8 +744,8 @@ mod tests {
                 .await;
         }
 
-        let budget = Arc::new(FrameBudget::new(64));
-        let (sink, mut frames) = FrameSink::channel(64 * 1024, Some(Arc::clone(&budget)));
+        let budget = Arc::new(FrameBudget::new(64 * FRAME_BUDGET_ADDRESS_SHARES));
+        let (sink, mut frames) = FrameSink::channel(64 * 1024, Some(budget.member("127.0.0.1")));
         let refused = sink.clone();
         let connection = Arc::new(Connection::new(
             "127.0.0.1".to_owned(),
