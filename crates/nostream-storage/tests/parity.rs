@@ -676,6 +676,49 @@ async fn the_users_revision_advances_on_writes_and_holds_on_reads() {
         .expect("the revision is readable after the admission");
     assert!(admitted > start, "an admission advances the revision");
 
+    // The sequence advances before the writer commits. That value cannot yet label
+    // the old admitted set read by another connection.
+    let mut writer = backend.master().begin().await.expect("a separate writer");
+    sqlx::query("UPDATE users SET is_vanished = true WHERE pubkey = $1")
+        .bind(pubkey.as_bytes().as_slice())
+        .execute(&mut *writer)
+        .await
+        .expect("the pending vanish");
+    let pending = tokio::time::timeout(std::time::Duration::from_secs(5), backend.users_revision())
+        .await
+        .expect("the revision read never waits for a user write");
+    assert!(pending.is_err());
+    assert_eq!(
+        backend
+            .find_admitted_pubkeys(10)
+            .await
+            .expect("the committed rows"),
+        vec![pubkey]
+    );
+    writer.commit().await.expect("the vanish commits");
+    assert!(
+        backend
+            .users_revision()
+            .await
+            .expect("the committed revision")
+            > admitted
+    );
+    assert!(
+        backend
+            .find_admitted_pubkeys(10)
+            .await
+            .expect("the new set")
+            .is_empty()
+    );
+    backend
+        .set_vanished(&pubkey, false)
+        .await
+        .expect("the unvanish");
+    let admitted = backend
+        .users_revision()
+        .await
+        .expect("the restored revision");
+
     backend
         .find_admitted_pubkeys(10)
         .await
@@ -702,6 +745,18 @@ async fn the_users_revision_advances_on_writes_and_holds_on_reads() {
         .await
         .expect("the revision is readable after the vanish write");
     assert!(vanished > admitted, "a vanish write advances the revision");
+    assert_eq!(
+        backend
+            .set_vanished(&pubkey, true)
+            .await
+            .expect("the repeated vanish"),
+        1
+    );
+    assert_eq!(
+        backend.users_revision().await.expect("the revision"),
+        vanished,
+        "a repeated vanish leaves the revision alone"
+    );
 
     backend
         .revoke_admission(&pubkey)

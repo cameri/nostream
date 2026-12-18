@@ -731,13 +731,11 @@ pub trait EventRepository: Send + Sync {
 
     /// Loads one row by exact id **without the NIP-56 gate**, deleted or not, hidden or not.
     ///
-    /// The gate has always been a *read's*: `find_by_filters` drops a row an actionable report
-    /// names (`lmdb/events.rs`'s `reported`), which is what a REQ must not see. Two callers are
-    /// not that read. A delete must be able to delete what a moderator just hid. The membership
-    /// publisher compares the relay's own kind-13534 row against the member list it derived,
-    /// and that comparison is not a client read either: it answers no REQ, it compares an event
-    /// the relay signed, and a row a client must not see is still the right row to compare.
-    /// Every reader that answers a client keeps the gated path.
+    /// **Only MCP `delete_event` and the membership publisher's stored-list comparison may
+    /// call this method** (ADRs 0017 and 0031). A delete must reach even a row a moderator
+    /// just hid and return its state after the delete. The publisher compares the relay's own
+    /// kind-13534 row against the member list it derived. Client event queries must use the
+    /// gated [`find_by_filters`](Self::find_by_filters) path.
     fn find_stored<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<EventRecord>>;
 
     /// The row that holds `(author, kind)`'s replaceable slot as `(created_at, event_id)`.
@@ -975,7 +973,8 @@ pub trait UserRepository: Send + Sync {
     /// ([`has_active_request_to_vanish`](EventRepository::has_active_request_to_vanish)) does not.
     fn is_vanished<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, bool>;
 
-    /// Writes the vanished flag, returning the row count.
+    /// Sets the vanished flag for one user, returning one even when the flag already holds.
+    /// Repeating the same flag leaves the row and its users revision untouched.
     fn set_vanished<'a>(&'a self, pubkey: &'a Pubkey, vanished: bool) -> StorageFuture<'a, u64>;
 
     /// Admits a pubkey through the schema's `admit_user` function.
@@ -997,7 +996,8 @@ pub trait UserRepository: Send + Sync {
     /// A counter that advances whenever a user row changes, so a repeated reconcile tick
     /// can tell that the admitted set is unchanged without scanning the `users` rows.
     ///
-    /// Read from the write side: the counter advances with the writes the scan must see.
+    /// Read from the write side. A concurrent writer can make a safe revision unavailable,
+    /// in which case the caller must scan without caching the result.
     fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64>;
 }
 

@@ -339,6 +339,16 @@ mod tests {
             &canonical[1..],
             &[first, second]
         ));
+        assert!(!membership_list_tags_match(&[], &[]));
+        assert!(!membership_list_tags_match(&[vec!["x".to_owned()]], &[]));
+        assert!(!membership_list_tags_match(
+            &[vec!["-".to_owned(), "extra".to_owned()]],
+            &[]
+        ));
+        assert!(!membership_list_tags_match(
+            &[protected.clone(), vec!["p".to_owned(), first.to_string()]],
+            &[first]
+        ));
         assert!(!membership_list_tags_match(
             &[
                 protected.clone(),

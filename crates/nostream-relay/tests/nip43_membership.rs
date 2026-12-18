@@ -399,7 +399,7 @@ async fn an_unchanged_admitted_set_publishes_nothing() {
 }
 
 #[tokio::test]
-async fn an_unchanged_publish_scans_once() {
+async fn an_unchanged_publish_skips_the_scan_until_membership_changes() {
     let fixture = Fixture::new(publish_settings(Some(true), true));
     fixture.users.insert(user(counter_member(0x11)));
     let context = publishing_context(&fixture);
@@ -407,22 +407,89 @@ async fn an_unchanged_publish_scans_once() {
 
     publish_membership_list(&context).await;
     next_event(&mut hub).expect("the first frame");
+    assert_eq!(fixture.users.admitted_queries(), vec![10_001]);
+    fixture.users.clear_admitted_queries();
 
-    publish_membership_list(&context).await;
-
+    publish_membership_list(&publishing_context(&fixture)).await;
+    assert!(fixture.users.admitted_queries().is_empty());
     assert_eq!(
         fixture.events.upserts().len(),
         1,
         "an unchanged publish writes nothing"
     );
     assert_eq!(fixture.events.events().len(), 1, "one row");
-    assert_eq!(
-        fixture.users.admitted_queries(),
-        vec![10_001, 10_001],
-        "one scan per publish, never two"
-    );
     assert_eq!(membership_event(&fixture).created_at, NOW_SECS);
     assert!(next_event(&mut hub).is_err(), "exactly one frame");
+
+    // The member count alone cannot distinguish these two lists.
+    fixture
+        .users
+        .revoke_admission(&counter_member(0x11))
+        .await
+        .expect("the revoke");
+    let replacement = counter_member(0x22);
+    fixture.users.insert(user(replacement));
+    publish_membership_list(&context).await;
+    assert_eq!(fixture.users.admitted_queries(), vec![10_001]);
+    let changed = next_event(&mut hub).expect("the replacement frame");
+    assert_eq!(
+        changed.tags,
+        vec![protected_tag(), member_tag(&replacement)]
+    );
+}
+
+#[tokio::test]
+async fn a_revision_only_identifies_members_in_its_own_store() {
+    let first = Fixture::new(publish_settings(Some(true), true));
+    let second = Fixture::new(publish_settings(Some(true), true));
+    first.users.insert(user(counter_member(1)));
+    let member = counter_member(2);
+    second.users.insert(user(member));
+
+    let mut context = publishing_context(&first);
+    publish_membership_list(&context).await;
+    context.stores = Arc::clone(&second.stores);
+    publish_membership_list(&context).await;
+
+    assert_eq!(second.users.admitted_queries(), vec![10_001]);
+    assert_eq!(
+        membership_event(&second).tags,
+        vec![protected_tag(), member_tag(&member)]
+    );
+}
+
+#[tokio::test]
+async fn a_repeated_vanish_skips_the_admitted_scan() {
+    let server = Server::start_with(
+        Fixture::new(publish_settings(Some(true), true)),
+        relay_keys(),
+        fast_config(),
+    )
+    .await;
+    let users = &server.fixture.users;
+    users.insert(user(public_key(&CLIENT_SECRET).expect("the member")));
+    let mut hub = server.relay.hub().subscribe();
+
+    for at in [NOW_SECS - 1, NOW_SECS] {
+        let (mut client, _) = server.connect().await;
+        let request = signed_event(&CLIENT_SECRET, 62, vec![vec!["r", "ALL_RELAYS"]], "", at);
+        client
+            .send(&format!(
+                r#"["EVENT",{}]"#,
+                serde_json::to_string(&request).expect("the request")
+            ))
+            .await;
+        assert_eq!(client.expect_frame().await, ok_frame(&request, true, ""));
+
+        if at == NOW_SECS - 1 {
+            let list = next_event(&mut hub).expect("the first frame");
+            assert_eq!(list.tags, vec![protected_tag()]);
+            assert_eq!(users.admitted_queries(), vec![10_001]);
+            users.clear_admitted_queries();
+        }
+    }
+    assert!(users.admitted_queries().is_empty());
+    assert!(next_event(&mut hub).is_err());
 }
 
 #[tokio::test]
@@ -483,6 +550,21 @@ async fn a_deleted_stored_list_is_republished() {
     assert_eq!(second.created_at, NOW_SECS + 1);
     assert_eq!(fixture.events.live_events().len(), 1);
     assert_ne!(second.id, first.id);
+}
+
+#[tokio::test]
+async fn a_missing_stored_list_body_still_publishes() {
+    let fixture = Fixture::new(publish_settings(Some(true), true));
+    let context = publishing_context(&fixture);
+    publish_membership_list(&context).await;
+    fixture.events.missing_stored();
+    let mut hub = hub_receiver(&fixture.hub);
+
+    publish_membership_list(&context).await;
+
+    let repaired = next_event(&mut hub).expect("a missing body must not suppress the publish");
+    assert_eq!(repaired.created_at, NOW_SECS + 1);
+    assert_eq!(fixture.events.upserts().len(), 2);
 }
 
 #[tokio::test]
@@ -788,7 +870,6 @@ impl UserRepository for LatchingUsers {
 async fn concurrent_publishes_are_serialised() {
     let fixture = Fixture::new(publish_settings(Some(true), true));
     let second_set = counter_member(0x22);
-    fixture.users.insert(user(second_set));
 
     let (entry_tx, mut entry_rx) = mpsc::unbounded_channel();
     let (release_tx, release_rx) = oneshot::channel();
@@ -823,6 +904,8 @@ async fn concurrent_publishes_are_serialised() {
         .expect("the first publish reaches its query")
         .expect("one entry");
 
+    // The users revision moves while the first scan is in flight.
+    fixture.users.insert(user(second_set));
     let second = tokio::spawn({
         let context = context.clone();
         async move { publish_membership_list(&context).await }

@@ -35,12 +35,28 @@ when = "the list is published again"
 then = "the slot's event_id and created_at stand and no frame is sent"
 
 [[story]]
-name = "an_unchanged_publish_scans_once"
+name = "an_unchanged_publish_skips_the_scan_until_membership_changes"
 target = "nip43_membership"
-test = "an_unchanged_publish_scans_once"
+test = "an_unchanged_publish_skips_the_scan_until_membership_changes"
 given = "one admitted member and an already published list"
-when = "the list is published again"
-then = "the admitted-set query ran exactly twice, once per publish, and the second publish writes nothing"
+when = "another socket republishes the list and the member is then replaced"
+then = "the unchanged publish neither scans nor writes and the replacement scans once and broadcasts the new member"
+
+[[story]]
+name = "a_revision_only_identifies_members_in_its_own_store"
+target = "nip43_membership"
+test = "a_revision_only_identifies_members_in_its_own_store"
+given = "two user stores at the same revision with different members"
+when = "the same context publishes against each store"
+then = "the second store is scanned and its own member is published"
+
+[[story]]
+name = "a_repeated_vanish_skips_the_admitted_scan"
+target = "nip43_membership"
+test = "a_repeated_vanish_skips_the_admitted_scan"
+given = "an admitted member whose first vanish published the empty list"
+when = "the same member sends another kind-62 on a new socket"
+then = "the relay neither scans the users nor broadcasts another list"
 
 [[story]]
 name = "a_vanished_member_leaves_the_republished_list"
@@ -57,6 +73,14 @@ test = "a_deleted_stored_list_is_republished"
 given = "a published list that is then soft-deleted"
 when = "the list is published again"
 then = "a new live row is written with created_at moved and a different event id"
+
+[[story]]
+name = "a_missing_stored_list_body_still_publishes"
+target = "nip43_membership"
+test = "a_missing_stored_list_body_still_publishes"
+given = "a stored slot whose body is missing"
+when = "the list is published again with the same users revision"
+then = "the publisher replaces the slot one second later and broadcasts the list"
 
 [[story]]
 name = "a_failed_stored_list_read_still_publishes"

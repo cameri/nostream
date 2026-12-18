@@ -34,6 +34,7 @@ use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
 use crate::limits::{MessageClass, RateLimits};
 use crate::metrics::RelayMetrics;
+use crate::nip43_membership::MembershipCache;
 use crate::relay_key::RelayKeySource;
 use crate::sink::{FrameBudget, FrameSink, Refusal};
 use crate::transport;
@@ -181,6 +182,7 @@ pub struct Relay {
     limits: Arc<RateLimits>,
     random: Arc<dyn nostream_core::random::RandomSource>,
     hidden: Arc<HiddenContentCache>,
+    membership_cache: MembershipCache,
     hub: broadcast::Sender<Arc<PublishedEvent>>,
     pow: Arc<Mutex<AdaptivePowState>>,
     frame_budget: Arc<FrameBudget>,
@@ -231,6 +233,7 @@ impl Relay {
             clock,
             keys: Arc::new(keys),
             hidden: HiddenContentCache::new(),
+            membership_cache: MembershipCache::default(),
             hub,
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
             frame_budget,
@@ -285,6 +288,7 @@ impl Relay {
             Arc::clone(&self.limits),
             Arc::clone(&self.hidden),
             Arc::clone(&self.keys),
+            Arc::clone(&self.membership_cache),
             self.hub.clone(),
             Arc::clone(&self.pow),
             Arc::clone(&self.metrics),
