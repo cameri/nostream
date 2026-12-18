@@ -1038,7 +1038,10 @@ fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
             2,
         ));
         let binder = segments[split - 1];
-        cases.push((format!("use {prefix};\nfn f() {{ {binder}::{suffix}(); }}"), 2));
+        cases.push((
+            format!("use {prefix};\nfn f() {{ {binder}::{suffix}(); }}"),
+            2,
+        ));
         cases.push((
             format!("use {prefix}::{{self as {alias}}};\nfn f() {{ {alias}::{suffix}(); }}"),
             2,
