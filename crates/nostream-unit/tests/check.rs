@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nostream_unit::{Failure, Report, check, load_unit, read_test_list};
+use nostream_unit::{Failure, Report, Unit, check, load_unit, read_test_list};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,13 +25,17 @@ fn run(name: &str) -> Result<Report, Failure> {
 fn run_with_source(name: &str, source: &Path) -> Result<Report, Failure> {
     let directory = fixture(name);
     let unit = load_unit(&directory.join("unit.toml"))?;
+    run_with_unit(&directory, &unit, source)
+}
+
+fn run_with_unit(directory: &Path, unit: &Unit, source: &Path) -> Result<Report, Failure> {
     let lists = BTreeMap::from([(
         "fixture".to_owned(),
         read_test_list(&directory.join("tests.txt"))?,
     )]);
 
     check(
-        &unit,
+        unit,
         &directory.join("unit.toml"),
         &lists,
         source,
@@ -306,6 +310,178 @@ fn a_grouped_import_of_an_internal_rooted_path_fails_the_deny_rule() {
     let report = run("internal_group_permitted").expect("a different path is not the denied one");
     assert_eq!(report.denials, 1);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("denied_write.rs");
+    for (code, line) in [
+        ("use std::fs::*;\nfn f() { write(p, b); }", 1),
+        ("use std::{fs::{read, *}};", 1),
+        ("use::std::fs::*;", 1),
+        ("use ::std::fs as disk;\nfn f() { disk::write(p, b); }", 2),
+        ("use std::fs as core;\nuse {::core::fmt, core::write};", 2),
+        (
+            "use std::fs;\nfn f() { ignore!(mod fs); fs::write(p, b); }",
+            2,
+        ),
+        (
+            "use std::fs;\nfn f() { ignore![use other::fs;]; fs::write(p, b); }",
+            2,
+        ),
+        ("fn f() { ignore!(use std::fs; fs::write(p, b)); }", 1),
+        ("use{std::fs as disk};\nuse disk::*;", 2),
+        ("use std::fs;\nuse self::fs::*;", 2),
+        ("use std::fs as disk;\nmod child { use super::disk::*; }", 2),
+        (
+            "use std::fs;\nmod child { fn f() { crate::fs::write(p, b); } }",
+            2,
+        ),
+        (
+            "use std::fs;\nfn f() { use other::fs; self::fs::write(p, b); }",
+            2,
+        ),
+        (
+            "use std::fs;\nmod a { mod b { use super::super::fs::write; } }",
+            2,
+        ),
+        ("fn f() { use std::{fs::write}; }", 1),
+        ("use std::fs::r#write;", 1),
+        ("use std::fs;\nfn f() { fs::write(p, b); }", 2),
+        (
+            "use std::fs as Disk;\ntrait T { type Disk; fn f() { let _ = Disk::write(\"p\", b\"\"); } }",
+            2,
+        ),
+        (
+            "use std::fs as Disk; trait T { type Disk; fn f(); }\nimpl T for () { type Disk = (); fn f() { let _ = Disk::write(\"p\", b\"\"); } }",
+            2,
+        ),
+        (
+            "use std::fs as Disk;\nimpl T for S<{ 1 + 1 }> { type Disk = (); fn f() { Disk::write(p, b); } }",
+            2,
+        ),
+        (
+            "use std::fs as Disk; fn f<Disk: Writer>() { Disk::write(); }\nfn g() { Disk::write(p, b); }",
+            2,
+        ),
+        ("use std::fs as disk;\nfn f() { let w = disk::r#write; }", 2),
+        ("use std::fs as disk;\nuse disk::write as disk;", 2),
+        (
+            "fn f() { use disk::write as disk;\nuse std::fs as disk; }",
+            1,
+        ),
+        (
+            "use std::fs as disk; fn f() { use core::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "use std::fs as disk; use core as c; fn f() { use c::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "use std::fs as disk; fn f() { use ::core::write as core; use core::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "use std::fs as disk; fn f() { use core::write as disk; use core::write as core;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "#[cfg(unix)] use std::fs as disk; #[cfg(not(unix))] use std::fmt as disk;\nuse disk::write;",
+            2,
+        ),
+        (
+            "#[cfg(unix)] use std::fmt as disk; #[cfg(not(unix))] use std::fs as disk;\nuse disk::write;",
+            2,
+        ),
+        (
+            "use std::fs as disk; fn f() { use std::fmt::write as disk;\nlet _ = disk::write(\"p\", b\"\"); }",
+            2,
+        ),
+        (
+            "use std::fs as Disk; type X<Disk: Source> = Disk::write;\nfn f() { Disk::write(p, b); }",
+            2,
+        ),
+        ("use std::fs::{self as disk};\nuse disk::write;", 2),
+        (
+            "use std as s; use s::fs;\nfn f() { fs ::\n write(p, b); }",
+            2,
+        ),
+        ("mod inner { use std::fs; fn f() { fs::write(p, b); } }", 1),
+        ("fn f() { let w = fs::write; use std::fs; }", 1),
+    ] {
+        std::fs::write(&source, code).expect("write the scratch source");
+        let Err(Failure::Check(message)) = run_with_source("internal_group", &source) else {
+            panic!("expected a denied write in {code}");
+        };
+        assert!(
+            message.contains("forbidden path \"std::fs::write\""),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("denied_write.rs:{line}:")),
+            "{message}"
+        );
+        assert!(message.contains("write through the store"), "{message}");
+    }
+
+    for code in [
+        "use std::fs; fn f() { fs::read(p); }",
+        "use std::fs::{self}; fn f() { fs::write_all(); }",
+        "use std::{io::*, fs::read};",
+        "use std::*;",
+        "use std::fs as disk; fn f() { fs::write(); }",
+        "use std::fs as _; fn f() { fs::write(); }",
+        "use std::fs as core; fn f() { ::core::write!(&mut s, \"ok\"); }",
+        "use std::fs as core; use ::core::{write, fmt};",
+        "use std::fs as core; use ::core as c; use c::write;",
+        "use std::fmt as fs; fn f() { ignore!(use std::fs;); let _ = fs::write; }",
+        "use a as b; use b as a; fn f() { a::write(); }",
+        "fn f() { use std::fs; } fn g() { fs::write(); }",
+        "use std::fs; mod other { fn f() { fs::write(); } }",
+        "use std::fs; fn f() { use other::fs; fs::write(); }",
+        "use std::fs as Disk; fn f() { struct Disk; impl Disk { fn write() {} } Disk::write(); }",
+        "use std::fs as disk; fn f() { mod disk { pub fn write() {} } disk::write(); }",
+        "use std::fs as Disk; fn f() { Disk::write(); type Disk = Local; }",
+        "use std::fs as Disk; fn f(_: impl Clone) { type Disk = Local; Disk::write(); }",
+        "use std::fs as Disk; trait T { type Disk; fn f() { type Disk = Local; Disk::write(); } }",
+        "use std::fs as Disk; impl S<{ type Disk = Local; Disk::write() }> {}",
+        "use std::fs as Disk; fn f<Disk: Writer>() -> ! { Disk::write(); loop {} }",
+        "use std::fs as Disk; impl<Disk: Writer> S<Disk> { fn f() { Disk::write(); } }",
+        "use std::fs as Disk; fn f<Disk: Source>(_: Disk::write) where Disk::write: Copy {}",
+        "use std::fs as Disk; struct S<Disk: Source>(Disk::write);",
+        "use std::fs as Disk; trait T { fn f<Disk: Source>(_: Disk::write); }",
+        "use std::fs as disk; fn f() { use std::fmt as disk; let _ = disk::write; }",
+        "use std::fmt as disk; use disk::write as disk;",
+        "#[cfg(unix)] use std::fmt as disk; #[cfg(not(unix))] use core::fmt as disk; use disk::write;",
+        "fn f() { use std::fs; self::fs::write(); }",
+        "use std::fs; mod child { use self::fs::*; mod fs {} }",
+        "use std::fs; // fs::write()\nconst S: &str = \"use std::fs::*;\";",
+    ] {
+        std::fs::write(&source, code).expect("write the scratch source");
+        run_with_source("internal_group", &source)
+            .unwrap_or_else(|error| panic!("{code}: {error}"));
+    }
+}
+
+#[test]
+fn the_resolved_crate_decides_whether_an_import_names_a_module() {
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("aliased_env.rs");
+    let directory = fixture("internal_group");
+    let mut unit = load_unit(&directory.join("unit.toml")).expect("fixture");
+    unit.deny[0].path = "std::env::var".to_owned();
+    std::fs::write(
+        &source,
+        "use std as core; use core::env; fn f() { let _ = env::var(\"HOME\"); }",
+    )
+    .expect("write the scratch source");
+    let Err(Failure::Check(message)) = run_with_unit(&directory, &unit, &source) else {
+        panic!("the alias names std::env, not the core::env macro");
+    };
+    assert!(
+        message.contains("forbidden path \"std::env::var\""),
+        "{message}"
+    );
 }
 
 #[test]
