@@ -1,4 +1,4 @@
-//! The LMDB backend: one environment, the 30 named databases, and the nine repository traits.
+//! The LMDB backend: one environment, the 32 named databases, and the ten repository traits.
 //! Mirrors `src/repositories/` through the seam the Postgres backend also implements, and
 //! `docs/rewrite/decisions/0011-lmdb-backend.md` records why each choice below was made.
 //!
@@ -13,6 +13,7 @@ mod invoices;
 mod metadata;
 mod migration;
 mod notifications;
+mod peering_payments;
 mod rows;
 mod search;
 mod users;
@@ -41,8 +42,9 @@ use crate::repositories::{
     EventRecord, EventRepository, EventRetentionOptions, InviteCode, InviteCodeRepository, Invoice,
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
-    OutboxMessage, OutboxPayload, QueryStream, ReconciliationItem, Report, ReportRepository,
-    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
+    QueryStream, ReconciliationItem, Report, ReportRepository, ScanCursor, SearchRule,
+    StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
 };
 
 /// The fixed map size every environment is opened with: `Env::resize` is `unsafe` and this
@@ -52,10 +54,10 @@ use crate::repositories::{
 /// approach it, which needs `Env::resize` (a second `unsafe` call) or a refusal at open.
 pub const LMDB_MAP_SIZE: usize = 64 << 30;
 
-/// The number of named databases the environment reserves, comfortably above the 30 it opens.
+/// The number of named databases the environment reserves, comfortably above the 32 it opens.
 ///
-/// shortcut: 30 databases open under a reserve of 64; upgrade when a tenth repository or a new
-/// query path crosses that reserve, which moves this value and every store's reopen path.
+/// shortcut: 32 databases open under a reserve of 64; upgrade when the next repository or a
+/// new query path crosses that reserve, which moves this value and every store's reopen path.
 pub const LMDB_MAX_DBS: u32 = 64;
 
 /// The number of concurrent read transactions the environment reserves.
@@ -140,6 +142,8 @@ pub(crate) struct Databases {
     pub(crate) notification_delivery_log: Database<Bytes, Bytes>,
     pub(crate) delivery_log_by_created_at: Database<Bytes, Bytes>,
     pub(crate) delivery_log_by_outbox: Database<Bytes, Bytes>,
+    pub(crate) peering_payments: Database<Bytes, Bytes>,
+    pub(crate) peering_payments_by_status_period_end: Database<Bytes, Bytes>,
     pub(crate) events_by_term: Database<Bytes, Bytes>,
     pub(crate) meta: Database<Bytes, Bytes>,
 }
@@ -185,6 +189,9 @@ impl Databases {
             delivery_log_by_created_at: env
                 .create_database(txn, Some("delivery_log_by_created_at"))?,
             delivery_log_by_outbox: env.create_database(txn, Some("delivery_log_by_outbox"))?,
+            peering_payments: env.create_database(txn, Some("peering_payments"))?,
+            peering_payments_by_status_period_end: env
+                .create_database(txn, Some("peering_payments_by_status_period_end"))?,
             events_by_term: env.create_database(txn, Some(search::SEARCH_INDEX_DB))?,
             meta: env.create_database(txn, Some("meta"))?,
         })
@@ -227,6 +234,12 @@ impl Databases {
             notification_delivery_log: open_named(env, txn, "notification_delivery_log")?,
             delivery_log_by_created_at: open_named(env, txn, "delivery_log_by_created_at")?,
             delivery_log_by_outbox: open_named(env, txn, "delivery_log_by_outbox")?,
+            peering_payments: open_named(env, txn, "peering_payments")?,
+            peering_payments_by_status_period_end: open_named(
+                env,
+                txn,
+                "peering_payments_by_status_period_end",
+            )?,
             events_by_term: open_named(env, txn, search::SEARCH_INDEX_DB)?,
             meta: open_named(env, txn, "meta")?,
         })
@@ -874,6 +887,81 @@ impl InvoiceRepository for LmdbBackend {
         Box::pin(async move {
             self.read(move |txn, databases| {
                 invoices::find_pending_invoices(txn, databases, offset, limit)
+            })
+            .await
+        })
+    }
+}
+
+impl PeeringPaymentRepository for LmdbBackend {
+    fn find_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>> {
+        Box::pin(async move {
+            let pubkey = *pubkey;
+            self.read(move |txn, databases| peering_payments::find_by_peer(txn, databases, &pubkey))
+                .await
+        })
+    }
+
+    fn ensure_row<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, ()> {
+        Box::pin(async move {
+            let pubkey = *pubkey;
+            let now = encoding::micros(Utc::now());
+            self.write(move |txn, databases| {
+                peering_payments::ensure_row(txn, databases, &pubkey, now)
+            })
+            .await
+        })
+    }
+
+    /// LMDB has no transaction spanning calls (ADR 0011, D3), so a row cannot stay locked
+    /// across a later `save`; callers that need lock-and-update use a `PostgresTransaction`.
+    fn lock_by_peer<'a>(
+        &'a self,
+        _pubkey: &'a Pubkey,
+    ) -> StorageFuture<'a, Option<PeeringPayment>> {
+        Box::pin(async move {
+            Err(StorageError::NotImplemented {
+                module: "lmdb::peering_payments::lock_by_peer",
+            })
+        })
+    }
+
+    fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
+        Box::pin(async move {
+            let payment = payment.clone();
+            let now = encoding::micros(Utc::now());
+            self.write(move |txn, databases| peering_payments::save(txn, databases, &payment, now))
+                .await
+        })
+    }
+
+    fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move { self.read(peering_payments::list).await })
+    }
+
+    fn find_due_for_renewal<'a>(
+        &'a self,
+        before: chrono::DateTime<chrono::Utc>,
+        limit: u64,
+        after: Option<PeeringPaymentCursor>,
+    ) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move {
+            self.read(move |txn, databases| {
+                peering_payments::find_due_for_renewal(txn, databases, before, limit, after)
+            })
+            .await
+        })
+    }
+
+    fn find_period_ended<'a>(
+        &'a self,
+        now: chrono::DateTime<chrono::Utc>,
+        limit: u64,
+        after: Option<PeeringPaymentCursor>,
+    ) -> StorageFuture<'a, Vec<PeeringPayment>> {
+        Box::pin(async move {
+            self.read(move |txn, databases| {
+                peering_payments::find_period_ended(txn, databases, now, limit, after)
             })
             .await
         })
@@ -1564,7 +1652,7 @@ mod tests {
             .expect("the store opens");
         let usage = backend.map_usage().await.expect("the usage");
         assert_eq!(usage.map_size, LMDB_MAP_SIZE);
-        assert!(usage.used_bytes > 0, "the 30 databases occupy pages");
+        assert!(usage.used_bytes > 0, "the 32 databases occupy pages");
         assert!(usage.used_bytes <= LMDB_MAP_SIZE as u64);
     }
 
@@ -1582,7 +1670,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_named_database_past_the_maximum_is_refused() {
-        // The environment reserves LMDB_MAX_DBS handles; the 30 the backend opens leave the
+        // The environment reserves LMDB_MAX_DBS handles; the 32 the backend opens leave the
         // rest free, and the 65th creation has to fail rather than silently succeed.
         let directory = tempfile::tempdir().expect("tempdir");
         let backend = LmdbBackend::open(directory.path())
