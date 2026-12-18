@@ -131,6 +131,17 @@ describe('PatchAdminNotificationsController', () => {
     expect(response.send.firstCall.args[0].ok).to.equal(true)
   })
 
+  it('still answers 200 when the audit log write fails', async () => {
+    ;(settingsConfig.appendSettingsAuditLog as Sinon.SinonStub).throws(new Error('disk full'))
+    const controller = new PatchAdminNotificationsController(outboxRepository as any)
+
+    await controller.handleRequest({ body: { enabled: true }, ip: '127.0.0.1' } as any, response as any)
+
+    expect(settingsConfig.saveSettings).to.have.been.calledOnce
+    expect(response.status.calledOnceWithExactly(200)).to.equal(true)
+    expect(outboxRepository.enqueue).to.have.been.calledOnce
+  })
+
   it('reads and saves inside the settings write lock', async () => {
     const order: string[] = []
     ;(settingsConfig.withSettingsWriteLock as Sinon.SinonStub).callsFake(async (operation: () => unknown) => {

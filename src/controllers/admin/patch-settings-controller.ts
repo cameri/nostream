@@ -140,11 +140,15 @@ export class PatchAdminSettingsController implements IController {
       value: redactSettingsValue(path, getByPath(nextUserSettings, path)),
       reload: getSettingsReloadBehavior(path),
     }))
-    appendSettingsAuditLog({
-      action: 'settings.updated',
-      changes: updatedChanges.map(({ path, reload }) => ({ path, reload })),
-      remoteAddress: request.ip,
-    })
+    try {
+      appendSettingsAuditLog({
+        action: 'settings.updated',
+        changes: updatedChanges.map(({ path, reload }) => ({ path, reload })),
+        remoteAddress: request.ip,
+      })
+    } catch (error) {
+      logger.error('Unable to append settings change to the audit log', error)
+    }
     await recordAdminAuditFromRequest('settings.updated', request, {
       changes: updatedChanges.map(({ path, reload }) => ({ path, reload })),
     })
