@@ -1045,15 +1045,10 @@ fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
             2,
         ));
         if split + 1 == len {
-            cases.push((
-                format!("use {prefix} as g{split};\nuse g{split}::*;"),
-                2,
-            ));
+            cases.push((format!("use {prefix} as g{split};\nuse g{split}::*;"), 2));
         } else {
             cases.push((
-                format!(
-                    "use {prefix} as g{split};\nuse g{split}::*;\nfn f() {{ {suffix}(); }}"
-                ),
+                format!("use {prefix} as g{split};\nuse g{split}::*;\nfn f() {{ {suffix}(); }}"),
                 3,
             ));
         }
@@ -1067,9 +1062,7 @@ fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
             let root = segments[0];
             let middle = segments[1..split].join("::");
             cases.push((
-                format!(
-                    "use {root} as r0;\nuse r0::{middle} as r1;\nfn f() {{ r1::{suffix}(); }}"
-                ),
+                format!("use {root} as r0;\nuse r0::{middle} as r1;\nfn f() {{ r1::{suffix}(); }}"),
                 3,
             ));
         }
