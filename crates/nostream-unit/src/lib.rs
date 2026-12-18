@@ -850,6 +850,8 @@ struct Scope {
     associated_items: bool,
     /// Possible import indices across configurations. A local type has no indices.
     bindings: BTreeMap<String, Vec<usize>>,
+    /// Glob imports visible in this scope.
+    globs: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -992,8 +994,39 @@ impl Paths {
         }
     }
 
+    /// An ancestor glob can supply the first segment of a qualified expression,
+    /// for example `use std::*; fn f() { fs::write(..); }`. Try each glob
+    /// visible from the expression's scope, after an explicit binding has had
+    /// its chance to shadow the glob.
+    fn denied_through_globs(
+        &self,
+        path: &[String],
+        mut scope: Option<usize>,
+        matches: impl Fn(&[String]) -> bool,
+    ) -> bool {
+        while let Some(current) = scope {
+            for &index in &self.scopes[current].globs {
+                let item = &self.imports[index];
+                let mut expanded = item.import.path.clone();
+                expanded.extend_from_slice(path);
+                if self.any_path(&expanded, item.scope, Some(index), |candidate, _| {
+                    matches(candidate)
+                }) {
+                    return true;
+                }
+            }
+            scope = if self.scopes[current].module {
+                None
+            } else {
+                self.scopes[current].parent
+            };
+        }
+        false
+    }
+
     /// A glob imports the immediate children of its module. A named import only
     /// reaches a child when another path qualifies it through that binding.
+    /// A qualified expression reaches further through an ancestor glob.
     /// An absolute path starts with `::` and has no local scope to look up.
     fn denied(
         &self,
@@ -1016,7 +1049,23 @@ impl Paths {
         if path.len() < 2 && !glob {
             return matches(path);
         }
-        self.any_path(path, scope, origin, |path, _| matches(path))
+        if self.any_path(path, scope, origin, |path, _| matches(path)) {
+            return true;
+        }
+        if origin.is_some() {
+            return false;
+        }
+        let Some(scope) = scope else {
+            return false;
+        };
+        if matches!(
+            path.first().map(String::as_str),
+            Some("self" | "super" | "crate")
+        ) || self.binding(scope, path, &[]).is_some()
+        {
+            return false;
+        }
+        self.denied_through_globs(path, Some(scope), matches)
     }
 }
 
@@ -1045,14 +1094,17 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 && index <= statement.end
             {
                 for item in imports::expand(&statement.body) {
-                    if let Some(name) = &item.binding
-                        && name != "_"
-                    {
-                        found.scopes[scope]
-                            .bindings
-                            .entry(name.clone())
-                            .or_default()
-                            .push(found.imports.len());
+                    let import_index = found.imports.len();
+                    match &item.binding {
+                        Some(name) if name != "_" => {
+                            found.scopes[scope]
+                                .bindings
+                                .entry(name.clone())
+                                .or_default()
+                                .push(import_index);
+                        }
+                        Some(_) => {}
+                        None => found.scopes[scope].globs.push(import_index),
                     }
                     found.imports.push(ScopedImport {
                         import: Import {

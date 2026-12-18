@@ -983,3 +983,174 @@ fn a_macro_alias_in_a_grouped_import_does_not_invent_an_item() {
     assert_eq!(report.denials, 0);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
+
+fn nested_use_tree(segments: &[&str]) -> String {
+    let Some((head, rest)) = segments.split_first() else {
+        return String::new();
+    };
+    if rest.is_empty() {
+        (*head).to_owned()
+    } else {
+        format!("{head}::{{{}}}", nested_use_tree(rest))
+    }
+}
+
+fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
+    let len = segments.len();
+    let joined = segments.join("::");
+    let raw_joined = segments
+        .iter()
+        .map(|segment| format!("r#{segment}"))
+        .collect::<Vec<_>>()
+        .join("::");
+    let mut cases = vec![
+        (format!("fn f() {{ {joined}(); }}"), 1),
+        (format!("fn f() {{\n    {joined}();\n}}"), 2),
+        (format!("fn f() {{ ::{joined}(); }}"), 1),
+        (format!("fn f() {{ {raw_joined}(); }}"), 1),
+        (format!("use {joined};"), 1),
+        (format!("use {raw_joined};"), 1),
+        (format!("fn f() {{ use {joined}; }}"), 1),
+        (format!("fn f() {{ ignore!(use {joined};); }}"), 1),
+        (format!("use::{joined};"), 1),
+        (format!("use {};", nested_use_tree(segments)), 1),
+        (format!("use {joined} as denied;"), 1),
+        (
+            format!(
+                "extern crate {} as ext;\nfn f() {{ ext::{}(); }}",
+                segments[0],
+                segments[1..].join("::")
+            ),
+            2,
+        ),
+    ];
+    for split in 1..len {
+        let prefix = segments[..split].join("::");
+        let suffix = segments[split..].join("::");
+        let alias = format!("m{split}");
+        if split + 1 == len {
+            cases.push((format!("use {prefix}::*;"), 1));
+        } else {
+            cases.push((format!("use {prefix}::*;\nfn f() {{ {suffix}(); }}"), 2));
+        }
+        cases.push((
+            format!("use {prefix} as {alias};\nfn f() {{ {alias}::{suffix}(); }}"),
+            2,
+        ));
+        if split + 1 < len {
+            cases.push((format!("use {prefix};\nfn f() {{ {suffix}(); }}"), 2));
+        }
+        cases.push((
+            format!("use {prefix}::{{self as {alias}}};\nfn f() {{ {alias}::{suffix}(); }}"),
+            2,
+        ));
+        if split + 1 == len {
+            cases.push((
+                format!("use {prefix} as g{split};\nuse g{split}::*;"),
+                2,
+            ));
+        } else {
+            cases.push((
+                format!(
+                    "use {prefix} as g{split};\nuse g{split}::*;\nfn f() {{ {suffix}(); }}"
+                ),
+                3,
+            ));
+        }
+        cases.push((
+            format!(
+                "#[cfg(unix)] use {prefix} as c{split};\n#[cfg(not(unix))] use {prefix} as c{split};\nfn f() {{ c{split}::{suffix}(); }}"
+            ),
+            3,
+        ));
+        if split >= 2 {
+            let root = segments[0];
+            let middle = segments[1..split].join("::");
+            cases.push((
+                format!(
+                    "use {root} as r0;\nuse r0::{middle} as r1;\nfn f() {{ r1::{suffix}(); }}"
+                ),
+                3,
+            ));
+        }
+    }
+    cases
+}
+
+fn generated_permits(segments: &[&str]) -> Vec<String> {
+    let len = segments.len();
+    let parent = segments[..len - 1].join("::");
+    let last_prefix = segments[len - 2];
+    let allowed = format!("{parent}::allowed");
+    let parent_tail = segments[1..len - 1].join("::");
+    let allowed_tail = if parent_tail.is_empty() {
+        "allowed".to_owned()
+    } else {
+        format!("{parent_tail}::allowed")
+    };
+    let mut cases = vec![
+        format!("fn f() {{ {allowed}(); }}"),
+        format!("use {parent};\nfn f() {{ {last_prefix}::allowed(); }}"),
+        format!("use {parent} as permitted;\nfn f() {{ permitted::allowed(); }}"),
+        format!("use {parent}::{{allowed}};\nfn f() {{ allowed(); }}"),
+        format!(
+            "extern crate {} as ext;\nfn f() {{ ext::{allowed_tail}(); }}",
+            segments[0]
+        ),
+        format!(
+            "use {parent} as shadowed;\nfn f() {{ mod shadowed {{ pub fn write() {{}} }} shadowed::write(); }}"
+        ),
+    ];
+    for split in 1..len - 1 {
+        let ancestor = segments[..split].join("::");
+        let tail_parent = segments[split..len - 1].join("::");
+        let first_tail = segments[split];
+        cases.push(format!("use {ancestor}::*;"));
+        cases.push(format!(
+            "use {ancestor}::*;\nfn f() {{ {tail_parent}::allowed(); }}"
+        ));
+        cases.push(format!(
+            "use {ancestor} as g{split};\nuse g{split}::*;\nfn f() {{ {tail_parent}::allowed(); }}"
+        ));
+        cases.push(format!(
+            "use {ancestor}::*;\nfn f() {{ mod {first_tail} {{ pub fn item() {{}} }} {tail_parent}::allowed(); }}"
+        ));
+    }
+    cases
+}
+
+#[test]
+fn a_generated_matrix_of_forbidden_path_spellings_is_denied() {
+    let directory = fixture("internal_group");
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("denied_matrix.rs");
+    for segments in [
+        &["acme", "write"][..],
+        &["acme", "storage", "write"][..],
+        &["acme", "storage", "record", "write"][..],
+    ] {
+        let path = segments.join("::");
+        let mut unit = load_unit(&directory.join("unit.toml")).expect("the fixture unit parses");
+        unit.deny[0].path = path.clone();
+
+        for (code, line) in generated_denials(segments) {
+            std::fs::write(&source, &code).expect("the generated denied source writes");
+            let Err(Failure::Check(message)) = run_with_unit(&directory, &unit, &source) else {
+                panic!("expected {path} to be denied in:\n{code}");
+            };
+            assert!(
+                message.contains(&format!("forbidden path \"{path}\"")),
+                "{code}: {message}"
+            );
+            assert!(
+                message.contains(&format!("denied_matrix.rs:{line}:")),
+                "{code}: {message}"
+            );
+        }
+
+        for code in generated_permits(segments) {
+            std::fs::write(&source, &code).expect("the generated permitted source writes");
+            run_with_unit(&directory, &unit, &source)
+                .unwrap_or_else(|error| panic!("expected permitted:\n{code}\n{error}"));
+        }
+    }
+}

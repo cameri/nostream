@@ -158,6 +158,13 @@ For #1538, the same scan already catches a grouped import inside a one-line bloc
 `std::fs::write` now rejects `use std::fs::*;` at the import, even without a call.
 `use std::*;` alone does not import `write`. With `use std::fs;` or `use std::fs as disk;`,
 the check reports the line naming `fs::write` or `disk::write` and permits `fs::read`.
+A qualified expression can also reach a denied item through an ancestor glob:
+`use std::*; fn f() { fs::write(..); }` now fails at the `fs::write` line, while
+`use std::*;` alone and `use std::*;` followed by `fs::read(..)` pass. The glob's own path
+may be an alias (`use std as s; use s::*;`), and an explicit local binding still hides the
+glob. A generated matrix in `tests/check.rs` derives direct, grouped, raw, aliased, glob,
+qualified, `cfg` and `extern crate` spellings for two-, three- and four-segment paths, and
+checks both denied and permitted siblings.
 Bindings apply throughout their block. A closer import, local type or module hides an
 outer import. Type parameters apply throughout the item, including its signature and
 `where` clause. An associated type such as `Self::Disk` leaves a bare `Disk` in scope.
@@ -173,8 +180,7 @@ that import no type or module. Renaming that macro to `disk` leaves `disk::write
 visible, while `use std as core;` makes `core::env` refer to the module. Other imports
 are assumed to bind a name in the type namespace unless known otherwise. An unrelated
 macro or function imported under the same name can therefore hide a module from the
-scan. Each file is its own root. The scan does not resolve re-exports across files or
-infer names from ancestor globs.
+scan. Each file is its own root. The scan does not resolve re-exports across files.
 Capability checks still compare the expanded import itself, so an
 enumerated declaration can reject a bare crate import before the deny check runs.
 
