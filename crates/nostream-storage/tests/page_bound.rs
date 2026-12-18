@@ -99,3 +99,36 @@ fn filter(kind: Kind) -> Filter {
         ..Filter::default()
     }
 }
+
+#[test]
+fn the_default_page_rows_doc_cites_the_direction_decision() {
+    let lib = include_str!("../src/lib.rs");
+    let after_max = lib
+        .split("pub const MAX_PAGE_ROWS")
+        .nth(1)
+        .expect("MAX_PAGE_ROWS in lib.rs");
+    let doc = after_max
+        .split("pub const DEFAULT_PAGE_ROWS")
+        .next()
+        .expect("DEFAULT_PAGE_ROWS doc comment");
+
+    assert!(
+        !doc.contains("lmdb/events.rs:"),
+        "DEFAULT_PAGE_ROWS doc must cite a symbol rather than a line number: {doc}"
+    );
+    assert!(
+        doc.contains("branch") && doc.contains("descending"),
+        "DEFAULT_PAGE_ROWS doc must cite `branch` and `descending`: {doc}"
+    );
+
+    let events = include_str!("../src/lmdb/events.rs");
+    let branch_body = events
+        .split("\nfn branch(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n///").next())
+        .expect("fn branch in lmdb/events.rs");
+    assert!(
+        branch_body.contains("let descending = filter.limit.is_some();"),
+        "`branch` must hold the `descending` direction decision"
+    );
+}
