@@ -1,5 +1,25 @@
 # nostream
 
+## 3.19.0
+
+### Minor Changes
+
+- [#1492](https://github.com/cameri/nostream/pull/1492) [`cc2af0d`](https://github.com/cameri/nostream/commit/cc2af0df15a55500ef49493be7781fef83e62cec) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - Manage banned events over NIP-86 with `banevent`, `allowevent` and `listbannedevents`. A banned event is deleted and refused when it is published again, including through event import and sync.
+
+- [#1548](https://github.com/cameri/nostream/pull/1548) [`91eef9b`](https://github.com/cameri/nostream/commit/91eef9b285b4204d99366802a54069bc64222172) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - Block and unblock IP addresses over NIP-86 with `blockip`, `unblockip` and `listblockedips`. `limits.connection.ipBlacklist` is now read: a blocked address cannot open a WebSocket connection or make an HTTP request, unless it is on `limits.connection.ipWhitelist`.
+
+- [#1482](https://github.com/cameri/nostream/pull/1482) [`2d19cbc`](https://github.com/cameri/nostream/commit/2d19cbcc6701b5ccea9cee5a7deb6836f5dab2ca) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - The NIP-86 management API can now manage event kinds and the relay information. `allowkind`, `disallowkind`, `listallowedkinds` and `listdisallowedkinds` change and read the kind whitelist and blacklist, and `changerelayname`, `changerelaydescription` and `changerelayicon` set `info.name`, `info.description` and `info.icon`. The relay lists NIP-86 in `supported_nips` of its relay information document while the API is on (`admin.enabled`, `admin.nip98.enabled` and at least one pubkey in `admin.nip98.allowedPubkeys`).
+
+### Patch Changes
+
+- [#1567](https://github.com/cameri/nostream/pull/1567) [`25e45b1`](https://github.com/cameri/nostream/commit/25e45b16f637564e8d6c75ed4e6b479a8301e3c3) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - A failed settings audit-log write after a saved moderation change is now logged instead of turning the saved change into an error response.
+
+- [#1575](https://github.com/cameri/nostream/pull/1575) [`46a7d8f`](https://github.com/cameri/nostream/commit/46a7d8f576c2163e0e17ef43e8941aebaf28f32c) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - A failed settings audit-log write after a saved settings change, a saved notifications change or a settings restore is now logged instead of turning the saved change into an error response.
+
+- [#1479](https://github.com/cameri/nostream/pull/1479) [`a5c361e`](https://github.com/cameri/nostream/commit/a5c361eee7a3edd405922723891a9d2b5c3d9c2d) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - The NIP-86 method tables and param readers now live in `src/utils/nip86-methods.ts`, so the controller only dispatches. No change in behaviour.
+
+- [#1554](https://github.com/cameri/nostream/pull/1554) [`b9be4dc`](https://github.com/cameri/nostream/commit/b9be4dcd0aefd400651138acbb1309aedefb1fc8) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - `ADMIN_PASSWORD` set in `.env` now reaches the relay container in Docker Compose, so the admin console login works with it as `.env.example` describes. An empty value still falls back to `admin.passwordHash`.
+
 ## 3.18.0
 
 ### Minor Changes
