@@ -63,8 +63,9 @@ pub struct RelayConfig {
     /// cannot starve (`web-socket-server-adapter.ts:18,46`), while this loop performs the
     /// write itself.
     pub write_timeout: Duration,
-    /// The queued outbound payload bytes every socket of this relay shares. The capture has
-    /// no counterpart: it bounds neither one socket's queue nor their sum (ADR 0008).
+    /// The queued outbound payload bytes every socket of this relay shares, divided into one
+    /// share per source address (`FRAME_BUDGET_ADDRESS_SHARES`). The capture has no
+    /// counterpart: it bounds neither one socket's queue nor their sum (ADRs 0008 and 0038).
     pub frame_memory_budget_bytes: usize,
     /// The live sockets one source address may hold at once. The capture has no counterpart
     /// either: its connection limits are rates, not counts (`src/@types/settings.ts:163-167`;
@@ -92,7 +93,8 @@ impl Default for RelayConfig {
             write_timeout: Duration::from_secs(30),
             // 256 MiB: 32 sockets at the `frame_queue_bytes` ceiling can be fully buffered
             // before the budget binds, which is below the 48 a single address gets through
-            // the shipped attempt limits alone (ADR 0008).
+            // the shipped attempt limits alone (ADR 0008). The 32 address shares are 8 MiB
+            // each, one full socket queue, so one address cannot exhaust the budget.
             frame_memory_budget_bytes: 256 * 1024 * 1024,
             // 64: four times the concurrent total one well-behaved client needs. The cap is per
             // address while the budget is process-wide, so what the pair really bounds is
@@ -251,10 +253,11 @@ impl Relay {
         &self.hidden
     }
 
-    /// The process-wide bound on queued outbound payload bytes, and the accounted and refusal
-    /// counters it carries. The transport tests read it; the scrape endpoint (ADR 0021) renders
-    /// none of it — the frame-budget families are outside its seven — and the warn line on a
-    /// refusal is what an operator has today (ADR 0008).
+    /// The process-wide bound on queued outbound payload bytes, its per-address shares, and
+    /// the accounted and refusal counters it carries. The transport tests read it; the
+    /// scrape endpoint (ADR 0021) renders none of it — the frame-budget families are outside
+    /// its seven — and the warn line on a refusal is what an operator has today (ADRs 0008
+    /// and 0038).
     pub fn frame_budget(&self) -> &Arc<FrameBudget> {
         &self.frame_budget
     }
@@ -429,7 +432,7 @@ impl Relay {
             return;
         };
 
-        self.run_connection(transport, peer, shutdown).await;
+        self.run_connection(transport, peer, ip, shutdown).await;
     }
 
     /// `isRateLimited` at the connection level (`rate-limiter-middleware.ts`): a tripped
@@ -455,11 +458,12 @@ impl Relay {
         self: Arc<Self>,
         mut transport: AcceptedTransport,
         peer: std::net::SocketAddr,
+        ip: String,
         shutdown: ShutdownState,
     ) {
         let (sink, mut frames) = FrameSink::channel(
             self.config.frame_queue_bytes,
-            Some(Arc::clone(&self.frame_budget)),
+            Some(self.frame_budget.member(&ip)),
         );
 
         let connection_context = ConnectionContext {

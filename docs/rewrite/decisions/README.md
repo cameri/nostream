@@ -25,3 +25,4 @@ commit.
 | 0035 | job 080 | `0035-admin-doors-run-the-composition` |
 | 0036 | job 082 | `0036-enqueue-the-paid-notification-before-the-publish` |
 | 0037 | job 090 | `0037-inmemory-doubles-unified` |
+| 0038 | job 094 | `0038-per-address-frame-memory-share` |

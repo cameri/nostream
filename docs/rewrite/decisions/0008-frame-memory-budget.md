@@ -270,8 +270,11 @@ budget** — and then every other client's next frame is refused and its socket 
 new client's AUTH challenge, which is a text frame like any other and is refused before that client
 has been spoken to. Before this change there was no shared bound to exhaust: one address could hold
 `N × 8 MiB` of its own, but it could not make another client's connection fail. That is the shape the
-operator's comment chose — a shared bound over a per-address one — and it is recorded here as a cost
-of it, not as a defect.
+operator's comment chose — a shared bound over a per-address one — ~~and it is recorded here as a cost
+of it, not as a defect.~~ **#992 added a per-address share of the budget: one address may hold at
+most 1/32 of it, 8 MiB at the shipped numbers, across every socket it holds, so exhausting its own
+share can no longer refuse another address's frame. The derivation, the caveat that the share is
+not an RSS ceiling, and the test evidence are in `0038-per-address-frame-memory-share.md` (D63).**
 
 ## The refund, and the shape rejected
 
@@ -675,3 +678,4 @@ the place that says so rather than a surprise at the console. That is the safe r
 neutral one, and it is the reading the validator now enforces, so the refusal reaches the operator
 as a named key and a non-zero exit rather than as a relay that quietly kept a bound they did not
 want.
+
