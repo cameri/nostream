@@ -925,7 +925,8 @@ pub trait PeeringPaymentRepository: Send + Sync {
 
     /// Loads the seller-side payment row for one peer and locks it `FOR UPDATE`.
     ///
-    /// Must run inside a transaction for the lock to outlive the read.
+    /// Must run inside a transaction for the lock to outlive the read. Backends without a
+    /// transaction spanning calls, such as LMDB, return [`StorageError::NotImplemented`].
     fn lock_by_peer<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, Option<PeeringPayment>>;
 
     /// Saves the mutable billing state of one payment row, returning the row with the new

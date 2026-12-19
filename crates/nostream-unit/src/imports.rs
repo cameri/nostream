@@ -196,15 +196,62 @@ pub fn is_identifier_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
+/// The imported path and the name it binds. A glob has no single binding.
+pub struct UsePath {
+    pub path: Vec<String>,
+    pub binding: Option<String>,
+    pub absolute: bool,
+}
+
+/// The standard library exports these macros without a same-named module.
+/// `std::env`, `std::vec` and `core::panic`, for example, export both.
+/// shortcut: other crates' exports need name resolution if a surface relies
+/// on overlapping imports in different namespaces.
+pub fn outside_type_namespace(path: &[String]) -> bool {
+    let [root, name] = path else {
+        // The formatting function, like the macro, cannot qualify a path.
+        return matches!(path, [root, module, name]
+            if matches!(root.as_str(), "std" | "core") && module == "fmt" && name == "write");
+    };
+    matches!(
+        (root.as_str(), name.as_str()),
+        ("alloc" | "std", "format")
+            | ("core", "env")
+            | ("std", "dbg" | "eprint" | "eprintln" | "print" | "println")
+            | ("std", "is_x86_feature_detected" | "thread_local")
+            | (
+                "std" | "core",
+                "assert" | "assert_eq" | "assert_matches" | "assert_ne"
+            )
+            | (
+                "std" | "core",
+                "debug_assert" | "debug_assert_eq" | "debug_assert_matches" | "debug_assert_ne"
+            )
+            | (
+                "std" | "core",
+                "cfg" | "cfg_select" | "compile_error" | "concat" | "stringify"
+            )
+            | (
+                "std" | "core",
+                "column" | "file" | "line" | "module_path" | "option_env"
+            )
+            | ("std" | "core", "format_args" | "write" | "writeln")
+            | ("std" | "core", "include" | "include_bytes" | "include_str")
+            | (
+                "std" | "core",
+                "matches" | "todo" | "try" | "unimplemented" | "unreachable"
+            )
+    )
+}
+
 /// Expand one use tree (`foo::{bar, baz::qux as q, *}`) into full paths.
-pub fn expand(body: &str) -> Vec<Vec<String>> {
-    let body = body.trim_start().trim_start_matches("::");
+pub fn expand(body: &str) -> Vec<UsePath> {
     let mut parser = Parser {
         characters: body.chars().collect(),
         position: 0,
     };
     let mut paths = Vec::new();
-    parser.tree(&[], &mut paths);
+    parser.tree(&[], false, &mut paths);
     paths
 }
 
@@ -263,8 +310,13 @@ impl Parser {
         (self.position > start).then(|| self.characters[start..self.position].iter().collect())
     }
 
-    fn tree(&mut self, prefix: &[String], out: &mut Vec<Vec<String>>) {
+    fn tree(&mut self, prefix: &[String], mut absolute: bool, out: &mut Vec<UsePath>) {
         self.skip_space();
+        if self.starts_with("::") {
+            self.position += 2;
+            self.skip_space();
+            absolute = true;
+        }
 
         if self.eat('{') {
             loop {
@@ -274,7 +326,7 @@ impl Parser {
                     break;
                 }
 
-                self.tree(prefix, out);
+                self.tree(prefix, absolute, out);
                 self.skip_space();
 
                 if self.eat(',') {
@@ -315,7 +367,7 @@ impl Parser {
                 if self.peek() == Some('{') {
                     let mut nested = prefix.to_vec();
                     nested.extend(local);
-                    self.tree(&nested, out);
+                    self.tree(&nested, absolute, out);
                     return;
                 }
 
@@ -327,6 +379,7 @@ impl Parser {
 
         self.skip_space();
 
+        let mut alias = None;
         if self.starts_with("as") {
             let after = self.characters.get(self.position + 2).copied();
             let boundary = after.is_none_or(|character| {
@@ -336,8 +389,12 @@ impl Parser {
             if boundary {
                 self.position += 2;
                 self.skip_space();
-                self.eat('$');
-                self.identifier();
+                let metavariable = self.eat('$');
+                alias = self.identifier();
+                // A macro placeholder, like `as _`, binds no literal name here.
+                if metavariable {
+                    alias = Some("_".to_owned());
+                }
             }
         }
 
@@ -348,15 +405,18 @@ impl Parser {
         let mut full = prefix.to_vec();
         full.extend(local);
 
-        match full.last().map(String::as_str) {
-            Some("self") | Some("*") => {
-                full.pop();
-            }
-            _ => {}
+        let glob = full.last().is_some_and(|part| part == "*");
+        if glob || full.last().is_some_and(|part| part == "self") {
+            full.pop();
         }
 
-        if !full.is_empty() {
-            out.push(full);
+        if let Some(last) = full.last() {
+            let binding = (!glob).then(|| alias.unwrap_or_else(|| last.clone()));
+            out.push(UsePath {
+                path: full,
+                binding,
+                absolute,
+            });
         }
     }
 }
@@ -370,7 +430,7 @@ mod tests {
     fn paths(body: &str) -> Vec<String> {
         expand(body)
             .into_iter()
-            .map(|path| path.join("::"))
+            .map(|item| item.path.join("::"))
             .collect()
     }
 

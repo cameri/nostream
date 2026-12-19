@@ -358,9 +358,9 @@ pub fn check(
 ) -> Result<Report, Failure> {
     let tests = check_stories(unit, test_lists)?;
     let sources = load_sources(source)?;
-    let expressions = scan_path_expressions(&sources);
-    let (capabilities, warnings) = check_capabilities(unit, &sources, &expressions, source)?;
-    let denials = check_denials(unit, &sources, &expressions)?;
+    let paths = scan_paths(&sources);
+    let (capabilities, warnings) = check_capabilities(unit, &sources, &paths, source)?;
+    let denials = check_denials(unit, &sources, paths)?;
     check_preview(unit, unit_path, preview)?;
 
     Ok(Report {
@@ -427,22 +427,22 @@ fn check_stories(
 fn check_capabilities(
     unit: &Unit,
     sources: &[SourceFile],
-    expressions: &[PathExpression],
+    paths: &Paths,
     source: &Path,
 ) -> Result<(usize, Vec<String>), Failure> {
-    let imports = scan_imports(sources, false);
+    let imports = &paths.imports;
+    let expressions = &paths.expressions;
     let mut warnings = Vec::new();
 
     for (layer, entries) in layers_of(&unit.capabilities) {
         for entry in entries {
-            let used = imports
-                .iter()
-                .any(|import| import.layer == Some(layer) && path_starts_with(&import.path, entry))
-                || expressions.iter().any(|expression| {
-                    expression.path.len() > 1
-                        && expression.path.first().and_then(|root| layer_of(root)) == Some(layer)
-                        && path_starts_with(&expression.path, entry)
-                });
+            let used = imports.iter().any(|item| {
+                item.import.layer == Some(layer) && path_starts_with(&item.import.path, entry)
+            }) || expressions.iter().any(|expression| {
+                expression.path.len() > 1
+                    && expression.path.first().and_then(|root| layer_of(root)) == Some(layer)
+                    && path_starts_with(&expression.path, entry)
+            });
 
             if !used {
                 warnings.push(format!(
@@ -453,7 +453,7 @@ fn check_capabilities(
         }
     }
 
-    for import in &imports {
+    for ScopedImport { import, .. } in imports {
         let Some(layer) = import.layer else {
             continue;
         };
@@ -539,19 +539,12 @@ struct Denial {
 /// shortcut: the scan reads the files under `--source` only, so a module pulled in by
 /// `include!` from outside it, or a macro in another crate that expands to the path, is not
 /// seen; upgrade when either form appears in a declared surface's tree.
-fn check_denials(
-    unit: &Unit,
-    sources: &[SourceFile],
-    expressions: &[PathExpression],
-) -> Result<usize, Failure> {
+fn check_denials(unit: &Unit, sources: &[SourceFile], mut paths: Paths) -> Result<usize, Failure> {
     if unit.deny.is_empty() {
         return Ok(0);
     }
 
-    // Every expanded path, internal roots included: the import scan drops them because a
-    // capability names a crate the surface consumes, while a deny entry prohibits a path
-    // expression wherever it is rooted.
-    let imports = scan_imports(sources, true);
+    paths.retain_type_bindings();
     let externs: BTreeMap<&Path, BTreeMap<String, String>> = sources
         .iter()
         .map(|source| (source.path.as_path(), extern_crate_bindings(&source.code)))
@@ -559,14 +552,15 @@ fn check_denials(
     let mut found = Vec::new();
 
     for deny in &unit.deny {
-        for import in &imports {
-            let resolved = externs
-                .get(import.file.as_path())
-                .map_or(Cow::Borrowed(import.path.as_slice()), |bindings| {
-                    resolve_extern_path(&import.path, bindings)
-                });
-
-            if path_starts_with(&resolved, &deny.path) {
+        for (index, item) in paths.imports.iter().enumerate() {
+            let import = &item.import;
+            if paths.denied(
+                &import.path,
+                item.scope,
+                Some(index),
+                &externs[import.file.as_path()],
+                &deny.path,
+            ) {
                 found.push(Denial {
                     file: import.file.clone(),
                     line: import.line,
@@ -577,14 +571,14 @@ fn check_denials(
             }
         }
 
-        for expression in expressions {
-            let resolved = externs
-                .get(expression.file.as_path())
-                .map_or(Cow::Borrowed(expression.path.as_slice()), |bindings| {
-                    resolve_extern_path(&expression.path, bindings)
-                });
-
-            if path_starts_with(&resolved, &deny.path) {
+        for expression in &paths.expressions {
+            if paths.denied(
+                &expression.path,
+                expression.scope,
+                None,
+                &externs[expression.file.as_path()],
+                &deny.path,
+            ) {
                 found.push(Denial {
                     file: expression.file.clone(),
                     line: expression.line,
@@ -840,13 +834,196 @@ struct PathExpression {
     file: PathBuf,
     line: usize,
     path: Vec<String>,
+    scope: Option<usize>,
 }
 
-/// Every path expression outside `use` statements in the tree, in file and character
-/// order. Comments and string contents are already blanked in `source.code`; a raw
-/// identifier is normalised by [`parse_segment`] before it reaches any comparison.
-fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
-    let mut found = Vec::new();
+struct ScopedImport {
+    import: Import,
+    scope: Option<usize>,
+    glob: bool,
+}
+
+#[derive(Default)]
+struct Scope {
+    parent: Option<usize>,
+    module: bool,
+    associated_items: bool,
+    /// Possible import indices across configurations. A local type has no indices.
+    bindings: BTreeMap<String, Vec<usize>>,
+}
+
+#[derive(Default)]
+struct Paths {
+    imports: Vec<ScopedImport>,
+    expressions: Vec<PathExpression>,
+    scopes: Vec<Scope>,
+}
+
+impl Paths {
+    fn module(&self, mut scope: usize) -> usize {
+        while !self.scopes[scope].module
+            && let Some(parent) = self.scopes[scope].parent
+        {
+            scope = parent;
+        }
+        scope
+    }
+
+    /// A qualified path starts in the named module, bypassing block-local bindings.
+    fn binding<'a>(
+        &self,
+        mut scope: usize,
+        mut path: &'a [String],
+        seen: &[usize],
+    ) -> Option<(&[usize], &'a [String])> {
+        match path.first()?.as_str() {
+            "self" => {
+                scope = self.module(scope);
+                path = &path[1..];
+            }
+            "crate" => {
+                while let Some(parent) = self.scopes[scope].parent {
+                    scope = parent;
+                }
+                path = &path[1..];
+            }
+            "super" => {
+                scope = self.module(scope);
+                while path.first().is_some_and(|name| name == "super") {
+                    scope = self.module(self.scopes[scope].parent?);
+                    path = &path[1..];
+                }
+            }
+            _ => {}
+        }
+        let (name, suffix) = path.split_first()?;
+        loop {
+            let current = &self.scopes[scope];
+            // Skip the import being resolved, keeping other bindings of the
+            // same name. A local type still stops the search.
+            if let Some(indices) = current.bindings.get(name)
+                && (indices.is_empty() || indices.iter().any(|index| !seen.contains(index)))
+            {
+                return Some((indices, suffix));
+            }
+            if current.module {
+                return None;
+            }
+            scope = current.parent?;
+        }
+    }
+
+    /// Follow every alternative at the nearest scope. The scan reads all cfg
+    /// branches, so source order cannot choose which import is in effect.
+    fn any_path(
+        &self,
+        path: &[String],
+        scope: Option<usize>,
+        origin: Option<usize>,
+        matches: impl Fn(&[String], Option<&[usize]>) -> bool,
+    ) -> bool {
+        let mut pending = vec![(
+            Cow::Borrowed(path),
+            scope,
+            origin.into_iter().collect::<Vec<_>>(),
+        )];
+        let mut expanded = BTreeSet::new();
+        while let Some((path, scope, seen)) = pending.pop() {
+            let binding = scope.and_then(|scope| self.binding(scope, &path, &seen));
+            if matches(&path, binding.map(|(indices, _)| indices)) {
+                return true;
+            }
+            if let Some((indices, suffix)) = binding {
+                for &index in indices {
+                    // Conditional aliases can converge on the same path.
+                    if seen.contains(&index)
+                        || (indices.len() > 1 && !expanded.insert((index, suffix.to_vec())))
+                    {
+                        continue;
+                    }
+                    let mut chain = seen.clone();
+                    chain.push(index);
+                    let item = &self.imports[index];
+                    let next = [&item.import.path[..], suffix].concat();
+                    pending.push((Cow::Owned(next), item.scope, chain));
+                }
+            }
+        }
+        false
+    }
+
+    /// Only classify a library export after resolving its root. For example,
+    /// after `use std as core`, `core::env` names the standard environment module.
+    fn retain_type_bindings(&mut self) {
+        // Removing a macro can expose the root of another import. Each pass
+        // either removes at least one binding or finishes.
+        loop {
+            let keep: Vec<bool> = self
+                .imports
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    self.any_path(
+                        &item.import.path,
+                        item.scope,
+                        Some(index),
+                        |path, binding| match binding {
+                            Some(indices) => indices.is_empty(),
+                            None => !imports::outside_type_namespace(path),
+                        },
+                    )
+                })
+                .collect();
+            let mut removed = false;
+            for scope in &mut self.scopes {
+                scope.bindings.retain(|_, indices| {
+                    if indices.is_empty() {
+                        return true;
+                    }
+                    let count = indices.len();
+                    indices.retain(|&index| keep[index]);
+                    removed |= indices.len() < count;
+                    !indices.is_empty()
+                });
+            }
+            if !removed {
+                break;
+            }
+        }
+    }
+
+    /// A glob imports the immediate children of its module. A named import only
+    /// reaches a child when another path qualifies it through that binding.
+    /// An absolute path starts with `::` and has no local scope to look up.
+    fn denied(
+        &self,
+        path: &[String],
+        scope: Option<usize>,
+        origin: Option<usize>,
+        externs: &BTreeMap<String, String>,
+        entry: &str,
+    ) -> bool {
+        let glob = origin.is_some_and(|index| self.imports[index].glob);
+        let matches = |path: &[String]| {
+            let resolved = resolve_extern_path(path, externs);
+            path_starts_with(&resolved, entry)
+                || (glob
+                    && entry.rsplit_once("::").is_some_and(|(parent, _)| {
+                        resolved.len() == parent.split("::").count()
+                            && path_starts_with(&resolved, parent)
+                    }))
+        };
+        if path.len() < 2 && !glob {
+            return matches(path);
+        }
+        self.any_path(path, scope, origin, |path, _| matches(path))
+    }
+}
+
+/// Collect the bindings before checking paths: Rust items are visible throughout
+/// their block, including before the `use`. A nested module starts a fresh scope.
+fn scan_paths(sources: &[SourceFile]) -> Paths {
+    let mut found = Paths::default();
 
     for source in sources {
         let characters: Vec<char> = source.code.chars().collect();
@@ -854,6 +1031,9 @@ fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
         let statements = scan_use_statements(source);
         let mut statement_index = 0;
         let mut index = 0;
+        let mut scope = found.scopes.len();
+        found.scopes.push(Scope::default());
+        let mut bodies = BTreeMap::<usize, Scope>::new();
 
         while index < characters.len() {
             while statement_index < statements.len() && statements[statement_index].end < index {
@@ -864,8 +1044,47 @@ fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
                 && statement.start <= index
                 && index <= statement.end
             {
+                for item in imports::expand(&statement.body) {
+                    if let Some(name) = &item.binding
+                        && name != "_"
+                    {
+                        found.scopes[scope]
+                            .bindings
+                            .entry(name.clone())
+                            .or_default()
+                            .push(found.imports.len());
+                    }
+                    found.imports.push(ScopedImport {
+                        import: Import {
+                            file: source.path.clone(),
+                            line: statement.line,
+                            text: statement.text.clone(),
+                            layer: layer_of(&item.path[0]),
+                            path: item.path,
+                        },
+                        scope: (!item.absolute).then_some(scope),
+                        glob: item.binding.is_none(),
+                    });
+                }
                 index = statement.end.saturating_add(1);
                 continue;
+            }
+
+            // Scan macro input for paths, but keep names inside its delimiters.
+            if matches!(characters[index], '{' | '(' | '[' | ';') {
+                let inner = bodies.remove(&index).unwrap_or_default();
+                scope = inner.parent.unwrap_or(scope);
+                if characters[index] != ';' {
+                    found.scopes.push(Scope {
+                        parent: Some(scope),
+                        ..inner
+                    });
+                    scope = found.scopes.len() - 1;
+                }
+            } else if matches!(characters[index], '}' | ')' | ']')
+                && let Some(outer) = found.scopes[scope].parent
+            {
+                scope = outer;
             }
 
             if index > 0 && imports::is_identifier_character(characters[index - 1]) {
@@ -878,16 +1097,131 @@ fn scan_path_expressions(sources: &[SourceFile]) -> Vec<PathExpression> {
                 continue;
             };
 
-            found.push(PathExpression {
+            let keyword = path[0].as_str();
+            if matches!(
+                keyword,
+                "mod" | "struct" | "enum" | "union" | "type" | "trait" | "impl" | "fn"
+            ) && keyword_at(&characters, index, keyword)
+            {
+                let mut header = skip_whitespace(&characters, end);
+                if keyword != "impl"
+                    && let Some((name, after)) = parse_segment(&characters, header)
+                {
+                    // An associated type is named through `Self`, never a bare name.
+                    if keyword != "fn"
+                        && !(keyword == "type" && found.scopes[scope].associated_items)
+                    {
+                        found.scopes[scope].bindings.entry(name).or_default();
+                    }
+                    header = skip_whitespace(&characters, after);
+                }
+                if let Some((body, mut inner)) = item_body(&characters, keyword, index, header) {
+                    inner.parent = Some(scope);
+                    // Parameters also apply to the signature, but imports in the
+                    // body must not change what a name in that signature means.
+                    if !inner.bindings.is_empty() {
+                        found.scopes.push(Scope {
+                            parent: Some(scope),
+                            bindings: inner.bindings.clone(),
+                            ..Scope::default()
+                        });
+                        scope = found.scopes.len() - 1;
+                    }
+                    bodies.insert(body, inner);
+                }
+            }
+            let absolute =
+                characters[..before_whitespace(&characters, index)].ends_with(&[':', ':']);
+            found.expressions.push(PathExpression {
                 file: source.path.clone(),
                 line: line_of(&line_starts, index),
                 path,
+                scope: (!absolute).then_some(scope),
             });
             index = end.max(index + 1);
         }
     }
 
     found
+}
+
+/// Find the item's body or terminating semicolon and its type parameters.
+/// The main scan still visits const blocks and macro arguments in the header.
+fn item_body(
+    characters: &[char],
+    keyword: &str,
+    start: usize,
+    header: usize,
+) -> Option<(usize, Scope)> {
+    let mut inner = Scope::default();
+    if keyword == "mod" {
+        inner.module = true;
+        return (characters.get(header) == Some(&'{')).then_some((header, inner));
+    }
+    let mut in_generics = characters.get(header) == Some(&'<');
+    inner.associated_items = matches!(keyword, "impl" | "trait");
+    if !inner.associated_items && !in_generics {
+        return None;
+    }
+    if keyword == "impl" {
+        // An `impl Trait` parameter or return type does not start an impl block.
+        let before = before_whitespace(characters, start);
+        if !matches!(
+            characters[..before].last(),
+            None | Some('{' | '}' | ';' | ']')
+        ) && !identifier_ends_at(characters, before, "unsafe")
+        {
+            return None;
+        }
+    }
+
+    let mut groups = 0usize;
+    let mut angles = 0usize;
+    let mut at_parameter = false;
+    for index in header..characters.len() {
+        // Only a type parameter shadows an imported module. Skip attributes,
+        // lifetimes and const parameters.
+        if at_parameter
+            && groups == 0
+            && !characters[index].is_whitespace()
+            && !matches!(characters[index], '#' | '[')
+        {
+            if let Some((name, _)) = parse_segment(characters, index)
+                && !keyword_at(characters, index, "const")
+            {
+                inner.bindings.entry(name).or_default();
+            }
+            at_parameter = false;
+        }
+        match characters[index] {
+            '{' if groups == 0 && angles == 0 => {
+                // A macro invocation has a name before `!`. A diverging function returns `!`.
+                let before = before_whitespace(characters, index);
+                let macro_input = characters[..before].last() == Some(&'!')
+                    && characters[..before_whitespace(characters, before - 1)]
+                        .last()
+                        .is_some_and(|c| imports::is_identifier_character(*c));
+                if !macro_input {
+                    return Some((index, inner));
+                }
+                groups += 1;
+            }
+            '(' | '[' | '{' => groups += 1,
+            ')' | ']' | '}' => groups = groups.checked_sub(1)?,
+            '<' if groups == 0 => {
+                angles += 1;
+                at_parameter = index == header;
+            }
+            ',' if groups == 0 && angles == 1 && in_generics => at_parameter = true,
+            '>' if groups == 0 && characters[index - 1] != '-' => {
+                angles = angles.checked_sub(1)?;
+                in_generics &= angles != 0;
+            }
+            ';' if groups == 0 => return Some((index, inner)),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One identifier-led path at `index`: its first segment and every `::`-joined segment
@@ -1213,48 +1547,16 @@ fn is_use_tree_shaped(characters: &[char]) -> bool {
     depth == 0
 }
 
-/// Every expanded `use` path in the tree. A path rooted at `crate`, `self`, `super`, `std`,
-/// `core` or `alloc` is kept only when `include_internal` is set, which is the deny scan's
-/// rule and not the capability scan's.
-fn scan_imports(sources: &[SourceFile], include_internal: bool) -> Vec<Import> {
-    let mut found = Vec::new();
-
-    for source in sources {
-        for statement in scan_use_statements(source) {
-            for path in imports::expand(&statement.body) {
-                if path.is_empty() || (!include_internal && is_internal(&path[0])) {
-                    continue;
-                }
-
-                found.push(Import {
-                    file: source.path.clone(),
-                    line: statement.line,
-                    text: statement.text.clone(),
-                    layer: layer_of(&path[0]),
-                    path,
-                });
-            }
-        }
-    }
-
-    found
-}
-
 /// Whether the `use` keyword starts at `index`: the whole word, with an
 /// identifier character neither before it nor after it, and not the tail of a raw
 /// identifier (`r#use` is an identifier, not the keyword).
-///
-/// shortcut: the keyword must be followed by whitespace, so the tight
-/// `use::nostream_config::{…}` spelling is not read as a statement (rustc accepts
-/// `use::std::fmt;`); upgrade when a declared surface spells a grouped import that
-/// way.
 fn starts_use_keyword(characters: &[char], index: usize) -> bool {
     characters[index..].starts_with(&['u', 's', 'e'])
         && (index == 0 || !imports::is_identifier_character(characters[index - 1]))
         && !(index >= 2 && characters[index - 2] == 'r' && characters[index - 1] == '#')
         && characters
             .get(index + 3)
-            .is_none_or(|character| character.is_whitespace())
+            .is_none_or(|character| character.is_whitespace() || matches!(character, '{' | ':'))
 }
 
 /// Whether `character` can begin a `use` tree: a path segment, an absolute
@@ -1363,10 +1665,6 @@ fn statement_text(original: &[char], start: usize, end: usize) -> String {
         .join(" ")
         .trim()
         .to_owned()
-}
-
-fn is_internal(root: &str) -> bool {
-    matches!(root, "crate" | "self" | "super" | "std" | "core" | "alloc")
 }
 
 fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failure> {

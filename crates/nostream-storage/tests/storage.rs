@@ -514,16 +514,16 @@ async fn the_repository_traits_are_dyn_compatible() {
     let _: Arc<dyn NotificationOutboxRepository> = noop;
 }
 
-/// The real backend coerces into the same nine forms without a database. Separate from the
+/// The real backend coerces into the same ten forms without a database. Separate from the
 /// `Noop` check so the seam still compiles and is tested with the `postgres` feature off.
 #[cfg(feature = "postgres")]
 #[tokio::test]
-async fn the_postgres_backend_coerces_to_all_nine_trait_objects() {
+async fn the_postgres_backend_coerces_to_all_ten_trait_objects() {
     use nostream_storage::PostgresBackend;
     use nostream_storage::repositories::{
         DvmJobRepository, EventRepository, InviteCodeRepository, InvoiceRepository,
         Nip05VerificationRepository, NotificationDeliveryLogRepository,
-        NotificationOutboxRepository, ReportRepository, UserRepository,
+        NotificationOutboxRepository, PeeringPaymentRepository, ReportRepository, UserRepository,
     };
 
     let backend = PostgresBackend::connect_lazy("postgres://postgres:postgres@127.0.0.1/postgres")
@@ -537,17 +537,18 @@ async fn the_postgres_backend_coerces_to_all_nine_trait_objects() {
     let _: &dyn ReportRepository = &backend;
     let _: &dyn NotificationDeliveryLogRepository = &backend;
     let _: &dyn NotificationOutboxRepository = &backend;
+    let _: &dyn PeeringPaymentRepository = &backend;
 }
 
-/// The embedded backend coerces into the same nine forms, from a store it opens itself.
+/// The embedded backend coerces into the same ten forms, from a store it opens itself.
 #[cfg(feature = "lmdb")]
 #[tokio::test]
-async fn the_lmdb_backend_coerces_to_all_nine_trait_objects() {
+async fn the_lmdb_backend_coerces_to_all_ten_trait_objects() {
     use nostream_storage::LmdbBackend;
     use nostream_storage::repositories::{
         DvmJobRepository, EventRepository, InviteCodeRepository, InvoiceRepository,
         Nip05VerificationRepository, NotificationDeliveryLogRepository,
-        NotificationOutboxRepository, ReportRepository, UserRepository,
+        NotificationOutboxRepository, PeeringPaymentRepository, ReportRepository, UserRepository,
     };
 
     let directory = tempfile::tempdir().expect("tempdir");
@@ -568,6 +569,37 @@ async fn the_lmdb_backend_coerces_to_all_nine_trait_objects() {
     let _: &dyn ReportRepository = &backend;
     let _: &dyn NotificationDeliveryLogRepository = &backend;
     let _: &dyn NotificationOutboxRepository = &backend;
+    let _: &dyn PeeringPaymentRepository = &backend;
+}
+
+/// The opened repository bundle carries the peering payment ledger on a live backend.
+#[cfg(feature = "lmdb")]
+#[tokio::test]
+async fn the_opened_repositories_expose_the_peering_payment_ledger() {
+    use nostream_core::Pubkey;
+    use nostream_storage::repositories::PeeringPaymentStatus;
+    use nostream_storage::{LmdbBackend, Repositories};
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let backend = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let repositories = Repositories::over(backend);
+    let peer = Pubkey::from_byte_array([97; 32]);
+
+    repositories
+        .peering_payments
+        .ensure_row(&peer)
+        .await
+        .expect("ensure_row");
+    let row = repositories
+        .peering_payments
+        .find_by_peer(&peer)
+        .await
+        .expect("find_by_peer")
+        .expect("the ensured row is visible through Repositories");
+    assert_eq!(row.peer_pubkey, peer);
+    assert_eq!(row.status, PeeringPaymentStatus::Unpaid);
 }
 
 #[cfg(all(feature = "lmdb", unix))]
