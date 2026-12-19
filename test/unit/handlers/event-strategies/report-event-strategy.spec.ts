@@ -38,6 +38,8 @@ describe('ReportEventStrategy', () => {
 
   let webSocketEmitStub: Sinon.SinonStub
   let eventRepositoryCreateStub: Sinon.SinonStub
+  let eventRepositoryIsEventBannedStub: Sinon.SinonStub
+  let eventRepositoryIsEventStoredStub: Sinon.SinonStub
   let reportRepositoryCreateManyStub: Sinon.SinonStub
   let getDistanceStub: Sinon.SinonStub
 
@@ -54,8 +56,12 @@ describe('ReportEventStrategy', () => {
     } as any
 
     eventRepositoryCreateStub = sandbox.stub()
+    eventRepositoryIsEventBannedStub = sandbox.stub().resolves(false)
+    eventRepositoryIsEventStoredStub = sandbox.stub().resolves(true)
     eventRepository = {
       create: eventRepositoryCreateStub,
+      isEventBanned: eventRepositoryIsEventBannedStub,
+      isEventStored: eventRepositoryIsEventStoredStub,
     } as any
 
     reportRepositoryCreateManyStub = sandbox.stub()
@@ -115,6 +121,36 @@ describe('ReportEventStrategy', () => {
         'event-id',
         true,
         'duplicate:',
+      ])
+      expect(reportRepositoryCreateManyStub).not.to.have.been.called
+    })
+
+    it('refuses a banned report event instead of acknowledging a duplicate', async () => {
+      eventRepositoryCreateStub.resolves(0)
+      eventRepositoryIsEventBannedStub.resolves(true)
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'event-id',
+        false,
+        'blocked: this event has been banned by the relay',
+      ])
+      expect(reportRepositoryCreateManyStub).not.to.have.been.called
+    })
+
+    it('does not acknowledge a report event that was neither stored nor banned as a duplicate', async () => {
+      eventRepositoryCreateStub.resolves(0)
+      eventRepositoryIsEventStoredStub.resolves(false)
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'event-id',
+        false,
+        'error: unable to store event',
       ])
       expect(reportRepositoryCreateManyStub).not.to.have.been.called
     })

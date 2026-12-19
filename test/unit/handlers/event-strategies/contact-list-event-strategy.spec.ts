@@ -33,6 +33,8 @@ describe('ContactListEventStrategy', () => {
 
   let webSocketEmitStub: Sinon.SinonStub
   let eventRepositoryUpsertStub: Sinon.SinonStub
+  let eventRepositoryIsEventBannedStub: Sinon.SinonStub
+  let eventRepositoryIsEventStoredStub: Sinon.SinonStub
   let updateFollowListStub: Sinon.SinonStub
 
   let strategy: IEventStrategy<Event, Promise<void>>
@@ -48,8 +50,12 @@ describe('ContactListEventStrategy', () => {
     } as any
 
     eventRepositoryUpsertStub = sandbox.stub()
+    eventRepositoryIsEventBannedStub = sandbox.stub().resolves(false)
+    eventRepositoryIsEventStoredStub = sandbox.stub().resolves(true)
     eventRepository = {
       upsert: eventRepositoryUpsertStub,
+      isEventBanned: eventRepositoryIsEventBannedStub,
+      isEventStored: eventRepositoryIsEventStoredStub,
     } as any
 
     updateFollowListStub = sandbox.stub()
@@ -108,6 +114,36 @@ describe('ContactListEventStrategy', () => {
         'event-id',
         true,
         'duplicate:',
+      ])
+      expect(updateFollowListStub).not.to.have.been.called
+    })
+
+    it('refuses a banned contact list instead of acknowledging a duplicate', async () => {
+      eventRepositoryUpsertStub.resolves(0)
+      eventRepositoryIsEventBannedStub.resolves(true)
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'event-id',
+        false,
+        'blocked: this event has been banned by the relay',
+      ])
+      expect(updateFollowListStub).not.to.have.been.called
+    })
+
+    it('does not acknowledge a contact list that was neither stored nor banned as a duplicate', async () => {
+      eventRepositoryUpsertStub.resolves(0)
+      eventRepositoryIsEventStoredStub.resolves(false)
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'event-id',
+        false,
+        'error: unable to store event',
       ])
       expect(updateFollowListStub).not.to.have.been.called
     })

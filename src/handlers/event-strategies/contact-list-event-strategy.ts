@@ -7,6 +7,7 @@ import { IEventStrategy } from '../../@types/message-handlers'
 import { IWebSocketAdapter } from '../../@types/adapters'
 import { IWotGraphService } from '../../@types/services'
 import { WebSocketAdapterEvent } from '../../constants/adapter'
+import { getUnwrittenEventRejection } from '../../utils/unwritten-event-rejection'
 
 const logger = createLogger('contact-list-event-strategy')
 
@@ -21,6 +22,15 @@ export class ContactListEventStrategy implements IEventStrategy<Event, Promise<v
     logger('received contact list event: %o', event)
     try {
       const count = await this.eventRepository.upsert(event)
+
+      if (!count) {
+        const rejection = await getUnwrittenEventRejection(this.eventRepository, event)
+        if (rejection) {
+          this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, false, rejection))
+          return
+        }
+      }
+
       this.webSocket.emit(
         WebSocketAdapterEvent.Message,
         createEventCommandResult(event.id, true, count ? '' : 'duplicate:'),

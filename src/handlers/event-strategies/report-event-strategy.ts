@@ -11,6 +11,7 @@ import { createEventCommandResult } from '../../telemetry/event-metrics'
 import { markActionableTarget } from '../../utils/hidden-content-cache'
 import { extractReportTargets } from '../../utils/nip56'
 import { calculateReportWeight } from '../../utils/report-scoring'
+import { getUnwrittenEventRejection } from '../../utils/unwritten-event-rejection'
 
 const logger = createLogger('report-event-strategy')
 
@@ -27,6 +28,15 @@ export class ReportEventStrategy implements IEventStrategy<Event, Promise<void>>
     logger('received report event: %o', event)
 
     const count = await this.eventRepository.create(event)
+
+    if (!count) {
+      const rejection = await getUnwrittenEventRejection(this.eventRepository, event)
+      if (rejection) {
+        this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, false, rejection))
+        return
+      }
+    }
+
     this.webSocket.emit(
       WebSocketAdapterEvent.Message,
       createEventCommandResult(event.id, true, count ? '' : 'duplicate:'),

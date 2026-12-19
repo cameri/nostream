@@ -5,6 +5,7 @@ import { IDvmJobRepository, IEventRepository } from '../../@types/repositories'
 import { IEventStrategy } from '../../@types/message-handlers'
 import { IWebSocketAdapter } from '../../@types/adapters'
 import { WebSocketAdapterEvent } from '../../constants/adapter'
+import { getUnwrittenEventRejection } from '../../utils/unwritten-event-rejection'
 
 const logger = createLogger('dvm-job-request-event-strategy')
 
@@ -19,6 +20,15 @@ export class DvmJobRequestEventStrategy implements IEventStrategy<Event, Promise
     logger('received dvm job request: %o', event)
 
     const count = await this.eventRepository.create(event)
+
+    if (!count) {
+      const rejection = await getUnwrittenEventRejection(this.eventRepository, event)
+      if (rejection) {
+        this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, false, rejection))
+        return
+      }
+    }
+
     this.webSocket.emit(
       WebSocketAdapterEvent.Message,
       createEventCommandResult(event.id, true, count ? '' : 'duplicate:'),

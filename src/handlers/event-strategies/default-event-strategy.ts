@@ -5,6 +5,7 @@ import { IEventRepository } from '../../@types/repositories'
 import { IEventStrategy } from '../../@types/message-handlers'
 import { IWebSocketAdapter } from '../../@types/adapters'
 import { WebSocketAdapterEvent } from '../../constants/adapter'
+import { getUnwrittenEventRejection } from '../../utils/unwritten-event-rejection'
 
 const logger = createLogger('default-event-strategy')
 
@@ -19,21 +20,9 @@ export class DefaultEventStrategy implements IEventStrategy<Event, Promise<void>
     const count = await this.eventRepository.create(event)
 
     if (!count) {
-      // Nothing was written: a duplicate, or an insert the ban trigger refused. The ban may have been lifted since,
-      // so the outcome is read from what is stored, not from the ban state alone.
-      if (await this.eventRepository.isEventBanned(event.id)) {
-        this.webSocket.emit(
-          WebSocketAdapterEvent.Message,
-          createEventCommandResult(event.id, false, 'blocked: this event has been banned by the relay'),
-        )
-        return
-      }
-
-      if (!(await this.eventRepository.isEventStored(event.id))) {
-        this.webSocket.emit(
-          WebSocketAdapterEvent.Message,
-          createEventCommandResult(event.id, false, 'error: unable to store event'),
-        )
+      const rejection = await getUnwrittenEventRejection(this.eventRepository, event)
+      if (rejection) {
+        this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, false, rejection))
         return
       }
     }
