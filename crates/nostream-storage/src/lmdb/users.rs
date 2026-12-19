@@ -138,6 +138,7 @@ pub(crate) fn upsert_vanish_state(
     now: DateTime<Utc>,
 ) -> Result<u64, StorageError> {
     let mut stored = match load(txn, databases, pubkey)? {
+        Some(stored) if stored.is_vanished == vanished => return Ok(1),
         Some(stored) => stored,
         None => StoredUser::new(*pubkey, encoding::micros(now)),
     };
@@ -544,6 +545,18 @@ mod tests {
             .expect("the vanish write");
         let vanished = backend.users_revision().await.expect("the revision");
         assert_eq!(vanished, admitted + 1, "a vanish write advances it");
+        assert_eq!(
+            backend
+                .set_vanished(&pubkey, true)
+                .await
+                .expect("the repeated vanish"),
+            1
+        );
+        assert_eq!(
+            backend.users_revision().await.expect("the revision"),
+            vanished,
+            "a repeated vanish leaves the revision alone"
+        );
 
         backend.revoke_admission(&pubkey).await.expect("the revoke");
         let revoked = backend.users_revision().await.expect("the revision");

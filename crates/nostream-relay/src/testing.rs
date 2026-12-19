@@ -43,6 +43,7 @@ use crate::handlers::{HandlerContext, Stores};
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
 use crate::metrics::RelayMetrics;
+use crate::nip43_membership::MembershipCache;
 use crate::relay::PublishedEvent;
 use crate::relay_key::RelayKeySource;
 use crate::wot::{WotFuture, WotGraph};
@@ -204,6 +205,7 @@ pub struct InMemoryEventRepository {
     fail_queries: AtomicBool,
     fail_delete: AtomicBool,
     fail_find_stored: AtomicBool,
+    missing_stored: AtomicBool,
     fail_reads: AtomicBool,
     page_bound: std::sync::atomic::AtomicU64,
     search_rule: Mutex<Option<SearchRule>>,
@@ -483,6 +485,11 @@ impl InMemoryEventRepository {
     /// Makes `find_stored` answer an error before it looks at a row.
     pub fn fail_find_stored(&self) {
         self.fail_find_stored.store(true, Ordering::SeqCst);
+    }
+
+    /// Simulates a row disappearing between the slot lookup and the body read.
+    pub fn missing_stored(&self) {
+        self.missing_stored.store(true, Ordering::SeqCst);
     }
 
     /// Soft-deletes every live row matching `predicate`, returning how many it touched.
@@ -937,6 +944,9 @@ impl EventRepository for InMemoryEventRepository {
     /// The recorded rows, by exact id, ungated: this double applies no NIP-56 rule at all.
     fn find_stored<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<EventRecord>> {
         Box::pin(async move {
+            if self.missing_stored.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
             if self.fail_find_stored.load(Ordering::SeqCst) {
                 return Err(StorageError::InvalidArgument {
                     message: "in-memory double: find_stored failed",
@@ -1206,6 +1216,14 @@ impl InMemoryUserRepository {
             .clone()
     }
 
+    /// Resets the scan log after warming the membership list.
+    pub fn clear_admitted_queries(&self) {
+        self.admitted_queries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
     /// Every `upsert` call.
     pub fn upserts(&self) -> Vec<UserPatch> {
         self.upserts
@@ -1352,6 +1370,12 @@ impl UserRepository for InMemoryUserRepository {
                 .users
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if users
+                .get(pubkey)
+                .is_some_and(|user| user.is_vanished == vanished)
+            {
+                return Ok(1);
+            }
             let user = users.entry(*pubkey).or_insert_with(|| User {
                 pubkey: *pubkey,
                 is_admitted: false,
@@ -2301,6 +2325,7 @@ pub struct Fixture {
     pub dvm: Arc<InMemoryDvmJobRepository>,
     pub wot: Arc<RecordingWotGraph>,
     pub hidden: Arc<HiddenContentCache>,
+    membership_cache: MembershipCache,
     pub hub: tokio::sync::broadcast::Sender<std::sync::Arc<PublishedEvent>>,
     /// The counters this fixture's contexts move, for a unit test to read back.
     pub metrics: Arc<RelayMetrics>,
@@ -2336,6 +2361,7 @@ impl Fixture {
             dvm,
             wot,
             hidden: HiddenContentCache::new(),
+            membership_cache: MembershipCache::default(),
             hub,
             metrics: Arc::new(RelayMetrics::default()),
         }
@@ -2401,6 +2427,7 @@ impl Fixture {
             limits,
             Arc::clone(&self.hidden),
             Arc::new(keys),
+            Arc::clone(&self.membership_cache),
             self.hub.clone(),
             Arc::new(Mutex::new(
                 nostream_core::adaptive_pow::AdaptivePowState::default(),

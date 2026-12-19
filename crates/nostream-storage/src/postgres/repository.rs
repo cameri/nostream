@@ -270,7 +270,17 @@ impl UserRepository for PostgresBackend {
     }
 
     fn users_revision<'a>(&'a self) -> StorageFuture<'a, u64> {
-        Box::pin(async move { users::revision(&self.master).await })
+        Box::pin(async move {
+            // nextval is visible before commit. If a writer is in flight, let the publisher
+            // scan without caching rather than label old rows with the writer's revision.
+            let mut transaction = self.master.begin().await?;
+            sqlx::query("LOCK TABLE users IN SHARE MODE NOWAIT")
+                .execute(&mut *transaction)
+                .await?;
+            let revision = users::revision(&mut *transaction).await?;
+            transaction.commit().await?;
+            Ok(revision)
+        })
     }
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
         Box::pin(async move { users::upsert(&self.master, user).await })
