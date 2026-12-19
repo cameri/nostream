@@ -170,12 +170,25 @@ pub enum StorageError {
     #[error("lmdb operation failed: {0}")]
     Lmdb(#[from] heed::Error),
 
-    /// A named database a caller required is absent from the environment. The migration
-    /// tool's verify opens a store it did not create, so a missing database is an error rather
-    /// than a new one.
+    /// An existing LMDB store predates one or more named databases this build creates.
+    ///
+    /// `open_existing` is read-only and never creates missing databases. A writable open with
+    /// the current version creates them in one transaction, so this refusal names both the
+    /// absent databases and that prerequisite rather than turning verification into a write.
     #[cfg(feature = "lmdb")]
-    #[error("the store has no {name} database")]
-    MissingDatabase { name: &'static str },
+    #[error(
+        "{}: the store is from an older version and is missing named databases this build \
+         requires ({}). Verification is read-only and never creates databases. Upgrade \
+         prerequisite: open the store once with a writable build of the current version (for \
+         example `nostreamd --data-dir <DIR>`, not --verify) to create them, then re-run \
+         verification",
+        EscapedPath(path),
+        missing
+    )]
+    OutdatedStore {
+        path: std::path::PathBuf,
+        missing: String,
+    },
 
     /// An LMDB environment could not be opened at the requested path.
     #[cfg(feature = "lmdb")]
@@ -309,6 +322,24 @@ mod tests {
         assert_eq!(
             StorageError::DuplicateEvent.to_string(),
             "the event id already exists"
+        );
+    }
+
+    #[cfg(feature = "lmdb")]
+    #[test]
+    fn an_outdated_store_names_the_missing_databases_and_upgrade_prerequisite() {
+        let error = StorageError::OutdatedStore {
+            path: std::path::PathBuf::from("/var/lib/nostream/lmdb"),
+            missing: "peering_payments, peering_payments_by_status_period_end".to_owned(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "/var/lib/nostream/lmdb: the store is from an older version and is missing named \
+             databases this build requires (peering_payments, \
+             peering_payments_by_status_period_end). Verification is read-only and never creates \
+             databases. Upgrade prerequisite: open the store once with a writable build of the \
+             current version (for example `nostreamd --data-dir <DIR>`, not --verify) to create \
+             them, then re-run verification"
         );
     }
 

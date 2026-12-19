@@ -111,6 +111,44 @@ impl Default for Gates {
     }
 }
 
+/// Every named database `Databases::create` makes and `Databases::open` requires, in the
+/// same order as the fields below. Kept beside them so a new database is added to the
+/// read-only precondition at the same time as it is added to the writable open.
+const DATABASE_NAMES: [&str; 32] = [
+    "events",
+    "events_by_created_at",
+    "events_by_author",
+    "events_deleted",
+    "events_expiring",
+    "replaceable",
+    "tags",
+    "users",
+    "invoices",
+    "invoices_pending",
+    "nip05_verifications",
+    "nip05_by_last_checked_at",
+    "invite_codes",
+    "invite_codes_by_created_at",
+    "invite_codes_by_expires_at",
+    "dvm_jobs",
+    "dvm_jobs_by_status_created_at",
+    "reports",
+    "reports_by_event_id",
+    "reports_actionable_by_created_at",
+    "reports_actionable_event",
+    "reports_actionable_pubkey",
+    "notification_outbox",
+    "outbox_by_status_created_at",
+    "outbox_by_status_updated_at",
+    "notification_delivery_log",
+    "delivery_log_by_created_at",
+    "delivery_log_by_outbox",
+    "peering_payments",
+    "peering_payments_by_status_period_end",
+    "events_by_term",
+    "meta",
+];
+
 /// The named databases of one environment.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Databases {
@@ -199,62 +237,67 @@ impl Databases {
     /// Opens every database by name, refusing a store that lacks one.
     ///
     /// The migration tool's verify reads a store it did not create, so `create_database` is
-    /// wrong there: a missing database must be an error rather than a new one.
-    fn open(env: &Env, txn: &RoTxn<'_>) -> Result<Self, StorageError> {
+    /// wrong there: missing databases are reported together with the writable-open
+    /// prerequisite, and nothing is created in this read-only path.
+    fn open(env: &Env, txn: &RoTxn<'_>, path: &Path) -> Result<Self, StorageError> {
+        let mut missing = Vec::new();
+        for name in DATABASE_NAMES {
+            if env
+                .open_database::<Bytes, Bytes>(txn, Some(name))?
+                .is_none()
+            {
+                missing.push(name);
+            }
+        }
+        if !missing.is_empty() {
+            return Err(StorageError::OutdatedStore {
+                path: path.to_path_buf(),
+                missing: missing.join(", "),
+            });
+        }
+
+        let open = |name: &'static str| -> Result<Database<Bytes, Bytes>, StorageError> {
+            env.open_database::<Bytes, Bytes>(txn, Some(name))?
+                .ok_or_else(|| StorageError::OutdatedStore {
+                    path: path.to_path_buf(),
+                    missing: name.to_owned(),
+                })
+        };
         Ok(Self {
-            events: open_named(env, txn, "events")?,
-            events_by_created_at: open_named(env, txn, "events_by_created_at")?,
-            events_by_author: open_named(env, txn, "events_by_author")?,
-            events_deleted: open_named(env, txn, "events_deleted")?,
-            events_expiring: open_named(env, txn, "events_expiring")?,
-            replaceable: open_named(env, txn, "replaceable")?,
-            tags: open_named(env, txn, "tags")?,
-            users: open_named(env, txn, "users")?,
-            invoices: open_named(env, txn, "invoices")?,
-            invoices_pending: open_named(env, txn, "invoices_pending")?,
-            nip05: open_named(env, txn, "nip05_verifications")?,
-            nip05_by_last_checked_at: open_named(env, txn, "nip05_by_last_checked_at")?,
-            invite_codes: open_named(env, txn, "invite_codes")?,
-            invite_codes_by_created_at: open_named(env, txn, "invite_codes_by_created_at")?,
-            invite_codes_by_expires_at: open_named(env, txn, "invite_codes_by_expires_at")?,
-            dvm_jobs: open_named(env, txn, "dvm_jobs")?,
-            dvm_jobs_by_status_created_at: open_named(env, txn, "dvm_jobs_by_status_created_at")?,
-            reports: open_named(env, txn, "reports")?,
-            reports_by_event_id: open_named(env, txn, "reports_by_event_id")?,
-            reports_actionable_by_created_at: open_named(
-                env,
-                txn,
-                "reports_actionable_by_created_at",
-            )?,
-            reports_actionable_event: open_named(env, txn, "reports_actionable_event")?,
-            reports_actionable_pubkey: open_named(env, txn, "reports_actionable_pubkey")?,
-            outbox: open_named(env, txn, "notification_outbox")?,
-            outbox_by_status_created_at: open_named(env, txn, "outbox_by_status_created_at")?,
-            outbox_by_status_updated_at: open_named(env, txn, "outbox_by_status_updated_at")?,
-            notification_delivery_log: open_named(env, txn, "notification_delivery_log")?,
-            delivery_log_by_created_at: open_named(env, txn, "delivery_log_by_created_at")?,
-            delivery_log_by_outbox: open_named(env, txn, "delivery_log_by_outbox")?,
-            peering_payments: open_named(env, txn, "peering_payments")?,
-            peering_payments_by_status_period_end: open_named(
-                env,
-                txn,
-                "peering_payments_by_status_period_end",
-            )?,
-            events_by_term: open_named(env, txn, search::SEARCH_INDEX_DB)?,
-            meta: open_named(env, txn, "meta")?,
+            events: open("events")?,
+            events_by_created_at: open("events_by_created_at")?,
+            events_by_author: open("events_by_author")?,
+            events_deleted: open("events_deleted")?,
+            events_expiring: open("events_expiring")?,
+            replaceable: open("replaceable")?,
+            tags: open("tags")?,
+            users: open("users")?,
+            invoices: open("invoices")?,
+            invoices_pending: open("invoices_pending")?,
+            nip05: open("nip05_verifications")?,
+            nip05_by_last_checked_at: open("nip05_by_last_checked_at")?,
+            invite_codes: open("invite_codes")?,
+            invite_codes_by_created_at: open("invite_codes_by_created_at")?,
+            invite_codes_by_expires_at: open("invite_codes_by_expires_at")?,
+            dvm_jobs: open("dvm_jobs")?,
+            dvm_jobs_by_status_created_at: open("dvm_jobs_by_status_created_at")?,
+            reports: open("reports")?,
+            reports_by_event_id: open("reports_by_event_id")?,
+            reports_actionable_by_created_at: open("reports_actionable_by_created_at")?,
+            reports_actionable_event: open("reports_actionable_event")?,
+            reports_actionable_pubkey: open("reports_actionable_pubkey")?,
+            outbox: open("notification_outbox")?,
+            outbox_by_status_created_at: open("outbox_by_status_created_at")?,
+            outbox_by_status_updated_at: open("outbox_by_status_updated_at")?,
+            notification_delivery_log: open("notification_delivery_log")?,
+            delivery_log_by_created_at: open("delivery_log_by_created_at")?,
+            delivery_log_by_outbox: open("delivery_log_by_outbox")?,
+            peering_payments: open("peering_payments")?,
+            peering_payments_by_status_period_end: open("peering_payments_by_status_period_end")?,
+            events_by_term: open(search::SEARCH_INDEX_DB)?,
+            meta: open("meta")?,
         })
     }
-}
-
-/// One named database of an existing environment, or [`StorageError::MissingDatabase`] when the
-/// store does not hold it.
-fn open_named(
-    env: &Env,
-    txn: &RoTxn<'_>,
-    name: &'static str,
-) -> Result<Database<Bytes, Bytes>, StorageError> {
-    env.open_database(txn, Some(name))?
-        .ok_or(StorageError::MissingDatabase { name })
 }
 
 /// How much of the fixed map one store has used (`Env::non_free_pages_size`).
@@ -391,8 +434,10 @@ impl LmdbBackend {
     ///
     /// The migration tool's verify path uses this instead of [`open`](Self::open): that one
     /// `create_dir_all`s and `create_database`s, so verifying a store that is not there answers
-    /// with a fresh empty environment and every table short. Here a missing environment or a
-    /// missing database is an error.
+    /// with a fresh empty environment and every table short. Here a missing environment is an
+    /// error, and a store lacking named databases this build creates is refused with
+    /// [`StorageError::OutdatedStore`], naming every absent database and the writable-open
+    /// prerequisite.
     ///
     /// heed's process-global registry answers `BadOpenOptions` for a second open of one path
     /// with different options, and it keeps the environment registered for the life of the
@@ -407,7 +452,7 @@ impl LmdbBackend {
             let environment = LmdbEnv::open_existing(&path, LMDB_MAP_SIZE)?;
             let handle = environment.env().clone();
             let transaction = handle.read_txn()?;
-            let databases = Databases::open(&handle, &transaction)?;
+            let databases = Databases::open(&handle, &transaction, &path)?;
             // heed only publishes the database handles a transaction opened once that
             // transaction commits; a dropped read transaction leaves them unusable, and a
             // fresh process - which has no earlier committed open to inherit them from -

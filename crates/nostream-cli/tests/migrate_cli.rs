@@ -13,6 +13,7 @@
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::process::Command;
 use std::sync::Mutex;
@@ -399,6 +400,65 @@ fn options(directory: &std::path::Path, batch_size: usize) -> MigrateOptions {
         batch_size,
         verify: false,
     }
+}
+
+/// The 30 named databases of a store written before peering payments were added.
+const LEGACY_DATABASE_NAMES: [&str; 30] = [
+    "events",
+    "events_by_created_at",
+    "events_by_author",
+    "events_deleted",
+    "events_expiring",
+    "replaceable",
+    "tags",
+    "users",
+    "invoices",
+    "invoices_pending",
+    "nip05_verifications",
+    "nip05_by_last_checked_at",
+    "invite_codes",
+    "invite_codes_by_created_at",
+    "invite_codes_by_expires_at",
+    "dvm_jobs",
+    "dvm_jobs_by_status_created_at",
+    "reports",
+    "reports_by_event_id",
+    "reports_actionable_by_created_at",
+    "reports_actionable_event",
+    "reports_actionable_pubkey",
+    "notification_outbox",
+    "outbox_by_status_created_at",
+    "outbox_by_status_updated_at",
+    "notification_delivery_log",
+    "delivery_log_by_created_at",
+    "delivery_log_by_outbox",
+    "events_by_term",
+    "meta",
+];
+
+/// Writes an LMDB store with the pre-peering named-database set, then closes it completely so
+/// the test can later open it read-only through a separate process or writable in-process.
+fn write_legacy_store_without_peering_databases(directory: &std::path::Path) {
+    let store = nostream_storage::backend::store_dir(directory);
+    let environment =
+        nostream_storage::LmdbEnv::open(&store, nostream_storage::lmdb::LMDB_MAP_SIZE)
+            .expect("the legacy store opens");
+    {
+        let mut transaction = environment
+            .env()
+            .write_txn()
+            .expect("the legacy write transaction opens");
+        for name in LEGACY_DATABASE_NAMES {
+            environment
+                .env()
+                .create_database::<Bytes, Bytes>(&mut transaction, Some(name))
+                .expect("a legacy named database creates");
+        }
+        transaction.commit().expect("the legacy schema commits");
+    }
+    let env = environment.env().clone();
+    drop(environment);
+    env.prepare_for_closing().wait();
 }
 
 fn manifest_bytes(directory: &std::path::Path) -> Vec<u8> {
@@ -2073,6 +2133,94 @@ async fn a_format_2_manifest_is_refused_after_the_peering_payments_table_joined(
     assert!(message.contains("format 2"), "{message}");
     assert!(message.contains("reads and writes 3"), "{message}");
     assert!(message.contains("fresh --target"), "{message}");
+}
+
+// #1571: an older store missing the newer peering databases is refused by both --verify and a
+// rerun against a completed manifest, naming every missing database and the writable-open
+// prerequisite, without creating anything; a writable open with this build then makes verify
+// pass.
+#[tokio::test]
+async fn verify_refuses_an_older_store_missing_newer_databases_with_the_upgrade_prerequisite() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    write_legacy_store_without_peering_databases(directory.path());
+    write_manifest_fixture(directory.path(), true);
+    let data_file = nostream_storage::backend::store_file(directory.path());
+    let before_data = std::fs::read(&data_file).expect("the legacy data.mdb reads");
+    let before_entries = entries(directory.path());
+
+    for verify in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nostream-cli"));
+        command
+            .args(["migrate", "pg-to-lmdb", "--target"])
+            .arg(directory.path());
+        if verify {
+            command.arg("--verify");
+        }
+        let output = command
+            .env_clear()
+            .output()
+            .expect("the migration binary runs");
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "verify = {verify}, stdout: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.lines().count(),
+            1,
+            "the refusal is one line: {stderr:?}"
+        );
+        assert!(stderr.contains("Migration failed:"), "{stderr}");
+        assert!(
+            stderr.contains("peering_payments, peering_payments_by_status_period_end"),
+            "the refusal names every missing database: {stderr}"
+        );
+        assert!(
+            stderr.contains("Upgrade prerequisite"),
+            "the refusal names the upgrade prerequisite: {stderr}"
+        );
+        assert!(
+            stderr.contains("writable build") && stderr.contains("nostreamd --data-dir"),
+            "the prerequisite names the writable open: {stderr}"
+        );
+        assert!(
+            stderr.contains("not --verify"),
+            "the prerequisite does not tell the operator to repeat verify: {stderr}"
+        );
+        assert!(
+            stderr.contains("fresh --target"),
+            "the refusal names the fresh-target alternative: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&data_file).expect("the data.mdb reads after refusal"),
+            before_data,
+            "verify = {verify} must not create named databases or mutate rows"
+        );
+        assert_eq!(
+            entries(directory.path()),
+            before_entries,
+            "verify = {verify} must create no files"
+        );
+    }
+
+    // The prerequisite itself: a writable open creates the missing databases, and the same
+    // manifest then verifies clean.
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the writable open creates the missing databases");
+    let options = options(directory.path(), 1_000);
+    let mut out = Vec::new();
+    let output = migrate::verify_with(&target, &options.target, &options, &mut out)
+        .await
+        .expect("verify succeeds after the writable upgrade");
+    assert_eq!(output.exit_code, 0);
+    assert!(
+        output_text(out).contains("Verified 10 tables, 0 rows"),
+        "the upgraded store verifies clean"
+    );
 }
 
 #[tokio::test]

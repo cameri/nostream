@@ -281,6 +281,20 @@ No store at /tmp/046-scratch/mig/empty/lmdb: a re-run resumes once the store is 
 exit 1
 ```
 
+**An older store missing a newer named database.** `--verify` and a rerun against a completed
+manifest open the store read-only and never create named databases. A store written before this
+build added a named database (for example the two `peering_payments` databases) is refused with
+a `StorageError::OutdatedStore` refusal naming every absent database and the upgrade prerequisite:
+open the store once with a writable build of the current version (for example `nostreamd
+--data-dir <DIR>`, not `--verify`) so it creates the missing databases, then re-run verification.
+The refusal also names the alternative for a migration target, starting over on a fresh
+`--target`. The failed verify creates no named database and mutates no row; the writable open
+creates only the missing names, and an older build ignores extra named databases if rolled back
+before any new-feature writes. ADR 0011 records the decision and the rollback implications. The
+storage-level refusal is covered by `open_existing_names_missing_newer_databases_and_creates_nothing`
+and the CLI refusal, non-mutation, and post-upgrade success by
+`verify_refuses_an_older_store_missing_newer_databases_with_the_upgrade_prerequisite`.
+
 **The source half cannot run here.** No Postgres, no Docker daemon: the copy was never executed
 end to end in this sandbox, so what the copy does with a live database is the ADR's and the
 parity targets' — the three `#[ignore]`d storage tests, one of which (`migration_pg`) seeds a

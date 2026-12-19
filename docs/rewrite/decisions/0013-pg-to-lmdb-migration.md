@@ -229,6 +229,13 @@ database handle only once its opening transaction has committed: a dropped read 
 leaves the handles unusable, and the next transaction on them answers `Invalid argument` —
 which a fresh process, having no earlier committed open to inherit them from, hits on its
 first read. Every in-process test misses it, because the store was opened writable first.
+When any named database this build opens is absent from an older store, `open_existing`
+refuses with `StorageError::OutdatedStore` naming every missing database, the store path, and
+the upgrade prerequisite (open the store once with a writable build of the current version,
+for example `nostreamd --data-dir <DIR>`, not `--verify`, then re-run verification). The CLI
+adds the migration alternative of restarting on a fresh `--target`; names are listed rather
+than treated as empty because a manifest's table entries cannot be verified against a database
+the store does not hold, and the presence check never creates a name (ADR 0011, #1571).
 LMDB's read-only open is not entirely a read: it recreates `lock.mdb` beside an existing
 `data.mdb` (measured), and a target directory it cannot create that file in is refused. The
 ordinary opener would answer a verify of a store that is not there with a fresh empty

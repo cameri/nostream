@@ -23,7 +23,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use nostream_storage::migration::{MigratedTable, MigrationRow, MigrationSource, MigrationTarget};
-use nostream_storage::{LmdbBackend, PostgresBackend};
+use nostream_storage::{LmdbBackend, PostgresBackend, StorageError};
 use sha2::{Digest, Sha256};
 
 use crate::config::CommandOutput;
@@ -1362,9 +1362,13 @@ async fn open_target(root: &Path, target: &Path) -> Result<LmdbBackend, CliError
 
 /// Opens the store a verify reads, read-only and creating nothing (R8).
 async fn open_existing_target(root: &Path, target: &Path) -> Result<LmdbBackend, CliError> {
-    LmdbBackend::open_existing(root)
-        .await
-        .map_err(|error| CliError::Migrate(operator_message(error.to_string(), root, target)))
+    LmdbBackend::open_existing(root).await.map_err(|error| {
+        let mut message = operator_message(error.to_string(), root, target);
+        if matches!(&error, StorageError::OutdatedStore { .. }) {
+            message.push_str("; to discard this target instead, start over on a fresh --target");
+        }
+        CliError::Migrate(message)
+    })
 }
 
 /// A failure of one table's read or write, naming the table so an operator knows which row
@@ -1911,6 +1915,7 @@ mod tests {
     /// Copies an environment's files into a directory of their own, so the copy is an inode no
     /// environment in this process has opened: heed registers an environment by its canonical
     /// path, and a second open of one path with different flags is refused.
+    #[cfg(target_os = "linux")]
     #[allow(clippy::expect_used)]
     fn copy_store(from: &Path, into: &Path) {
         #[cfg(unix)]
@@ -1930,6 +1935,7 @@ mod tests {
     /// An environment with no rows and a manifest that records it complete, both written where
     /// the command is not going to look: a test copies them to its target, so what the command
     /// opens there is an inode this process has never opened.
+    #[cfg(target_os = "linux")]
     #[allow(clippy::expect_used)]
     fn prepared_migration() -> tempfile::TempDir {
         let prepared = tempfile::tempdir().expect("a temporary directory");
@@ -1957,6 +1963,7 @@ mod tests {
     ///
     /// The step also asserts that it ran: both tests below would pass on an unswapped target, so
     /// a deleted `after_pin()` call would leave them green and the seam unguarded.
+    #[cfg(target_os = "linux")]
     #[allow(clippy::expect_used)]
     fn run_over_a_swap(verify: bool) -> (CommandOutput, String) {
         let prepared = prepared_migration();
