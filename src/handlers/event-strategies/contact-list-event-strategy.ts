@@ -21,6 +21,17 @@ export class ContactListEventStrategy implements IEventStrategy<Event, Promise<v
     logger('received contact list event: %o', event)
     try {
       const count = await this.eventRepository.upsert(event)
+
+      // `upsert` also writes nothing when a newer contact list is already stored, and the submitted id is then
+      // absent by design, so only the ban is checked here: anything else stays acknowledged as before.
+      if (!count && (await this.eventRepository.isEventBanned(event.id))) {
+        this.webSocket.emit(
+          WebSocketAdapterEvent.Message,
+          createEventCommandResult(event.id, false, 'blocked: this event has been banned by the relay'),
+        )
+        return
+      }
+
       this.webSocket.emit(
         WebSocketAdapterEvent.Message,
         createEventCommandResult(event.id, true, count ? '' : 'duplicate:'),

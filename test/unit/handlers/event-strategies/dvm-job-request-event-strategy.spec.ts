@@ -27,6 +27,8 @@ describe('DvmJobRequestEventStrategy', () => {
 
   let webSocketEmitStub: Sinon.SinonStub
   let eventRepositoryCreateStub: Sinon.SinonStub
+  let eventRepositoryIsEventBannedStub: Sinon.SinonStub
+  let eventRepositoryIsEventStoredStub: Sinon.SinonStub
   let dvmJobRepositoryCreateStub: Sinon.SinonStub
 
   let strategy: IEventStrategy<Event, Promise<void>>
@@ -42,8 +44,12 @@ describe('DvmJobRequestEventStrategy', () => {
     } as any
 
     eventRepositoryCreateStub = sandbox.stub()
+    eventRepositoryIsEventBannedStub = sandbox.stub().resolves(false)
+    eventRepositoryIsEventStoredStub = sandbox.stub().resolves(true)
     eventRepository = {
       create: eventRepositoryCreateStub,
+      isEventBanned: eventRepositoryIsEventBannedStub,
+      isEventStored: eventRepositoryIsEventStoredStub,
     } as any
 
     dvmJobRepositoryCreateStub = sandbox.stub()
@@ -102,6 +108,36 @@ describe('DvmJobRequestEventStrategy', () => {
         'event-id',
         true,
         'duplicate:',
+      ])
+      expect(dvmJobRepositoryCreateStub).not.to.have.been.called
+    })
+
+    it('refuses a banned job request instead of acknowledging a duplicate', async () => {
+      eventRepositoryCreateStub.resolves(0)
+      eventRepositoryIsEventBannedStub.resolves(true)
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'event-id',
+        false,
+        'blocked: this event has been banned by the relay',
+      ])
+      expect(dvmJobRepositoryCreateStub).not.to.have.been.called
+    })
+
+    it('does not acknowledge a job request that was neither stored nor banned as a duplicate', async () => {
+      eventRepositoryCreateStub.resolves(0)
+      eventRepositoryIsEventStoredStub.resolves(false)
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'event-id',
+        false,
+        'error: unable to store event',
       ])
       expect(dvmJobRepositoryCreateStub).not.to.have.been.called
     })
