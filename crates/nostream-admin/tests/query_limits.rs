@@ -525,6 +525,13 @@ async fn workers_marks_a_published_heartbeat_fresh_and_an_unpublished_row_stale(
         "no heartbeat was published for it"
     );
 
+    let membership = before_workers
+        .iter()
+        .find(|worker| worker["type"] == "membership-list")
+        .expect("a membership-list row");
+    assert_eq!(membership["monitored"], false);
+    assert_eq!(membership["stale"], false);
+
     let dvm = before_workers
         .iter()
         .find(|worker| worker["type"] == "dvm-orchestrator")
@@ -568,8 +575,12 @@ async fn workers_lists_only_the_registered_processes() {
         .iter()
         .filter_map(|worker| worker["type"].as_str())
         .collect();
-    assert_eq!(types, vec!["maintenance", "dvm-orchestrator"]);
-    assert_eq!(workers[1]["index"], "0");
+    assert_eq!(
+        types,
+        vec!["maintenance", "membership-list", "dvm-orchestrator"]
+    );
+    assert_eq!(workers[1]["monitored"], false);
+    assert_eq!(workers[2]["index"], "0");
     assert!(
         workers.iter().all(|worker| worker["stale"] == false),
         "no stale relay-monitor row when NIP-66 has no registered worker: {workers:?}"

@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::{AdminState, HEARTBEAT_TTL_SECONDS, WorkerHeartbeat, heartbeat_key};
 
-/// The worker types the capture never marks monitored (`UNMONITORED_WORKER_TYPES`).
-const UNMONITORED_WORKER_TYPES: [&str; 2] = ["worker", "dvm-orchestrator"];
+/// The worker types without a per-worker heartbeat (`UNMONITORED_WORKER_TYPES`).
+const UNMONITORED_WORKER_TYPES: [&str; 3] = ["worker", "membership-list", "dvm-orchestrator"];
 
 /// One configured worker (`AdminOpsConfiguredWorker`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,17 +47,26 @@ pub fn is_monitored(worker_type: &str) -> bool {
 }
 
 /// The workers the daemon registers (`crates/nostreamd/src/workers.rs::spawn_workers`):
-/// `maintenance`, plus one `dvm-orchestrator` per configured `dvm.workers` entry.
+/// `maintenance`, `membership-list`, and one `dvm-orchestrator` per configured `dvm.workers`
+/// entry.
 ///
 /// The rewrite forks no per-thread client workers (`WORKER_COUNT` selects tokio runtime threads)
 /// and does not yet register `relay-monitor` (issue #865).
 pub fn list_configured_workers(settings: &Settings) -> Vec<ConfiguredWorker> {
-    let mut workers = vec![ConfiguredWorker {
-        worker_type: "maintenance".to_owned(),
-        index: None,
-        enabled: true,
-        label: "Maintenance".to_owned(),
-    }];
+    let mut workers = vec![
+        ConfiguredWorker {
+            worker_type: "maintenance".to_owned(),
+            index: None,
+            enabled: true,
+            label: "Maintenance".to_owned(),
+        },
+        ConfiguredWorker {
+            worker_type: "membership-list".to_owned(),
+            index: None,
+            enabled: true,
+            label: "Membership list".to_owned(),
+        },
+    ];
 
     let dvm_workers = settings
         .dvm
@@ -154,25 +163,29 @@ mod tests {
 
     #[test]
     fn the_configured_rows_are_the_captures() {
-        let mut settings = settings();
+        let mut value: serde_yaml::Value = serde_yaml::to_value(settings()).unwrap();
+        value = nostream_config::path::set_by_path(
+            &value,
+            "nip66.enabled",
+            serde_yaml::Value::Bool(true),
+        )
+        .unwrap();
+        value = nostream_config::path::set_by_path(
+            &value,
+            "dvm.workers",
+            serde_yaml::from_str("- command: echo").unwrap(),
+        )
+        .unwrap();
+        let mut settings: Settings = serde_yaml::from_value(value).unwrap();
         settings.workers = Some(nostream_config::settings::Worker { count: 2 });
-        if let Some(nip66) = settings.nip66.as_mut() {
-            nip66.enabled = true;
-        }
-        settings.dvm = Some(nostream_config::settings::Dvm {
-            workers: Some(vec![nostream_config::settings::DvmWorker {
-                command: "echo".to_owned(),
-                args: None,
-                kinds: None,
-                timeout_ms: None,
-            }]),
-        });
         let configured = list_configured_workers(&settings);
-        assert_eq!(configured.len(), 2);
+        assert_eq!(configured.len(), 3);
         assert_eq!(configured[0].worker_type, "maintenance");
-        assert_eq!(configured[1].worker_type, "dvm-orchestrator");
-        assert_eq!(configured[1].index.as_deref(), Some("0"));
+        assert_eq!(configured[1].worker_type, "membership-list");
+        assert_eq!(configured[2].worker_type, "dvm-orchestrator");
+        assert_eq!(configured[2].index.as_deref(), Some("0"));
         assert!(!is_monitored("worker"));
+        assert!(!is_monitored("membership-list"));
         assert!(!is_monitored("dvm-orchestrator"));
         assert!(is_monitored("maintenance"));
     }
