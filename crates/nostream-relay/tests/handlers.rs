@@ -1,10 +1,10 @@
 //! The five handlers over a real socket. Carries the behaviour of
 //! `test/unit/handlers/event-message-handler.spec.ts` (200 cases),
 //! `subscribe-message-handler.spec.ts` (58), `count-message-handler.spec.ts` (10),
-//! `auth-message-handler.spec.ts` (12) and `unsubscribe-message-handler.spec.ts` (1). One
-//! exception, `a_close_during_the_invite_mint_leaves_the_event_but_not_the_read`,
-//! drives the two handlers directly so its `CLOSE` is ordered against a held mint by
-//! program order, not a timer.
+//! `auth-message-handler.spec.ts` (12) and `unsubscribe-message-handler.spec.ts` (1). Two
+//! exceptions, `a_close_aborts_an_in_flight_read_without_a_frame` and
+//! `a_close_during_the_invite_mint_leaves_the_event_but_not_the_read`, drive the handlers
+//! directly so their `CLOSE` is ordered by program order, not a timer.
 //!
 //! Every assertion is a frame as received, byte for byte, which is what makes these a port
 //! rather than an approximation. The EVENT pipeline's reason strings are pinned one test per
@@ -1601,29 +1601,103 @@ async fn eose_hints_send_auth_without_finish_when_a_match_was_withheld() {
 
 #[tokio::test]
 async fn a_close_aborts_an_in_flight_read_without_a_frame() {
-    let stored = signed_event(&CLIENT_SECRET, 1, vec![], "stored", NOW_SECS);
     let fixture = Fixture::new(settings());
     let gate = fixture.events.gate_reads();
-    fixture.seed_event(stored).await;
+    fixture
+        .seed_event(signed_event(&CLIENT_SECRET, 1, vec![], "stored", NOW_SECS))
+        .await;
 
-    let server = start(fixture).await;
-    let (mut client, _challenge) = server.connect().await;
+    let (sink, mut frames) = FrameSink::channel(1024 * 1024, None);
+    let connection = Arc::new(Connection::new(
+        "127.0.0.1".to_owned(),
+        nostream_core::nip42::Nip42Session::with_challenge("challenge", 0),
+        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
+    ));
+    let context = Arc::new(fixture.context(
+        Arc::new(TestClock::new(NOW_MS)),
+        relay_keys(),
+        Arc::clone(&connection),
+        sink,
+    ));
+    let filters = vec![Filter {
+        kinds: Some(vec![nostream_core::Kind(1)]),
+        ..Default::default()
+    }];
 
-    client.send(r#"["REQ","s1",{"kinds":[1]}]"#).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    client.send(r#"["CLOSE","s1"]"#).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The seam runs the REQ's prefix on this task, so the subscription and its read are
+    // registered before the read is spawned.
+    let reading = tokio::spawn(
+        nostream_relay::handlers::subscribe::begin(
+            SubscribeMessage {
+                subscription_id: "s1".to_owned(),
+                filters: filters.clone(),
+            },
+            &context,
+        )
+        .expect("the REQ registers its subscription"),
+    );
+
+    // The read reaches the gate before the CLOSE, which is the window the old timer stood in
+    // for.
+    for _ in 0..100 {
+        if fixture.events.reads() == 1 {
+            break;
+        }
+
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(fixture.events.reads(), 1, "the read reached the gate");
+    assert!(connection.read_in_flight("s1"), "the read is in flight");
+
+    nostream_relay::handlers::unsubscribe::handle(
+        UnsubscribeMessage {
+            subscription_id: "s1".to_owned(),
+        },
+        &context,
+    );
+
+    // `unsubscribe::handle` is synchronous and ran on this task, so the abort precedes the
+    // release below; a delayed abort leaves the read registered here.
+    assert!(
+        !connection.read_in_flight("s1"),
+        "the abort precedes the release of the read"
+    );
+
+    gate.add_permits(1);
+    reading
+        .await
+        .expect("the read finishes once the gate is released");
 
     // Nothing was emitted for the aborted read: no EVENT and no EOSE.
-    assert!(client.next_message().await.is_none());
+    assert!(
+        frames.try_recv().is_err(),
+        "a closed subscription streams nothing"
+    );
 
     // The subscription is gone, so a fresh REQ under the same id is not a duplicate.
-    gate.add_permits(4);
-    client.send(r#"["REQ","s1",{"kinds":[1]}]"#).await;
-    let frames = client.read_until_eose().await;
+    let second = nostream_relay::handlers::subscribe::begin(
+        SubscribeMessage {
+            subscription_id: "s1".to_owned(),
+            filters,
+        },
+        &context,
+    )
+    .expect("the REQ after the CLOSE registers a fresh subscription");
+    gate.add_permits(1);
+    second.await;
 
-    assert_eq!(frames.len(), 2, "{frames:?}");
-    assert_eq!(frames[1], r#"["EOSE","s1"]"#);
+    let mut sent = Vec::new();
+    while let Ok(frame) = frames.try_recv() {
+        sent.push(frame);
+    }
+
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent[0].starts_with(r#"["EVENT","s1","#),
+        "the fresh REQ streams its stored event: {sent:?}"
+    );
+    assert_eq!(sent[1], r#"["EOSE","s1"]"#);
 }
 
 /// A `CLOSE` must not be handled ahead of the `REQ` it closes.
@@ -1778,7 +1852,7 @@ async fn an_invite_request_mints_one_kind_28935_event_before_eose() {
 async fn a_close_during_the_invite_mint_leaves_the_event_but_not_the_read() {
     // The `CLOSE` is a direct handler call: `unsubscribe::handle` is synchronous, so in this
     // task the abort is a program-order predecessor of the gate release. A `CLOSE` over a
-    // socket is covered by `a_close_aborts_an_in_flight_read_without_a_frame` and `wire_parity`;
+    // socket is covered by `a_close_leaves_the_other_subscriptions_untouched` and `wire_parity`;
     // after #978, `CLOSE` is a prefix running on the connection loop, so a wire test's timer
     // could only say whether 50 ms was long enough, never whether the prefix ran.
     let mut settings = settings();
@@ -1850,8 +1924,11 @@ async fn a_close_during_the_invite_mint_leaves_the_event_but_not_the_read() {
     );
 
     // Nothing between the abort above and the release below suspends, so a read still
-    // registered here means the `unsubscribe::handle` call was dropped or moved behind this
-    // assertion; whether the cancellation reaches the read is what the frames below decide.
+    // registered here means either the `unsubscribe::handle` call was dropped or moved behind
+    // this assertion, or `abort_read` returned without removing the entry. The frames below
+    // decide whether the stored read streams; they cannot tell a cancellation that reached the
+    // read from the watch closing when the aborted entry's sender drops, which `fetch_and_send`
+    // also treats as cancelled.
     assert!(
         !connection.read_in_flight("invite"),
         "the abort precedes the release of the mint"

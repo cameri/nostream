@@ -41,12 +41,15 @@
 //! admission depends on it; an address's entry is removed when its last socket drops.
 //!
 //! **A refusal is stored as one byte**, and [`Refusal`] owns both ends of it: [`Refusal`]'s
-//! `word` encodes a variant exhaustively and `from_word` decodes every byte, so the byte's
-//! meaning cannot drift from the enum. The type names its own "nothing refused" case,
-//! [`Refusal::None`], as byte `0` — the value the first-cause-wins latch compares against —
-//! instead of hiding it in an `Option`. A new cause is then a compile error at the encoder
-//! and at every reader that matches, rather than a word that silently reads as "no refusal";
-//! the rule is on [`Refusal`] itself and the trap beside the decode.
+//! `word` encodes a variant exhaustively, so a new cause is a compile error at the encoder
+//! and at every reader that matches rather than a word that silently reads as "no refusal",
+//! and `from_word` decodes every byte the enum names and traps on the rest. The bytes
+//! themselves — `0` no refusal, `1` frame queue full, `2` frame memory budget exhausted — and
+//! their agreement with the discriminants and `word`'s arms are held by
+//! `every_refusal_word_is_pinned_to_its_byte`, not by the compiler. The type names its own
+//! "nothing refused" case, [`Refusal::None`], as byte `0` — the value the first-cause-wins
+//! latch compares against — instead of hiding it in an `Option`; the rule is on [`Refusal`]
+//! itself and the trap beside the decode.
 
 use std::collections::HashMap;
 use std::future::Future;
