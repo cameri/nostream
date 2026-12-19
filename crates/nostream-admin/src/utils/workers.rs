@@ -46,43 +46,18 @@ pub fn is_monitored(worker_type: &str) -> bool {
     !UNMONITORED_WORKER_TYPES.contains(&worker_type)
 }
 
-/// `listConfiguredWorkers`: `WORKER_COUNT` → `workers.count` → the CPU count, then one row per
-/// client worker, `maintenance`, `relay-monitor` when NIP-66 is on, and one per DVM worker.
-pub fn list_configured_workers(
-    settings: &Settings,
-    worker_count_override: Option<u32>,
-    cpu_count: u32,
-) -> Vec<ConfiguredWorker> {
-    let configured_count = settings.workers.as_ref().map(|workers| workers.count);
-    let worker_count = worker_count_override
-        .or(configured_count)
-        .unwrap_or(cpu_count);
-
-    let mut workers = Vec::new();
-    for index in 0..worker_count {
-        workers.push(ConfiguredWorker {
-            worker_type: "worker".to_owned(),
-            index: Some(index.to_string()),
-            enabled: true,
-            label: format!("Client worker {index}"),
-        });
-    }
-
-    workers.push(ConfiguredWorker {
+/// The workers the daemon registers (`crates/nostreamd/src/workers.rs::spawn_workers`):
+/// `maintenance`, plus one `dvm-orchestrator` per configured `dvm.workers` entry.
+///
+/// The rewrite forks no per-thread client workers (`WORKER_COUNT` selects tokio runtime threads)
+/// and does not yet register `relay-monitor` (issue #865).
+pub fn list_configured_workers(settings: &Settings) -> Vec<ConfiguredWorker> {
+    let mut workers = vec![ConfiguredWorker {
         worker_type: "maintenance".to_owned(),
         index: None,
         enabled: true,
         label: "Maintenance".to_owned(),
-    });
-
-    if settings.nip66.as_ref().is_some_and(|nip66| nip66.enabled) {
-        workers.push(ConfiguredWorker {
-            worker_type: "relay-monitor".to_owned(),
-            index: None,
-            enabled: true,
-            label: "Relay monitor (NIP-66)".to_owned(),
-        });
-    }
+    }];
 
     let dvm_workers = settings
         .dvm
@@ -149,10 +124,7 @@ pub fn merge_worker_rows(
 
 /// The configured rows merged with the heartbeats the process has published.
 pub fn rows(state: &AdminState, settings: &Settings) -> Vec<WorkerRow> {
-    let cpu_count = std::thread::available_parallelism()
-        .map(|count| u32::try_from(count.get()).unwrap_or(1))
-        .unwrap_or(1);
-    let configured = list_configured_workers(settings, state.worker_count_override(), cpu_count);
+    let configured = list_configured_workers(settings);
     merge_worker_rows(configured, state.heartbeats(), state.clock().now_ms())
 }
 
@@ -184,11 +156,22 @@ mod tests {
     fn the_configured_rows_are_the_captures() {
         let mut settings = settings();
         settings.workers = Some(nostream_config::settings::Worker { count: 2 });
-        let configured = list_configured_workers(&settings, None, 8);
-        assert_eq!(configured.len(), 3);
-        assert_eq!(configured[0].label, "Client worker 0");
-        assert_eq!(configured[1].index.as_deref(), Some("1"));
-        assert_eq!(configured[2].worker_type, "maintenance");
+        if let Some(nip66) = settings.nip66.as_mut() {
+            nip66.enabled = true;
+        }
+        settings.dvm = Some(nostream_config::settings::Dvm {
+            workers: Some(vec![nostream_config::settings::DvmWorker {
+                command: "echo".to_owned(),
+                args: None,
+                kinds: None,
+                timeout_ms: None,
+            }]),
+        });
+        let configured = list_configured_workers(&settings);
+        assert_eq!(configured.len(), 2);
+        assert_eq!(configured[0].worker_type, "maintenance");
+        assert_eq!(configured[1].worker_type, "dvm-orchestrator");
+        assert_eq!(configured[1].index.as_deref(), Some("0"));
         assert!(!is_monitored("worker"));
         assert!(!is_monitored("dvm-orchestrator"));
         assert!(is_monitored("maintenance"));
