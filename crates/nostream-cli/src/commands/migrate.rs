@@ -1,7 +1,7 @@
 //! `migrate pg-to-lmdb`: the copy of the Postgres store into an LMDB one.
 //!
 //! The seam is `nostream_storage::migration` — a paged read of each source table and an exact
-//! write of each row, neither of which the nine repository traits can express. This module owns
+//! write of each row, neither of which the ten repository traits can express. This module owns
 //! what the seam's caller owns: the manifest, the checksum, resume, the verification pass and
 //! the run's own measurement (`docs/rewrite/decisions/0013-pg-to-lmdb-migration.md`).
 //!
@@ -33,7 +33,7 @@ use crate::error::CliError;
 const MANIFEST_FILE: &str = "migration-manifest.json";
 
 /// The manifest format this tool writes.
-const MANIFEST_FORMAT: u32 = 2;
+const MANIFEST_FORMAT: u32 = 3;
 
 /// The options one run carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,7 +362,7 @@ pub async fn migrate_with(
 }
 
 /// The verification pass: fold each table in the store the way the copy folded it, and compare
-/// the nine entries with the manifest.
+/// the ten entries with the manifest.
 ///
 /// Every table is paged to its end, so a table longer than one page is read rather than cut at
 /// its first. The pass writes nothing to the store and never opens the source; it proves the
@@ -699,7 +699,7 @@ fn read_manifest(root: &Path, target: &Path) -> Result<Option<Manifest>, CliErro
         ))));
     }
 
-    // A manifest is this tool's only when it describes all nine tables and the two it leaves
+    // A manifest is this tool's only when it describes all ten tables and the two it leaves
     // alone. `Manifest::get` answers an empty entry for a table the file does not name, so a
     // partial file would restart every table at `rows: 0` over a store of unknown contents and
     // skip R7's refusal entirely.
@@ -712,7 +712,7 @@ fn read_manifest(root: &Path, target: &Path) -> Result<Option<Manifest>, CliErro
         let missing: Vec<&str> = expected.difference(&named).copied().collect();
         let unknown: Vec<&str> = named.difference(&expected).copied().collect();
         return Err(CliError::Migrate(shown(format!(
-            "{}: the manifest does not name this tool's nine tables (missing: {}; unknown: {})",
+            "{}: the manifest does not name this tool's ten tables (missing: {}; unknown: {})",
             path.display(),
             named_list(&missing),
             named_list(&unknown)
@@ -2008,7 +2008,7 @@ mod tests {
         let (output, text) = run_over_a_swap(true);
         assert_eq!(output.exit_code, 0, "got:\n{text}");
         assert!(
-            text.contains("Verified 9 tables"),
+            text.contains("Verified 10 tables"),
             "the arm read the store its pin names, got:\n{text}"
         );
     }
@@ -2021,7 +2021,7 @@ mod tests {
         let (output, text) = run_over_a_swap(false);
         assert_eq!(output.exit_code, 0, "got:\n{text}");
         assert!(
-            text.contains("Verified 9 tables"),
+            text.contains("Verified 10 tables"),
             "the arm read the store its pin names, got:\n{text}"
         );
     }

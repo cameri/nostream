@@ -34,7 +34,8 @@ use nostream_storage::repositories::{
     EventRepository, InviteCode, InviteCodeRepository, Invoice, InvoicePurpose, InvoiceRepository,
     InvoiceStatus, InvoiceUnit, NewReport, Nip05Verification, Nip05VerificationRepository,
     NotificationDeliveryLogRepository, NotificationDeliveryStatus, NotificationTargetType,
-    OutboxMessage, OutboxStatus, Report, ReportRepository, ReportType, StorageFuture, User,
+    OutboxMessage, OutboxStatus, PeeringPayment, PeeringPaymentDirection, PeeringPaymentRepository,
+    PeeringPaymentStatus, Report, ReportRepository, ReportType, StorageFuture, User,
     UserRepository, collect_records,
 };
 
@@ -187,6 +188,37 @@ fn delivery_log(seed: u8) -> DeliveryLogEntry {
     }
 }
 
+/// Three rows across the seller/buyer split and statuses the sweep index distinguishes.
+fn peering_payment(seed: u8) -> PeeringPayment {
+    let buy = seed == 2;
+    let renewal = seed == 3;
+    PeeringPayment {
+        peer_pubkey: pubkey(40 + seed),
+        direction: if buy {
+            PeeringPaymentDirection::Buy
+        } else {
+            PeeringPaymentDirection::Sell
+        },
+        status: if renewal {
+            PeeringPaymentStatus::RenewalPending
+        } else {
+            PeeringPaymentStatus::Active
+        },
+        current_invoice_id: Some(format!("payment-invoice-{seed}")),
+        renewal_invoice_id: renewal.then(|| format!("renewal-invoice-{seed}")),
+        period_start: Some(at(200)),
+        period_end: Some(at(300 + i64::from(seed) * 10)),
+        term_amount_msats: Some(21_000),
+        term_period_seconds: Some(2_592_000),
+        last_settled_invoice_id: Some(format!("settled-invoice-{seed}")),
+        last_settled_at: Some(at(210)),
+        last_checked_at: Some(at(220)),
+        last_error: None,
+        created_at: at(i64::from(seed)),
+        updated_at: at(230),
+    }
+}
+
 fn report(seed: u8) -> Report {
     Report {
         id: i32::from(seed),
@@ -226,6 +258,7 @@ fn source_rows() -> Vec<MigrationRow> {
         rows.push(MigrationRow::Nip05Verification(nip05(seed)));
         rows.push(MigrationRow::DeliveryLogEntry(delivery_log(seed)));
         rows.push(MigrationRow::OutboxMessage(outbox(seed)));
+        rows.push(MigrationRow::PeeringPayment(peering_payment(seed)));
         rows.push(MigrationRow::Report(report(seed)));
         rows.push(MigrationRow::User(user(seed)));
     }
@@ -372,11 +405,11 @@ fn manifest_bytes(directory: &std::path::Path) -> Vec<u8> {
     std::fs::read(directory.join("migration-manifest.json")).expect("the manifest is written")
 }
 
-/// The manifest of the shape R6 writes: nine entries carrying `rows: 0`, a defaulted
+/// The manifest of the shape R6 writes: ten entries carrying `rows: 0`, a defaulted
 /// `source_rows`, the zero checksum, `after: ""`, and `complete` as the caller asks.
 fn write_manifest_fixture(directory: &std::path::Path, complete: bool) {
     let manifest = json!({
-        "format": 2,
+        "format": 3,
         "not_migrated": MigratedTable::NOT_MIGRATED,
         "tables": MigratedTable::ALL
             .iter()
@@ -474,7 +507,7 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
     assert_eq!(output.exit_code, 0);
 
     let written = manifest(directory.path());
-    assert_eq!(written["format"], 2);
+    assert_eq!(written["format"], 3);
     assert_eq!(
         written["not_migrated"],
         json!(["event_tags", "user_subscriptions"])
@@ -482,7 +515,7 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
     let tables = written["tables"]
         .as_object()
         .expect("the manifest names tables");
-    assert_eq!(tables.len(), 9, "one entry per migrated table");
+    assert_eq!(tables.len(), 10, "one entry per migrated table");
     for table in MigratedTable::ALL {
         let entry = &tables[table.name()];
         assert_eq!(entry["rows"], 3, "{} rows", table.name());
@@ -577,6 +610,21 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
         vec![delivery_log(1).id, delivery_log(2).id, delivery_log(3).id]
     );
 
+    assert_eq!(
+        PeeringPaymentRepository::find_by_peer(&target, &peering_payment(1).peer_pubkey)
+            .await
+            .expect("the peering payment reads")
+            .expect("the seller payment is stored"),
+        peering_payment(1)
+    );
+    assert_eq!(
+        PeeringPaymentRepository::find_due_for_renewal(&target, at(400), 10, None)
+            .await
+            .expect("the peering sweep reads"),
+        vec![peering_payment(1), peering_payment(3)],
+        "the migrated sweep index answers the same page as the rows"
+    );
+
     // The second run: a source that would answer rows and counts its calls.
     let counting = StubSource::new(Vec::new());
     let before = manifest_bytes(directory.path());
@@ -624,7 +672,7 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
     );
     assert_eq!(
         output_text(out),
-        "Verified 9 tables, 27 rows: the store matches the manifest, and the copy read every \
+        "Verified 10 tables, 30 rows: the store matches the manifest, and the copy read every \
          source row\n",
         "the second run verified rather than short-circuiting"
     );
@@ -683,38 +731,39 @@ async fn a_copy_over_two_tables_prints_progress_before_the_closing_lines() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines.len(),
-        15,
-        "eleven progress lines and then the four closing lines"
+        16,
+        "twelve progress lines and then the four closing lines"
     );
     assert_eq!(lines[0], format!("dvm_jobs: 1/2 rows, after {j1}"));
     assert_eq!(lines[1], format!("dvm_jobs: 2/2 rows, after {j2}"));
     assert_eq!(lines[2], format!("events: 1/2 rows, after {e1}"));
     assert_eq!(lines[3], format!("events: 2/2 rows, after {e2}"));
     assert_eq!(
-        &lines[4..11],
+        &lines[4..12],
         &[
             "invite_codes: 0/0 rows, after none",
             "invoices: 0/0 rows, after none",
             "nip05_verifications: 0/0 rows, after none",
             "notification_delivery_log: 0/0 rows, after none",
             "notification_outbox: 0/0 rows, after none",
+            "peering_payments: 0/0 rows, after none",
             "reports: 0/0 rows, after none",
             "users: 0/0 rows, after none",
         ],
-        "the seven empty tables each report once"
+        "the eight empty tables each report once"
     );
     assert!(
-        lines[11].starts_with("Migrated 4 rows in ") && lines[11].ends_with(" ms"),
-        "{}",
-        lines[11]
-    );
-    assert!(
-        lines[12].starts_with("Events throughput: ") && lines[12].ends_with(" events/s"),
+        lines[12].starts_with("Migrated 4 rows in ") && lines[12].ends_with(" ms"),
         "{}",
         lines[12]
     );
+    assert!(
+        lines[13].starts_with("Events throughput: ") && lines[13].ends_with(" events/s"),
+        "{}",
+        lines[13]
+    );
     assert_eq!(
-        lines[13],
+        lines[14],
         format!(
             "Store: {}",
             std::fs::canonicalize(directory.path().join("lmdb"))
@@ -722,7 +771,7 @@ async fn a_copy_over_two_tables_prints_progress_before_the_closing_lines() {
                 .display()
         )
     );
-    assert_eq!(lines[14], "Migration total: 4 rows (4 this run)");
+    assert_eq!(lines[15], "Migration total: 4 rows (4 this run)");
     assert!(
         !text.lines().any(|line| line.starts_with("Resuming ")),
         "a fresh run resumes nothing"
@@ -777,21 +826,21 @@ async fn an_invite_code_cursor_is_never_printed() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines.len(),
-        22,
-        "eighteen progress lines and then the four closing lines"
+        24,
+        "twenty progress lines and then the four closing lines"
     );
     assert!(
-        lines[18].starts_with("Migrated 27 rows in "),
+        lines[20].starts_with("Migrated 30 rows in "),
         "{}",
         lines[18]
     );
     assert!(
-        lines[19].starts_with("Events throughput: "),
+        lines[21].starts_with("Events throughput: "),
         "{}",
         lines[19]
     );
-    assert!(lines[20].starts_with("Store: "), "{}", lines[20]);
-    assert_eq!(lines[21], "Migration total: 27 rows (27 this run)");
+    assert!(lines[22].starts_with("Store: "), "{}", lines[20]);
+    assert_eq!(lines[23], "Migration total: 30 rows (30 this run)");
 
     assert_eq!(
         manifest(directory.path())["tables"]["invite_codes"]["after"],
@@ -840,8 +889,8 @@ async fn a_resumed_invite_code_table_redacts_its_resumed_cursor() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines.len(),
-        18,
-        "a resume line, thirteen progress lines and the four closing lines"
+        20,
+        "a resume line, fifteen progress lines and the four closing lines"
     );
     assert_eq!(
         lines[0], "Resuming invite_codes from 1/3 rows, after redacted",
@@ -864,18 +913,18 @@ async fn a_resumed_invite_code_table_redacts_its_resumed_cursor() {
         "no invite code, and no prefix of one, reached the output"
     );
     assert!(
-        lines[14].starts_with("Migrated 20 rows in "),
+        lines[16].starts_with("Migrated 23 rows in "),
         "{}",
-        lines[14]
+        lines[16]
     );
     assert!(
-        lines[15].starts_with("Events throughput: "),
+        lines[17].starts_with("Events throughput: "),
         "{}",
-        lines[15]
+        lines[17]
     );
-    assert!(lines[16].starts_with("Store: "), "{}", lines[16]);
+    assert!(lines[18].starts_with("Store: "), "{}", lines[18]);
     assert_eq!(
-        lines[17], "Migration total: 24 rows (20 this run)",
+        lines[19], "Migration total: 27 rows (23 this run)",
         "the total includes events' 3 rows, which this run never visited"
     );
     assert_eq!(
@@ -986,7 +1035,7 @@ async fn an_interrupted_run_resumes_to_the_clean_run_manifest() {
     );
     assert_eq!(
         text.lines().last(),
-        Some("Migration total: 27 rows (26 this run)"),
+        Some("Migration total: 30 rows (29 this run)"),
         "the total is the manifest's, beside this run's, and ends the stream"
     );
 }
@@ -1096,7 +1145,7 @@ async fn verify_accepts_the_runs_own_target_and_rejects_a_changed_row() {
         .await
         .expect("the verify runs");
     assert_eq!(output.exit_code, 0);
-    assert!(output_text(out).contains("Verified 9 tables"));
+    assert!(output_text(out).contains("Verified 10 tables"));
 
     // A same-length content change under the same key: the count cannot move.
     let mut changed = event_record(1, "hello");
@@ -1418,13 +1467,13 @@ async fn a_crash_between_the_first_batch_and_the_manifest_write_resumes_to_the_c
 
     let fresh = manifest_bytes(crashed.path());
     let fresh: Value = serde_json::from_slice(&fresh).expect("the fresh manifest is json");
-    assert_eq!(fresh["format"], 2);
+    assert_eq!(fresh["format"], 3);
     assert_eq!(
         fresh["not_migrated"],
         json!(["event_tags", "user_subscriptions"])
     );
     let tables = fresh["tables"].as_object().expect("the tables object");
-    assert_eq!(tables.len(), 9, "one entry per table");
+    assert_eq!(tables.len(), 10, "one entry per table");
     for entry in tables.values() {
         assert_eq!(entry["rows"], 0);
         assert_eq!(entry["checksum"], "0".repeat(64));
@@ -1904,7 +1953,7 @@ async fn a_manifest_of_another_format_is_refused_before_anything_is_written() {
     let message = error.to_string();
     assert!(message.contains("migration-manifest.json"), "{message}");
     assert!(message.contains("format 1"), "{message}");
-    assert!(message.contains("reads and writes 2"), "{message}");
+    assert!(message.contains("reads and writes 3"), "{message}");
     assert_eq!(source.calls().len(), 0, "nothing was read");
     assert_eq!(
         target
@@ -1969,7 +2018,7 @@ async fn an_old_manifest_without_a_source_count_is_refused_by_format() {
     let message = error.to_string();
     assert!(message.contains("migration-manifest.json"), "{message}");
     assert!(message.contains("format 1"), "{message}");
-    assert!(message.contains("reads and writes 2"), "{message}");
+    assert!(message.contains("reads and writes 3"), "{message}");
     assert!(
         !message.contains("source_rows"),
         "the refusal names the format, not a missing field: {message}"
@@ -1995,7 +2044,35 @@ async fn an_old_manifest_without_a_source_count_is_refused_by_format() {
     );
     let message = error.to_string();
     assert!(message.contains("format 1"), "{message}");
-    assert!(message.contains("reads and writes 2"), "{message}");
+    assert!(message.contains("reads and writes 3"), "{message}");
+}
+
+#[tokio::test]
+async fn a_format_2_manifest_is_refused_after_the_peering_payments_table_joined() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let manifest = directory.path().join("migration-manifest.json");
+    std::fs::write(
+        &manifest,
+        br#"{"format":2,"not_migrated":["event_tags","user_subscriptions"],"tables":{}}"#,
+    )
+    .expect("the fixture manifest is written");
+    let options = options(directory.path(), 1_000);
+    let error = migrate::migrate_with(
+        &StubSource::new(source_rows()),
+        &target,
+        &options.target,
+        &options,
+        &mut Vec::new(),
+    )
+    .await
+    .expect_err("format 2 is refused");
+    let message = error.to_string();
+    assert!(message.contains("format 2"), "{message}");
+    assert!(message.contains("reads and writes 3"), "{message}");
+    assert!(message.contains("fresh --target"), "{message}");
 }
 
 #[tokio::test]
@@ -2009,7 +2086,7 @@ async fn the_format_refusal_names_the_next_move() {
         .expect("the fixture manifest is written");
     let options = options(directory.path(), 1_000);
     let expected = format!(
-        "{}: manifest format 1 is not supported; this tool reads and writes 2; restart on a \
+        "{}: manifest format 1 is not supported; this tool reads and writes 3; restart on a \
          fresh --target",
         manifest.display()
     );
@@ -2032,7 +2109,7 @@ async fn the_format_refusal_names_the_next_move() {
 }
 
 #[tokio::test]
-async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
+async fn a_manifest_that_does_not_name_the_ten_tables_is_refused() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let target = LmdbBackend::open(directory.path())
         .await
@@ -2048,7 +2125,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
     );
     let manifest = directory.path().join("migration-manifest.json");
 
-    std::fs::write(&manifest, br#"{"format":2,"not_migrated":[],"tables":{}}"#)
+    std::fs::write(&manifest, br#"{"format":3,"not_migrated":[],"tables":{}}"#)
         .expect("the fixture manifest is written");
     let source = StubSource::new(source_rows());
     let error = migrate::migrate_with(
@@ -2061,7 +2138,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
     .await
     .expect_err("a manifest that names no tables is refused");
     let message = error.to_string();
-    assert!(message.contains("nine tables"), "got: {message}");
+    assert!(message.contains("ten tables"), "got: {message}");
     for table in MigratedTable::ALL {
         assert!(
             message.contains(table.name()),
@@ -2076,7 +2153,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
         "the seeded rows are untouched"
     );
 
-    // The nine tables, and a `not_migrated` that is not this tool's.
+    // The ten tables, and a `not_migrated` that is not this tool's.
     let mut tables = serde_json::Map::new();
     for table in MigratedTable::ALL {
         tables.insert(
@@ -2084,7 +2161,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
             json!({"rows": 0, "checksum": "0".repeat(64), "after": "", "complete": false}),
         );
     }
-    let fixture = json!({"format": 2, "not_migrated": ["event_tags"], "tables": tables});
+    let fixture = json!({"format": 3, "not_migrated": ["event_tags"], "tables": tables});
     std::fs::write(
         &manifest,
         serde_json::to_vec(&fixture).expect("the fixture serialises"),
@@ -2106,7 +2183,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
         "the seeded rows are untouched"
     );
 
-    // Nine names, one of them swapped for a name that is not a table. A check that counted the
+    // Ten names, one of them swapped for a name that is not a table. A check that counted the
     // entries would accept this, so the refusal has to be about which names they are.
     let mut tables = serde_json::Map::new();
     for table in MigratedTable::ALL.iter().skip(1) {
@@ -2120,7 +2197,7 @@ async fn a_manifest_that_does_not_name_the_nine_tables_is_refused() {
         json!({"rows": 0, "checksum": "0".repeat(64), "after": "", "complete": false}),
     );
     let fixture =
-        json!({"format": 2, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
+        json!({"format": 3, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
     std::fs::write(
         &manifest,
         serde_json::to_vec(&fixture).expect("the fixture serialises"),
@@ -2462,7 +2539,7 @@ fn a_manifest_that_records_progress_over_a_missing_store_is_refused() {
         (counts, complete)
     });
     for count in counts {
-        assert_eq!(count, 3, "nine tables at three rows");
+        assert_eq!(count, 3, "ten tables at three rows");
     }
     assert!(complete, "every table is complete");
 }
@@ -2595,7 +2672,7 @@ fn the_binary_verifies_a_store_this_process_wrote() {
     );
     assert_eq!(
         stdout.as_ref(),
-        "Verified 9 tables, 27 rows: the store matches the manifest, and the copy read every \
+        "Verified 10 tables, 30 rows: the store matches the manifest, and the copy read every \
          source row\n",
         "the verify names the claim it proves: {stdout}"
     );
@@ -2641,7 +2718,7 @@ async fn the_row_checksum_matches_an_independent_computation() {
 // ---------------------------------------------------------------------------------------
 
 // Asking about the store by its file tells a missing store from a present one, not a store the
-// run wrote from one that lost its tables: a `data.mdb` can be there with none of the nine
+// run wrote from one that lost its tables: a `data.mdb` can be there with none of the ten
 // tables in it, and the copy would then add the remaining rows to a table that never held the
 // ones the manifest counts, reporting success over a store missing them.
 #[tokio::test]
@@ -2661,7 +2738,7 @@ async fn a_manifest_that_counts_rows_over_a_store_without_them_is_refused() {
         tables.insert(table.name().to_owned(), entry);
     }
     let fixture =
-        json!({"format": 2, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
+        json!({"format": 3, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
     std::fs::write(
         directory.path().join("migration-manifest.json"),
         serde_json::to_vec(&fixture).expect("the fixture serialises"),
@@ -3347,7 +3424,7 @@ async fn a_verify_through_the_descriptor_reads_the_pinned_store() {
 
     assert_eq!(output.exit_code, 0);
     assert!(
-        output_text(out).contains("Verified 9 tables"),
+        output_text(out).contains("Verified 10 tables"),
         "the verify read the manifest through the descriptor"
     );
 }

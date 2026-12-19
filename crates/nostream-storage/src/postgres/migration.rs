@@ -16,6 +16,7 @@ use sqlx::postgres::PgRow;
 use super::invoices::INVOICE_COLUMNS;
 use super::metadata::{DVM_COLUMNS, INVITE_COLUMNS, NIP05_COLUMNS, REPORT_COLUMNS};
 use super::notifications::{DELIVERY_LOG_COLUMNS, OUTBOX_COLUMNS};
+use super::peering_payments::PEERING_PAYMENT_COLUMNS;
 use super::sql::EVENT_COLUMNS;
 use super::{Arg, Args, EventQuery, PostgresBackend, rows};
 use crate::error::StorageError;
@@ -81,6 +82,7 @@ fn count_statement(table: MigratedTable) -> String {
 /// | `nip05_verifications` | `pubkey` | `bytea` |
 /// | `notification_delivery_log` | `id` | `uuid` |
 /// | `notification_outbox` | `id` | `uuid` |
+/// | `peering_payments` | `peer_pubkey, direction` | composite `bytea` + `text` |
 /// | `reports` | `id` | `serial` (`i32`) |
 /// | `users` | `pubkey` | `bytea` |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +96,9 @@ enum Cursor {
     /// `reports.id`: the row's key is [`crate::migration::MigrationRow::key`]'s flip-signed
     /// `i32`, which the column holds unflipped.
     Int32Key,
+    /// `peering_payments`: the row's key is `peer_pubkey ‖ direction`; the cursor compares the
+    /// two columns in that order.
+    PeeringPayment,
 }
 
 /// `SELECT <columns> FROM <table> [WHERE <key> > $1] ORDER BY <key> LIMIT $n`.
@@ -114,6 +119,11 @@ fn statement(
         MigratedTable::Nip05Verifications => (NIP05_COLUMNS, "pubkey", Cursor::Bytes),
         MigratedTable::NotificationDeliveryLog => (DELIVERY_LOG_COLUMNS, "id", Cursor::Uuid),
         MigratedTable::NotificationOutbox => (OUTBOX_COLUMNS, "id", Cursor::Uuid),
+        MigratedTable::PeeringPayments => (
+            PEERING_PAYMENT_COLUMNS,
+            "peer_pubkey, direction",
+            Cursor::PeeringPayment,
+        ),
         MigratedTable::Reports => (REPORT_COLUMNS, "id", Cursor::Int32Key),
         MigratedTable::Users => (USER_COLUMNS, "pubkey", Cursor::Bytes),
     };
@@ -142,6 +152,15 @@ fn statement(
                 Cursor::Int32Key => {
                     let slot = args.push(Arg::Int(int32_key(table, after)?));
                     format!("{key} > {slot}")
+                }
+                Cursor::PeeringPayment => {
+                    let (peer, direction) = peering_payment_key(table, after)?;
+                    let peer_slot = args.push(Arg::Bytes(peer.as_bytes().to_vec()));
+                    let direction_slot = args.push(Arg::Text(direction.as_str().to_owned()));
+                    format!(
+                        "(peer_pubkey > {peer_slot} OR \
+                         (peer_pubkey = {peer_slot} AND direction > {direction_slot}))"
+                    )
                 }
             };
             format!(" WHERE {comparison}")
@@ -181,6 +200,24 @@ fn int32_key(table: MigratedTable, after: &[u8]) -> Result<i32, StorageError> {
     })
 }
 
+/// One cursor as the `(peer_pubkey, direction)` pair `peering_payments` holds.
+fn peering_payment_key(
+    table: MigratedTable,
+    after: &[u8],
+) -> Result<
+    (
+        nostream_core::Pubkey,
+        crate::repositories::PeeringPaymentDirection,
+    ),
+    StorageError,
+> {
+    crate::keys::peering_payment_key_parts(after).ok_or_else(|| StorageError::InvalidRow {
+        table: table.name(),
+        column: "key",
+        value: format!("{} bytes are not a peering_payments key", after.len()),
+    })
+}
+
 /// One page of rows, through the decoder the backend already has for that table.
 fn decode(table: MigratedTable, rows: &[PgRow]) -> Result<Vec<MigrationRow>, StorageError> {
     match table {
@@ -211,6 +248,10 @@ fn decode(table: MigratedTable, rows: &[PgRow]) -> Result<Vec<MigrationRow>, Sto
         MigratedTable::NotificationOutbox => rows
             .iter()
             .map(|row| rows::outbox_message(row).map(MigrationRow::OutboxMessage))
+            .collect(),
+        MigratedTable::PeeringPayments => rows
+            .iter()
+            .map(|row| rows::peering_payment(row).map(MigrationRow::PeeringPayment))
             .collect(),
         MigratedTable::Reports => rows
             .iter()
@@ -312,6 +353,24 @@ mod tests {
         assert!(sql(MigratedTable::DvmJobs, Some(&[0; 32])).contains("id > $1"));
         assert!(sql(MigratedTable::InviteCodes, Some(b"code-1")).contains("code > $1"));
         assert!(sql(MigratedTable::Reports, Some(&[0x80, 0x00, 0x00, 0x02])).contains("id > $1"));
+    }
+
+    #[test]
+    fn a_peering_payments_cursor_compares_both_columns() {
+        use crate::repositories::PeeringPaymentDirection;
+        use nostream_core::Pubkey;
+
+        let key = crate::keys::peering_payment_key(
+            &Pubkey::from_byte_array([7; 32]),
+            PeeringPaymentDirection::Sell,
+        );
+        let text = sql(MigratedTable::PeeringPayments, Some(&key));
+        assert!(
+            text.contains("(peer_pubkey > $1 OR (peer_pubkey = $1 AND direction > $2))"),
+            "{text}"
+        );
+        assert!(text.contains("ORDER BY peer_pubkey, direction"), "{text}");
+        assert!(statement(MigratedTable::PeeringPayments, Some(&[7; 32]), 2).is_err());
     }
 
     #[test]

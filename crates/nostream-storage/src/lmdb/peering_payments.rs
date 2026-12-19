@@ -21,23 +21,11 @@ use crate::repositories::{
 };
 
 const SELL: u8 = 0;
-const BUY: u8 = 1;
-const IDENTITY_KEY_LEN: usize = 32 + 1;
 const SWEEP_KEY_LEN: usize = 8 + 32;
-
-fn direction_byte(direction: PeeringPaymentDirection) -> u8 {
-    match direction {
-        PeeringPaymentDirection::Sell => SELL,
-        PeeringPaymentDirection::Buy => BUY,
-    }
-}
 
 /// The identity key `peer_pubkey ‖ direction`, the composite primary key in byte form.
 fn identity_key(pubkey: &Pubkey, direction: PeeringPaymentDirection) -> Vec<u8> {
-    let mut key = Vec::with_capacity(IDENTITY_KEY_LEN);
-    key.extend_from_slice(pubkey.as_bytes());
-    key.push(direction_byte(direction));
-    key
+    crate::keys::peering_payment_key(pubkey, direction)
 }
 
 /// The sweep key `period_end ‖ peer_pubkey`, ordered as the schema's
@@ -114,6 +102,42 @@ pub(crate) fn ensure_row(
     };
     let value = rows::encode("peering_payments", &payment)?;
     databases.peering_payments.put(txn, &key, &value)?;
+    Ok(())
+}
+
+/// Writes one row exactly as the migration source carries it, maintaining the same partial
+/// sweep index the repository's write path does. A replay of the same row writes the same key,
+/// value and index entry.
+pub(crate) fn write_migrated(
+    txn: &mut RwTxn<'_>,
+    databases: &Databases,
+    payment: &PeeringPayment,
+) -> Result<(), StorageError> {
+    let key = identity_key(&payment.peer_pubkey, payment.direction);
+    let previous = databases
+        .peering_payments
+        .get(txn, &key)?
+        .map(|value| rows::decode("peering_payments", value))
+        .transpose()?;
+    if let Some(previous) = previous
+        && in_sweep(&previous)
+        && let Some(period_end) = previous.period_end
+    {
+        databases
+            .peering_payments_by_status_period_end
+            .delete(txn, &sweep_key(period_end, &previous.peer_pubkey))?;
+    }
+    let value = rows::encode("peering_payments", payment)?;
+    databases.peering_payments.put(txn, &key, &value)?;
+    if in_sweep(payment)
+        && let Some(period_end) = payment.period_end
+    {
+        databases.peering_payments_by_status_period_end.put(
+            txn,
+            &sweep_key(period_end, &payment.peer_pubkey),
+            &[],
+        )?;
+    }
     Ok(())
 }
 

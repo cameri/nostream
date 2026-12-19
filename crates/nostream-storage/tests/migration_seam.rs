@@ -11,7 +11,8 @@ use chrono::{DateTime, TimeZone, Utc};
 use nostream_core::{Event, EventId, Kind, Pubkey, Signature};
 use nostream_storage::migration::MigrationRow;
 use nostream_storage::repositories::{
-    EventRecord, Invoice, InvoicePurpose, InvoiceStatus, InvoiceUnit, Report, ReportType,
+    EventRecord, Invoice, InvoicePurpose, InvoiceStatus, InvoiceUnit, PeeringPayment,
+    PeeringPaymentDirection, PeeringPaymentStatus, Report, ReportType,
 };
 
 fn instant(text: &str) -> DateTime<Utc> {
@@ -179,4 +180,39 @@ fn the_canonical_projection_drops_the_row_id_and_truncates_instants() {
         event.event.id.as_bytes().to_vec()
     );
     assert_eq!(report.key(), vec![0x80, 0x00, 0x00, 0x01]);
+}
+
+#[test]
+fn a_peering_payment_key_is_the_pubkey_then_the_direction_byte() {
+    let epoch = instant("2020-01-01T00:00:00Z");
+    let payment = PeeringPayment {
+        peer_pubkey: Pubkey::from_byte_array([7; 32]),
+        direction: PeeringPaymentDirection::Sell,
+        status: PeeringPaymentStatus::Active,
+        current_invoice_id: None,
+        renewal_invoice_id: None,
+        period_start: Some(epoch),
+        period_end: Some(epoch),
+        term_amount_msats: None,
+        term_period_seconds: None,
+        last_settled_invoice_id: None,
+        last_settled_at: None,
+        last_checked_at: None,
+        last_error: None,
+        created_at: epoch,
+        updated_at: epoch,
+    };
+    let row = MigrationRow::PeeringPayment(payment.clone());
+    let mut expected = vec![7; 32];
+    expected.push(0);
+    assert_eq!(row.key(), expected);
+    assert_eq!(row.table().name(), "peering_payments");
+
+    let buy = MigrationRow::PeeringPayment(PeeringPayment {
+        direction: PeeringPaymentDirection::Buy,
+        ..payment
+    });
+    let mut expected_buy = vec![7; 32];
+    expected_buy.push(1);
+    assert_eq!(buy.key(), expected_buy);
 }
