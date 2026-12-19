@@ -198,14 +198,16 @@ where
         "INSERT INTO users (pubkey, is_admitted, balance, is_vanished, created_at, updated_at) \
          VALUES ({pubkey_slot}, false, 0, {vanished_slot}, {now_slot}, {created_slot}) \
          ON CONFLICT (pubkey) DO UPDATE SET is_vanished = excluded.is_vanished, \
-         updated_at = excluded.updated_at"
+         updated_at = excluded.updated_at \
+         WHERE users.is_vanished IS DISTINCT FROM excluded.is_vanished"
     );
 
-    Ok(EventQuery { sql, args }
+    EventQuery { sql, args }
         .into_query()
         .execute(executor)
-        .await?
-        .rows_affected())
+        .await?;
+    // The upsert still names one user when the flag already held (ADR 0018).
+    Ok(1)
 }
 
 /// `admitUser`: the schema function, which asserts a serializable transaction.

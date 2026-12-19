@@ -15,6 +15,7 @@ use crate::connection::Connection;
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
 use crate::metrics::RelayMetrics;
+use crate::nip43_membership::MembershipCache;
 use crate::relay::PublishedEvent;
 use crate::relay_key::RelayKeySource;
 use crate::sink::FrameSink;
@@ -41,6 +42,7 @@ pub struct HandlerContext {
     pub limits: Arc<RateLimits>,
     pub hidden: Arc<HiddenContentCache>,
     pub keys: Arc<RelayKeySource>,
+    pub(crate) membership_cache: MembershipCache,
     /// The live fan-out hub. Private to this module so a handler sends through
     /// [`publish`](Self::publish), the one place a handler's event is admitted to the fan-out
     /// (#1513 architecture F6).
@@ -66,6 +68,7 @@ impl HandlerContext {
         limits: Arc<RateLimits>,
         hidden: Arc<HiddenContentCache>,
         keys: Arc<RelayKeySource>,
+        membership_cache: MembershipCache,
         broadcast: broadcast::Sender<Arc<PublishedEvent>>,
         pow: Arc<Mutex<AdaptivePowState>>,
         metrics: Arc<RelayMetrics>,
@@ -81,6 +84,7 @@ impl HandlerContext {
             limits,
             hidden,
             keys,
+            membership_cache,
             broadcast,
             pow,
             metrics,
