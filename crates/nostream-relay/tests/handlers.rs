@@ -27,7 +27,7 @@ use nostream_config::settings::{
 use nostream_core::Event;
 use nostream_core::clock::TestClock;
 use nostream_core::filter::Filter;
-use nostream_core::messages::{SubscribeMessage, UnsubscribeMessage};
+use nostream_core::messages::{ClientMessage, SubscribeMessage, UnsubscribeMessage};
 use nostream_relay::connection::Connection;
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_relay::sink::FrameSink;
@@ -1650,15 +1650,19 @@ async fn a_close_aborts_an_in_flight_read_without_a_frame() {
     assert_eq!(fixture.events.reads(), 1, "the read reached the gate");
     assert!(connection.read_in_flight("s1"), "the read is in flight");
 
-    nostream_relay::handlers::unsubscribe::handle(
-        UnsubscribeMessage {
+    // The connection loop runs a message's prefix on its own task and spawns anything left.
+    // Here that is this task, so a synchronous CLOSE aborts before the assertion below.
+    if let Some(handler) = nostream_relay::handlers::begin(
+        ClientMessage::Unsubscribe(UnsubscribeMessage {
             subscription_id: "s1".to_owned(),
-        },
+        }),
         &context,
-    );
+    ) {
+        tokio::spawn(handler);
+    }
 
-    // `unsubscribe::handle` is synchronous and ran on this task, so the abort precedes the
-    // release below; a delayed abort leaves the read registered here.
+    // A delayed CLOSE dispatch leaves the read registered here; the abort precedes the release
+    // below.
     assert!(
         !connection.read_in_flight("s1"),
         "the abort precedes the release of the read"
