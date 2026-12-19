@@ -133,17 +133,18 @@ describe('ContactListEventStrategy', () => {
       expect(updateFollowListStub).not.to.have.been.called
     })
 
-    it('does not acknowledge a contact list that was neither stored nor banned as a duplicate', async () => {
+    it('still acknowledges a superseded contact list, which a newer stored list keeps out of the table', async () => {
       eventRepositoryUpsertStub.resolves(0)
       eventRepositoryIsEventStoredStub.resolves(false)
 
       await strategy.execute(event)
 
+      expect(eventRepositoryIsEventStoredStub).not.to.have.been.called
       expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
         MessageType.OK,
         'event-id',
-        false,
-        'error: unable to store event',
+        true,
+        'duplicate:',
       ])
       expect(updateFollowListStub).not.to.have.been.called
     })
