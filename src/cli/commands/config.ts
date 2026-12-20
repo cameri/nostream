@@ -26,7 +26,7 @@ import {
 } from '../utils/env-config'
 import { detectRunningOverlays } from '../utils/docker'
 import { logError, logInfo } from '../utils/output'
-import { ensureNginxBootstrap, runStart } from './start'
+import { runStart, validateNginxBootstrap } from './start'
 import { runStop } from './stop'
 
 type ValueType = 'inferred' | 'json'
@@ -72,7 +72,7 @@ const restartRelay = async (): Promise<number> => {
 
   if (overlays.nginx) {
     try {
-      await ensureNginxBootstrap()
+      validateNginxBootstrap()
     } catch (error) {
       spinner.fail(`Restart failed before stopping relay: ${error instanceof Error ? error.message : String(error)}`)
       return 1

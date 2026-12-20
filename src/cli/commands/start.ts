@@ -13,7 +13,7 @@ import { runCommand } from '../utils/process'
 const FQDN_REGEX =
   /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 
-export const ensureNginxBootstrap = async (): Promise<void> => {
+export const validateNginxBootstrap = (): { relayDomain: string; templateContent: string } => {
   const relayDomain = resolveEnvSetting('RELAY_DOMAIN')?.trim()
   if (!relayDomain) {
     throw new Error(
@@ -32,11 +32,14 @@ export const ensureNginxBootstrap = async (): Promise<void> => {
     )
   }
 
-  const nginxConfDir = getProjectPath('nginx', 'conf.d')
-  const nginxTemplate = join(nginxConfDir, 'nostream.conf.template')
-  const nginxConf = join(nginxConfDir, 'nostream.conf')
+  const nginxTemplate = join(getProjectPath('nginx', 'conf.d'), 'nostream.conf.template')
+  return { relayDomain, templateContent: fs.readFileSync(nginxTemplate, 'utf-8') }
+}
 
-  const templateContent = fs.readFileSync(nginxTemplate, 'utf-8')
+export const ensureNginxBootstrap = async (): Promise<void> => {
+  const { relayDomain, templateContent } = validateNginxBootstrap()
+  const nginxConfDir = getProjectPath('nginx', 'conf.d')
+  const nginxConf = join(nginxConfDir, 'nostream.conf')
   const rendered = templateContent.replaceAll('${RELAY_DOMAIN}', relayDomain)
   fs.writeFileSync(nginxConf, rendered, { encoding: 'utf-8' })
 

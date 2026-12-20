@@ -1,7 +1,9 @@
 import fs from 'fs'
 import os from 'os'
-import { join, resolve } from 'path'
+import { basename, dirname, join, resolve } from 'path'
+import yaml from 'js-yaml'
 
+import { resolveEnvSetting } from './env-config'
 import { getConfigBaseDir, getProjectPath } from './paths'
 import { runCommand, runCommandWithOutput } from './process'
 
@@ -42,12 +44,32 @@ export type RunningOverlays = {
   nginx: boolean
 }
 
+export const getComposeProjectName = (): string => {
+  const configured = resolveEnvSetting('COMPOSE_PROJECT_NAME')?.trim()
+  if (configured) {
+    return configured
+  }
+
+  const composeFile = resolveComposeFile('docker-compose.yml')
+  try {
+    const config = yaml.load(fs.readFileSync(composeFile, 'utf-8')) as { name?: unknown } | undefined
+    if (typeof config?.name === 'string' && config.name.trim()) {
+      return config.name.trim()
+    }
+  } catch {
+    // Fall back to Compose's default project name.
+  }
+
+  return basename(dirname(composeFile)).toLowerCase()
+}
+
 export const detectRunningOverlays = async (): Promise<RunningOverlays | undefined> => {
   const composeFile = resolveComposeFile('docker-compose.yml')
+  const projectName = getComposeProjectName()
   const result = await runCommandWithOutput('docker', [
     'ps',
     '--format',
-    '{{.Names}}\t{{.Label "com.docker.compose.project.config_files"}}',
+    '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.config_files"}}',
   ])
   if (!result.ok || result.code !== 0) {
     return undefined
@@ -55,8 +77,8 @@ export const detectRunningOverlays = async (): Promise<RunningOverlays | undefin
 
   const names = new Set<string>()
   for (const line of result.stdout.split(/\r?\n/)) {
-    const [name, configFiles = ''] = line.split('\t')
-    if (!name) {
+    const [name, project = '', configFiles = ''] = line.split('\t')
+    if (!name || project !== projectName) {
       continue
     }
 

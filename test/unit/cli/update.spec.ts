@@ -72,7 +72,10 @@ describe('runUpdate', () => {
 
   it('restarts the overlays that were running before the stop', async () => {
     detectOverlays.resolves({ tor: true, i2p: false, nginx: true })
-    sinon.stub(startCommand, 'ensureNginxBootstrap').resolves()
+    sinon.stub(startCommand, 'validateNginxBootstrap').returns({
+      relayDomain: 'relay.example.com',
+      templateContent: '',
+    })
     const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
     const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
     sinon.stub(processUtils, 'runCommandWithOutput').resolves({

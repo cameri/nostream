@@ -104,7 +104,7 @@ export const runDevDockerClean = async (options: DevOptions): Promise<number> =>
     return 1
   }
 
-  let code = await runStop({ all: true }, [])
+  let code = await runStop({ all: true }, [], { allowMissingNginxEnv: false })
   if (code !== 0) {
     return code
   }

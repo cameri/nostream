@@ -2,7 +2,7 @@ import ora from 'ora'
 
 import { detectRunningOverlays } from '../utils/docker'
 import { runCommand, runCommandWithOutput } from '../utils/process'
-import { ensureNginxBootstrap, runStart } from './start'
+import { runStart, validateNginxBootstrap } from './start'
 import { runStop } from './stop'
 
 // `git stash -u` takes every untracked file that is not ignored. nginx/ssl holds the certificates the nginx compose file
@@ -30,7 +30,7 @@ export const runUpdate = async (passthrough: string[]): Promise<number> => {
 
   if (overlays.nginx) {
     try {
-      await ensureNginxBootstrap()
+      validateNginxBootstrap()
     } catch (error) {
       spinner.fail(`Update failed before stopping relay: ${error instanceof Error ? error.message : String(error)}`)
       return 1

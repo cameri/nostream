@@ -11,6 +11,7 @@ import {
   composeConfigEnv,
   createPortOverrideComposeFile,
   detectRunningOverlays,
+  getComposeProjectName,
   runDockerCompose,
 } from '../../../src/cli/utils/docker'
 
@@ -22,14 +23,15 @@ describe('cli docker utils', () => {
   it('detects running overlay containers from this Compose project only', async () => {
     const baseFile = path.resolve('docker-compose.yml')
     const nginxFile = path.resolve('docker-compose.nginx.yml')
+    const project = getComposeProjectName()
     const runCommandWithOutputStub = sinon.stub(processUtils, 'runCommandWithOutput').resolves({
       ok: true,
       code: 0,
       stdout: [
-        `nostream\t${baseFile}`,
-        `nostream-nginx\t${baseFile},${nginxFile}`,
-        `i2pd\t${baseFile}`,
-        `tor\t/other/project/docker-compose.yml`,
+        `nostream\t${project}\t${baseFile}`,
+        `nostream-nginx\t${project}\t${baseFile},${nginxFile}`,
+        `i2pd\t${project}\t${baseFile}`,
+        `tor\tother-project\t${baseFile}`,
       ].join('\n'),
       stderr: '',
     })
@@ -37,7 +39,11 @@ describe('cli docker utils', () => {
     expect(await detectRunningOverlays()).to.deep.equal({ tor: false, i2p: true, nginx: true })
     expect(runCommandWithOutputStub.firstCall.args).to.deep.equal([
       'docker',
-      ['ps', '--format', '{{.Names}}\t{{.Label "com.docker.compose.project.config_files"}}'],
+      [
+        'ps',
+        '--format',
+        '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.config_files"}}',
+      ],
     ])
   })
 
