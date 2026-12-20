@@ -5,6 +5,7 @@ import ora from 'ora'
 import { StartOptions } from '../types'
 import { ensureConfigBootstrap, ensureI2PDataDir, ensureNotRoot, ensureTorDataDir } from '../utils/bootstrap'
 import { createPortOverrideComposeFile, runDockerCompose } from '../utils/docker'
+import { resolveEnvSetting } from '../utils/env-config'
 import { logStep } from '../utils/output'
 import { getProjectPath } from '../utils/paths'
 import { runCommand } from '../utils/process'
@@ -13,7 +14,7 @@ const FQDN_REGEX =
   /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 
 export const ensureNginxBootstrap = async (): Promise<void> => {
-  const relayDomain = process.env.RELAY_DOMAIN?.trim()
+  const relayDomain = resolveEnvSetting('RELAY_DOMAIN')?.trim()
   if (!relayDomain) {
     throw new Error(
       'RELAY_DOMAIN environment variable is required when using --nginx (example: RELAY_DOMAIN=relay.example.com).',
@@ -24,7 +25,7 @@ export const ensureNginxBootstrap = async (): Promise<void> => {
     throw new Error('RELAY_DOMAIN must be a valid fully-qualified domain name when using --nginx.')
   }
 
-  const certbotEmail = process.env.CERTBOT_EMAIL?.trim()
+  const certbotEmail = resolveEnvSetting('CERTBOT_EMAIL')?.trim()
   if (!certbotEmail) {
     throw new Error(
       'CERTBOT_EMAIL environment variable is required when using --nginx (example: CERTBOT_EMAIL=you@example.com).',

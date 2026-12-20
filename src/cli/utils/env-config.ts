@@ -1,4 +1,5 @@
 import fs from 'fs'
+import { parseEnv } from 'util'
 
 import { getEnvFilePath } from './paths'
 
@@ -112,6 +113,25 @@ const parseEnvFile = (): { lines: string[]; parsed: ParsedEnvLine[] } => {
 
 export const isSupportedEnvKey = (key: string): boolean => {
   return SUPPORTED_ENV_KEYS.has(key) || RR_KEY_REGEX.test(key)
+}
+
+// Compose gives the shell environment precedence over the project .env file. Match that for CLI reads that need a
+// variable Compose will also interpolate.
+export const resolveEnvSetting = (key: string): string | undefined => {
+  if (process.env[key] !== undefined) {
+    return process.env[key]
+  }
+
+  const envPath = getEnvFilePath()
+  if (!fs.existsSync(envPath)) {
+    return undefined
+  }
+
+  try {
+    return parseEnv(fs.readFileSync(envPath, 'utf-8'))[key]
+  } catch {
+    return undefined
+  }
 }
 
 const validateInteger = (key: string, value: string): string | undefined => {

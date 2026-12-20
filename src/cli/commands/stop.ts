@@ -2,6 +2,7 @@ import ora from 'ora'
 
 import { StopOptions } from '../types'
 import { runDockerCompose } from '../utils/docker'
+import { resolveEnvSetting } from '../utils/env-config'
 
 type StopComposeOptions = {
   allowMissingNginxEnv?: boolean
@@ -34,8 +35,8 @@ export const runStop = async (
   if (includeAll || options.nginx) {
     composeFiles.push('docker-compose.nginx.yml')
     if (allowMissingNginxEnv) {
-      env.RELAY_DOMAIN = process.env.RELAY_DOMAIN || 'unused.invalid'
-      env.CERTBOT_EMAIL = process.env.CERTBOT_EMAIL || 'unused@unused.invalid'
+      env.RELAY_DOMAIN = resolveEnvSetting('RELAY_DOMAIN') || 'unused.invalid'
+      env.CERTBOT_EMAIL = resolveEnvSetting('CERTBOT_EMAIL') || 'unused@unused.invalid'
     }
   }
 
