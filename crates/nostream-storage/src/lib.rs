@@ -87,7 +87,7 @@ pub const MAX_PAGE_ROWS: u64 = 5_000;
 ///
 /// It is also the ceiling on an **ascending** page, because a backend picks its direction from
 /// whether the filter carries a limit at all — LMDB walks newest-first only when one does
-/// (`lmdb/events.rs:1166`) — so a caller that wants the first rows in time order, rather than
-/// the newest, compares the rows it received against this value to know whether the page was
-/// full.
+/// (`lmdb::events::branch`, setting `descending` from `filter.limit.is_some()`) — so a caller
+/// that wants the first rows in time order, rather than the newest, compares the rows it received
+/// against this value to know whether the page was full.
 pub const DEFAULT_PAGE_ROWS: u64 = 500;

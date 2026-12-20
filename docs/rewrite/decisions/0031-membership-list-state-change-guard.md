@@ -82,6 +82,20 @@ publisher call would need a new seam and a hub in those crates; this change does
 the stale-list gap those paths leave stays visible here rather than being silently claimed
 closed.
 
+### Revision precheck for direct publishes (#1469)
+
+The relay shares the admitted set across its sockets. Under `PUBLISH_LOCK`, the publisher
+reuses it only for the same user store and revision. It samples the revision before the scan
+so a concurrent change invalidates the result on the next publish. A failed revision read
+means an uncached scan. PostgreSQL sequences advance before commit, so the pooled reader takes
+a nonblocking share lock on `users` just for the revision read. If a writer holds the table,
+the reader falls back to the scan.
+
+A repeat `set_vanished` with the same flag still returns one (ADR 0018). Both backends leave
+`updated_at` and the revision unchanged in this case. This differs from v3 so another kind-62
+cannot invalidate the cache just by touching the timestamp. The relay still stores the request,
+answers it and checks the stored membership list as in D34.
+
 ## Consequences
 
 - A repeated kind-62 whose vanish write changes nothing publishes nothing: the subscriber
@@ -91,8 +105,9 @@ closed.
   rule are untouched.
 - A soft-deleted stored list is republished on the next publish, because the guard treats a
   `deleted_at` row as absent; a failed `find_stored` warns and publishes.
-- The skip path performs one `find_admitted_pubkeys` scan and at most one `find_stored` point
-  read, and no clock read, build, signature, write or frame. The 10,001-row scan is not removed.
+- An unchanged revision skips the 10,001-row scan after warm-up. A cache miss scans once.
+  Both paths still read and compare the stored list before skipping the clock, build,
+  signature, write and broadcast.
 - `EventRepository::find_stored`'s contract now names two callers — the delete path and this
   publisher's stored-list comparison — and keeps the gate for every reader that answers a
   client: the comparison answers no REQ and compares the relay's own event, and a row a client
