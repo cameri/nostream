@@ -67,18 +67,31 @@ describe('ConnectProxy', () => {
 
     const client = await openClient(proxy.url)
     let received = ''
-    const echoed = new Promise<void>((resolve) =>
-      client.on('data', (chunk) => {
-        received += chunk.toString()
-        if (received.includes('early')) {
+    let waiting: { text: string; resolve: () => void } | undefined
+    client.on('data', (chunk) => {
+      received += chunk.toString()
+      if (waiting && received.includes(waiting.text)) {
+        waiting.resolve()
+      }
+    })
+    const until = (text: string) =>
+      new Promise<void>((resolve) => {
+        waiting = { text, resolve }
+        if (received.includes(text)) {
           resolve()
         }
-      }),
-    )
-    client.write(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\nearly`)
+      })
 
-    await echoed
-    expect(received).to.match(/^HTTP\/1\.1 200 [^]*early$/)
+    client.write(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\nearly`)
+    await until('early')
+
+    // The stream is ordered, so a copy of `early` written twice would come back before `late` does.
+    client.write('late')
+    await until('late')
+
+    const [headers, payload] = received.split('\r\n\r\n')
+    expect(headers).to.match(/^HTTP\/1\.1 200 /)
+    expect(payload).to.equal('earlylate')
     client.destroy()
   })
 
