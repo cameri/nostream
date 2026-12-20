@@ -2,8 +2,11 @@ import { expect } from 'chai'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import sinon from 'sinon'
 
-import { ensureNginxBootstrap } from '../../../src/cli/commands/start'
+import { ensureNginxBootstrap, runStart } from '../../../src/cli/commands/start'
+import * as bootstrap from '../../../src/cli/utils/bootstrap'
+import * as dockerUtils from '../../../src/cli/utils/docker'
 
 describe('ensureNginxBootstrap env resolution', () => {
   const originalCwd = process.cwd()
@@ -108,5 +111,33 @@ describe('ensureNginxBootstrap env resolution', () => {
     } catch (error) {
       expect((error as Error).message).to.include('valid fully-qualified domain name')
     }
+  })
+})
+
+describe('runStart overlays', () => {
+  const originalCwd = process.cwd()
+  let tempDir: string
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-start-local-'))
+    process.chdir(tempDir)
+  })
+
+  afterEach(() => {
+    sinon.restore()
+    process.chdir(originalCwd)
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('includes the local overlay when requested', async () => {
+    sinon.stub(bootstrap, 'ensureNotRoot')
+    sinon.stub(bootstrap, 'ensureConfigBootstrap')
+    const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(0)
+
+    expect(await runStart({ local: true }, [])).to.equal(0)
+    expect(runDockerComposeStub.firstCall.args[0].files).to.deep.equal([
+      'docker-compose.yml',
+      'docker-compose.local.yml',
+    ])
   })
 })

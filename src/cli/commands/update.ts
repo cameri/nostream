@@ -37,9 +37,14 @@ export const runUpdate = async (passthrough: string[]): Promise<number> => {
     }
   }
 
-  const startOptions = { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx }
+  const startOptions = {
+    tor: overlays.tor,
+    i2p: overlays.i2p,
+    nginx: overlays.nginx,
+    local: overlays.local,
+  }
   let code = await runStop(
-    { ...startOptions, local: overlays.local },
+    startOptions,
     [],
     { allowMissingNginxEnv: false, includeAll: false },
   )

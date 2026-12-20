@@ -106,7 +106,10 @@ describe('config set --restart', () => {
       [],
       { allowMissingNginxEnv: false, includeAll: false },
     ])
-    expect(runStartStub.firstCall.args).to.deep.equal([{ tor: false, i2p: false, nginx: true }, []])
+    expect(runStartStub.firstCall.args).to.deep.equal([
+      { tor: false, i2p: false, nginx: true, local: false },
+      [],
+    ])
   })
 
   it('restarts a base-only stack without nginx variables', async () => {
@@ -129,7 +132,10 @@ describe('config set --restart', () => {
       [],
       { allowMissingNginxEnv: false, includeAll: false },
     ])
-    expect(runStartStub.firstCall.args).to.deep.equal([{ tor: false, i2p: false, nginx: false }, []])
+    expect(runStartStub.firstCall.args).to.deep.equal([
+      { tor: false, i2p: false, nginx: false, local: false },
+      [],
+    ])
   })
 
   it('leaves the relay up when nginx preflight fails', async () => {

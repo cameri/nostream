@@ -107,6 +107,10 @@ export const runStart = async (options: StartOptions, passthrough: string[]): Pr
     composeFiles.push('docker-compose.nginx.yml')
   }
 
+  if (options.local) {
+    composeFiles.push('docker-compose.local.yml')
+  }
+
   let overrideFile: string | undefined
   if (hasPort) {
     overrideFile = createPortOverrideComposeFile(options.port)

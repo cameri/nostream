@@ -94,7 +94,10 @@ describe('runUpdate', () => {
       [],
       { allowMissingNginxEnv: false, includeAll: false },
     ])
-    expect(runStartStub.firstCall.args).to.deep.equal([{ tor: true, i2p: false, nginx: true }, []])
+    expect(runStartStub.firstCall.args).to.deep.equal([
+      { tor: true, i2p: false, nginx: true, local: false },
+      [],
+    ])
   })
 
   it('stashes with the arguments that leave nginx/ssl out, in the C locale', async () => {

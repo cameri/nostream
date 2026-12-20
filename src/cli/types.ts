@@ -8,6 +8,7 @@ export type StartOptions = {
   tor?: boolean
   i2p?: boolean
   nginx?: boolean
+  local?: boolean
   debug?: boolean
   port?: number
   detach?: boolean

@@ -79,9 +79,14 @@ const restartRelay = async (): Promise<number> => {
     }
   }
 
-  const startOptions = { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx }
+  const startOptions = {
+    tor: overlays.tor,
+    i2p: overlays.i2p,
+    nginx: overlays.nginx,
+    local: overlays.local,
+  }
   const stopCode = await runStop(
-    { ...startOptions, local: overlays.local },
+    startOptions,
     [],
     { allowMissingNginxEnv: false, includeAll: false },
   )
