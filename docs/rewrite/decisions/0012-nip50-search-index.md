@@ -322,7 +322,9 @@ take no new lock, and the case covers a writer in another process too, which a l
 could not. Measured by
 `lmdb::search::tests::a_write_from_a_second_handle_during_a_rebuild_keeps_its_postings`, which
 commits a write through a second handle while the rebuild is paused before its first write
-transaction and failed on the posting assertion before the change. The rest of the contract above —
+transaction. **Measured** at `f35f29f` (the base, with only the test and its pause hook added, the
+hook placed after the first key read where the window was), it failed on the posting assertion; at
+`cf68a10`, the change, it passes. The rest of the contract above —
 one `open` rebuilds at a time, and a sidecar of a newer index version must not start against a
 running relay of an older one — is unchanged.
 
