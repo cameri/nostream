@@ -17,7 +17,7 @@
 //! - `src/@types/{admin,admin-audit,admin-ops}.ts`
 //!
 //! **It owns the whole surface now, not a skeleton.** [`routes::mount`] builds an
-//! `axum::Router`: the page and its seven assets, the session and login routes, the 26 console
+//! `axum::Router`: the page and its eight assets, the session and login routes, the 26 console
 //! API endpoints over 24 paths, the metrics SSE stream, the settings writer, the ops/trust/
 //! moderation/diagnostics routes, and the enabled gate, the CSP header and the security header
 //! set in front of them. The

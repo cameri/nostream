@@ -40,6 +40,65 @@ fn script_nonces(html: &str) -> Vec<String> {
     nonces
 }
 
+/// The value of `href="…"` on every `<link rel="stylesheet" …>` tag of the page.
+fn stylesheet_hrefs(html: &str) -> Vec<String> {
+    let mut hrefs = Vec::new();
+    let mut rest = html;
+    while let Some(index) = rest.find("<link") {
+        let tag_end = rest[index..]
+            .find('>')
+            .map(|offset| index + offset)
+            .unwrap_or(rest.len());
+        let tag = &rest[index..tag_end];
+        let is_stylesheet = tag.contains("rel=\"stylesheet\"") || tag.contains("rel='stylesheet'");
+        if !is_stylesheet {
+            rest = &rest[tag_end..];
+            continue;
+        }
+        if let Some(href_at) = tag.find("href=\"") {
+            let value = &tag[href_at + "href=\"".len()..];
+            let end = value.find('"').unwrap_or(value.len());
+            hrefs.push(value[..end].to_owned());
+        }
+        rest = &rest[tag_end..];
+    }
+    hrefs
+}
+
+#[tokio::test]
+async fn the_page_loads_no_remote_stylesheet() {
+    let server = prefixed_server().await;
+    let response = server.get("/nostr/admin/").await;
+    assert_eq!(response.status, 200);
+    let policy = response
+        .header("content-security-policy")
+        .expect("a CSP header")
+        .to_owned();
+    assert!(
+        policy.contains("style-src 'self'; font-src 'self'"),
+        "style-src and font-src are self-only: {policy}"
+    );
+    let html = response.text();
+    let hrefs = stylesheet_hrefs(&html);
+    assert_eq!(
+        hrefs,
+        vec![
+            "/nostr/admin/assets/bootstrap.min.css?v=5.2.3".to_owned(),
+            "/nostr/admin/assets/dashboard.css?v=site-6".to_owned(),
+        ],
+        "only same-origin stylesheets: {hrefs:?}"
+    );
+    for href in &hrefs {
+        assert!(
+            href.starts_with("/nostr/admin/assets/") && !href.contains("://"),
+            "stylesheet must be same-origin: {href}"
+        );
+        let asset = server.get(href).await;
+        assert_eq!(asset.status, 200, "stylesheet served: {href}");
+        assert_eq!(asset.content_type(), "text/css; charset=utf-8", "{href}");
+    }
+}
+
 #[tokio::test]
 async fn the_page_has_no_placeholder_left() {
     let server = prefixed_server().await;
