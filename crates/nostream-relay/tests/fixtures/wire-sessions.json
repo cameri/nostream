@@ -2301,7 +2301,8 @@
             "text": "[\"EVENT\",{\"pubkey\":\"c5f791b034c3bfe65e142b023ae8d7e2a288b9ed6ac5b8a81521430f503ff66b\",\"kind\":1,\"created_at\":1700000000,\"content\":\"not whitelisted\",\"tags\":[],\"id\":\"1f24050ac0bf302d0b354f1af5bfc749b248ec6025f5dd6ddf51b8105c6b211a\",\"sig\":\"757c24731d485f54b987f98904fba5061c8e29e7efd1c1bf24fffe7f94d4c7d219ad73aac8204c78644986cd45262b2a4510832a8e0295f4a7d85d7cb0449ab4\"}]"
           },
           "expect": [
-            "[\"EVENT\",\"w1\",{\"id\":\"17e604cc50738b82c83f0d6a9eee091d7720b57e759159de39fafc16b1c5878d\",\"pubkey\":\"8f92e601a0dd56fb250621d9c12e3249e94ab82bb58e9698b6e50400554ef271\",\"created_at\":1700000000,\"kind\":1,\"tags\":[],\"content\":\"whitelisted\",\"sig\":\"52454cd77b16ef0a431e3da0eb9b27ab6fd3ebb66d6ed7816b11bcd3835868684392c06b46ace41004b703d6d137e2e9814efcbb8741a28e7b3cce40adbfdc6f\"}]"
+            "[\"EVENT\",\"w1\",{\"id\":\"17e604cc50738b82c83f0d6a9eee091d7720b57e759159de39fafc16b1c5878d\",\"pubkey\":\"8f92e601a0dd56fb250621d9c12e3249e94ab82bb58e9698b6e50400554ef271\",\"created_at\":1700000000,\"kind\":1,\"tags\":[],\"content\":\"whitelisted\",\"sig\":\"52454cd77b16ef0a431e3da0eb9b27ab6fd3ebb66d6ed7816b11bcd3835868684392c06b46ace41004b703d6d137e2e9814efcbb8741a28e7b3cce40adbfdc6f\"}]",
+            "[\"OK\",\"1f24050ac0bf302d0b354f1af5bfc749b248ec6025f5dd6ddf51b8105c6b211a\",false,\"rate-limited: slow down\",\"60000\"]"
           ]
         }
       ],
@@ -5150,6 +5151,10 @@
           ]
         }
       ],
+      "final_close": {
+        "code": 1001,
+        "reason": "relay shutting down"
+      },
       "relay_secret": "683c29961bc5247d177a5019710ee3b776fb07ef636d834b848b4f726ace3f51",
       "random": {
         "challenge": "3d92da488f172181f6c824714f4f1ee1656efcfd6ee144d19b4c42fad7ba0d4f",

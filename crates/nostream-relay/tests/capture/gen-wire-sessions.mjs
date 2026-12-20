@@ -784,7 +784,7 @@ const runAll = async () => {
       tripping = { message: true, event: true }
       await send(['REQ', 'w1', { kinds: [1] }], { expect: 1 })
       await send(['EVENT', makeEvent({ content: 'whitelisted' })], { expect: 1 })
-      await send(['EVENT', makeEvent({ content: 'not whitelisted' }, OTHER_SECRET)], { expect: 1 })
+      await send(['EVENT', makeEvent({ content: 'not whitelisted' }, OTHER_SECRET)], { expect: 2 })
     },
   })
 
@@ -892,6 +892,7 @@ const runAll = async () => {
       await send(['REQ', 'd2', { kinds: [4] }], { expect: 1 })
     },
     drain: true,
+    finalClose: true,
   })
 
   // 12. A client that never pongs is closed with no close frame.

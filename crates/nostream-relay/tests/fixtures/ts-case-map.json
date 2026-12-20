@@ -537,13 +537,7 @@
         "AuthMessageHandler handleMessage() rejects when kind is not 22242",
         "AuthMessageHandler handleMessage() rejects when relay tag does not match",
         "AuthMessageHandler handleMessage() rejects when relay tag has invalid URL",
-        "AuthMessageHandler handleMessage() rejects when signature is invalid"
-      ]
-    },
-    {
-      "file": "test/unit/handlers/auth-message-handler.spec.ts",
-      "test": "crates/nostream-relay/tests/handlers.rs::the_challenge_is_never_rotated_by_auth",
-      "titles": [
+        "AuthMessageHandler handleMessage() rejects when signature is invalid",
         "AuthMessageHandler handleMessage() rejects when the AUTH event id was already accepted on this socket"
       ]
     },
