@@ -89,9 +89,10 @@ describe('ConnectProxy', () => {
     client.write('late')
     await until('late')
 
-    const [headers, payload] = received.split('\r\n\r\n')
-    expect(headers).to.match(/^HTTP\/1\.1 200 /)
-    expect(payload).to.equal('earlylate')
+    const delimiter = received.indexOf('\r\n\r\n')
+    expect(delimiter).to.be.greaterThan(-1)
+    expect(received.slice(0, delimiter)).to.match(/^HTTP\/1\.1 200 /)
+    expect(received.slice(delimiter + 4)).to.equal('earlylate')
     client.destroy()
   })
 
