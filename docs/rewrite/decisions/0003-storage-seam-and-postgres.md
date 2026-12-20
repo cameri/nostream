@@ -56,18 +56,24 @@ dynamically composed — zero to many filters, each with hex groups, tag `EXISTS
 and optional search — which the macros cannot express. The migrator is embedded with
 `sqlx::migrate!("./migrations")`, which needs no database at build time.
 
-## Transactions — serializable, interior-mutable, three repositories
+## Transactions — serializable, interior-mutable, four repositories
 
 `PostgresBackend::begin()` opens `BEGIN ISOLATION LEVEL SERIALIZABLE`, the port of
-`src/database/transaction.ts:12`. `PostgresTransaction` implements exactly
-`UserRepository`, `InvoiceRepository` and `NotificationOutboxRepository` — the three the
-payments service spans — and not the streaming traits, because a stream would hold the
-connection for its whole life. Because sqlx implements `Executor` for
+`src/database/transaction.ts:12`. `PostgresTransaction` implements
+`UserRepository`, `InvoiceRepository`, `PeeringPaymentRepository` and
+`NotificationOutboxRepository` — and not the streaming traits, because a stream would hold
+the connection for its whole life. Because sqlx implements `Executor` for
 `&mut PgConnection` while the trait methods take `&self`, the transaction holds a
 `tokio::sync::Mutex<Option<Transaction>>` and takes the ambient connection per call;
 committing consumes it, dropping rolls back. `confirm_invoice` and `admit_user` call
 the schema functions, which begin with `ASSERT_SERIALIZED()`; a standalone call opens
 its own serializable transaction.
+
+`PaymentsService::confirm_invoice` does **not** open a `PostgresTransaction`: it issues
+three separate repository calls over `ServiceStores` because the storage seam has no
+cross-repository transaction type (ADR 0011 D3). `PostgresBackend::begin()` is currently
+exercised only by `crates/nostream-storage/tests/parity.rs`, not by a production payments
+path.
 
 ## UNION, not UNION ALL
 
@@ -216,8 +222,11 @@ the script remains the local, complete run.
   (2038-01-19) is `StorageError::ValueOutOfRange` here. An LMDB store would accept it,
   which is a future parity question, not an error to paper over.
 - `PostgresBackend::begin()` and `PostgresTransaction` are the only transaction entry
-  point. A backend-agnostic caller (the payments service) cannot be written against two
-  backends until a trait-level transaction abstraction exists; that is follow-up work.
+  point, currently exercised only by `crates/nostream-storage/tests/parity.rs`.
+  `PaymentsService::confirm_invoice` does not span one: it makes separate repository calls
+  over `ServiceStores` so LMDB and Postgres share one path (ADR 0011 D3). A
+  backend-agnostic caller cannot span one transaction across two backends until a
+  trait-level transaction abstraction exists; that is follow-up work.
 - The parity projection compares `(event_id, created_at, expires_at,
   deleted_at.is_some(), event_deduplication)` and drops call-generated timestamps. It
   does not compare `remote_address` or `row_id`; a backend that stored a wrong address
