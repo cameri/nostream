@@ -1232,6 +1232,19 @@
       6
     ],
     [
+      "peering_payments",
+      "settled_invoice_ids",
+      16,
+      "ARRAY",
+      "_text",
+      "NO",
+      "'{}'::text[]",
+      null,
+      null,
+      null,
+      null
+    ],
+    [
       "reports",
       "id",
       1,

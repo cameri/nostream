@@ -326,6 +326,14 @@ pub struct PeeringPayment {
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Every invoice id whose settlement has been applied to this row, oldest first.
+    ///
+    /// `last_settled_invoice_id` stays the latest applied invoice for operator summaries;
+    /// this append-only history is the settlement deduplication record, so replaying an
+    /// older settled invoice after a newer one cannot extend the period again. Empty on rows
+    /// written before settlement history existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settled_invoice_ids: Vec<String>,
 }
 
 /// The result of applying a paid peering invoice to the seller ledger.
@@ -947,9 +955,10 @@ pub trait PeeringPaymentRepository: Send + Sync {
     /// Applies one paid peering invoice to the seller ledger exactly once.
     ///
     /// The settlement is atomic with the seller row and idempotent by invoice id: when
-    /// `last_settled_invoice_id` already equals `invoice_id`, returns
-    /// [`PeeringSettlementOutcome::Duplicate`] and leaves the row unchanged, so a redelivered
-    /// callback cannot extend the period twice. Otherwise a still-running period extends from
+    /// `invoice_id` is already in `settled_invoice_ids` (or equals the summary
+    /// `last_settled_invoice_id`), returns [`PeeringSettlementOutcome::Duplicate`] and leaves
+    /// the row unchanged, so a redelivered callback cannot extend the period twice even after
+    /// a newer invoice has settled. Otherwise a still-running period extends from
     /// its existing `period_end` and a lapsed or first period starts at `settled_at`, ending at
     /// `period_start + term_period_seconds`; the row becomes `active`, clears the open invoice
     /// pointers, records the settlement and clears `last_error`. A payment below

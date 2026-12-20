@@ -201,6 +201,7 @@ fn a_peering_payment_key_is_the_pubkey_then_the_direction_byte() {
         last_error: None,
         created_at: epoch,
         updated_at: epoch,
+        settled_invoice_ids: Vec::new(),
     };
     let row = MigrationRow::PeeringPayment(payment.clone());
     let mut expected = vec![7; 32];

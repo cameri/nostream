@@ -239,9 +239,10 @@ column_enum!(PeeringPaymentStatus {
 
 /// The seller-ledger settlement transition: applies one paid peering invoice to a seller row.
 ///
-/// A row whose `last_settled_invoice_id` already equals `invoice_id` is returned unchanged as
-/// [`PeeringSettlementOutcome::Duplicate`], so a duplicate callback cannot extend a period
-/// twice. A payment below `term_amount_msats` records `last_error` and returns
+/// A row whose `last_settled_invoice_id` or `settled_invoice_ids` already carries
+/// `invoice_id` is returned unchanged as [`PeeringSettlementOutcome::Duplicate`], so a
+/// duplicate callback cannot extend a period twice even when a newer invoice has settled
+/// since. A payment below `term_amount_msats` records `last_error` and returns
 /// [`PeeringSettlementOutcome::Underpaid`]. A full payment activates the relationship from
 /// its running `period_end` (or `settled_at` when no period is running) for
 /// `term_period_seconds`. The backends persist the returned row in the same transaction as
@@ -259,7 +260,12 @@ pub fn settle_peering_payment(
             message: "peering invoice has no term snapshot",
         });
     }
-    if payment.last_settled_invoice_id.as_deref() == Some(invoice_id) {
+    if payment.last_settled_invoice_id.as_deref() == Some(invoice_id)
+        || payment
+            .settled_invoice_ids
+            .iter()
+            .any(|id| id == invoice_id)
+    {
         return Ok(PeeringSettlementOutcome::Duplicate(payment.clone()));
     }
     if amount_paid_msats < term_amount_msats {
@@ -291,6 +297,16 @@ pub fn settle_peering_payment(
                 value: term_period_seconds.to_string(),
             })?;
 
+    let mut settled_invoice_ids = payment.settled_invoice_ids.clone();
+    if let Some(previous) = &payment.last_settled_invoice_id
+        && !settled_invoice_ids.contains(previous)
+    {
+        settled_invoice_ids.push(previous.clone());
+    }
+    if !settled_invoice_ids.iter().any(|id| id == invoice_id) {
+        settled_invoice_ids.push(invoice_id.to_owned());
+    }
+
     Ok(PeeringSettlementOutcome::Applied(PeeringPayment {
         status: PeeringPaymentStatus::Active,
         current_invoice_id: None,
@@ -303,6 +319,7 @@ pub fn settle_peering_payment(
         last_settled_at: Some(settled_at),
         last_checked_at: Some(settled_at),
         last_error: None,
+        settled_invoice_ids,
         ..payment.clone()
     }))
 }

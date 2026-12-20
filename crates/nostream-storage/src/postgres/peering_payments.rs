@@ -16,7 +16,7 @@ use crate::repositories::{
 pub(super) const PEERING_PAYMENT_COLUMNS: &str = "peer_pubkey, direction, status, \
 current_invoice_id, renewal_invoice_id, period_start, period_end, term_amount_msats, \
 term_period_seconds, last_settled_invoice_id, last_settled_at, last_checked_at, last_error, \
-created_at, updated_at";
+created_at, updated_at, settled_invoice_ids";
 
 /// `findByPeer`: the seller-side payment row for one peer.
 pub(crate) async fn find_by_peer<'e, E>(
@@ -113,6 +113,7 @@ where
     let last_settled_slot = optional_timestamp(&mut args, payment.last_settled_at);
     let last_checked_slot = optional_timestamp(&mut args, payment.last_checked_at);
     let last_error_slot = optional_text(&mut args, payment.last_error.as_deref());
+    let settled_invoices_slot = args.push(Arg::TextList(payment.settled_invoice_ids.clone()));
     let updated_slot = args.push(Arg::Timestamp(now));
     let peer_slot = args.push(Arg::Bytes(payment.peer_pubkey.as_bytes().to_vec()));
     let direction_slot = args.push(Arg::Text(payment.direction.as_str().to_owned()));
@@ -127,7 +128,7 @@ where
          last_settled_invoice_id = {last_settled_invoice_slot}, \
          last_settled_at = {last_settled_slot}, \
          last_checked_at = {last_checked_slot}, last_error = {last_error_slot}, \
-         updated_at = {updated_slot} \
+         settled_invoice_ids = {settled_invoices_slot}, updated_at = {updated_slot} \
          WHERE peer_pubkey = {peer_slot} AND direction = {direction_slot}"
     );
     let result = EventQuery { sql, args }

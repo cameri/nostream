@@ -29,7 +29,7 @@ const RUST_DATABASE: &str = "nostream_parity_rust";
 const CUCUMBER_DATABASE: &str = "nostream_parity_cucumber";
 const UPGRADE_DATABASE: &str = "nostream_parity_upgrade";
 const PREVIOUS_SCHEMA_DATABASE: &str = "nostream_parity_previous_schema";
-const EXPECTED_MIGRATIONS: i64 = 41;
+const EXPECTED_MIGRATIONS: i64 = 42;
 /// The last migration before the peering invoice fields and `peering_payments` table.
 const PRE_PEERING_MIGRATION: i64 = 20261207120000;
 
@@ -430,8 +430,8 @@ async fn the_peering_migrations_apply_on_the_previous_schema() {
     let previous = applied_migrations(backend.master()).await;
     assert_eq!(
         previous.len() as i64,
-        EXPECTED_MIGRATIONS - 3,
-        "the previous schema stops before the three peering-era migrations"
+        EXPECTED_MIGRATIONS - 4,
+        "the previous schema stops before the four peering-era migrations"
     );
     assert!(
         previous

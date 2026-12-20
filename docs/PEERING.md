@@ -137,6 +137,7 @@ buying side. A row carries:
 | `period_start`, `period_end` | The paid access window |
 | `term_amount_msats`, `term_period_seconds` | The term snapshot used to invoice/settle the relationship |
 | `last_settled_invoice_id`, `last_settled_at` | The last invoice applied and when it settled |
+| `settled_invoice_ids` | Every invoice id already applied for settlement deduplication, oldest first; empty on rows written before settlement history existed |
 | `last_checked_at`, `last_error` | Last processor check and its recorded failure |
 | `created_at`, `updated_at` | Row timestamps |
 
@@ -155,14 +156,19 @@ The ledger transition contract is:
 - **Settled:** `PeeringPaymentRepository::settle_invoice` atomically applies a
   paid invoice to the seller row: it activates the relationship with
   `status = active`, clears the open invoice pointers, records
-  `last_settled_invoice_id` and `last_settled_at`, and sets
-  `period_start`/`period_end`. A still-running period extends from its existing
-  `period_end`; a lapsed or first period starts at the settlement time. A new
-  period ends at `period_start + term_period_seconds`.
-- **Idempotent replay:** `settle_invoice` checks `last_settled_invoice_id`
-  before extending the period and returns `Duplicate` with the row unchanged when
-  that invoice was already applied, so a duplicate settlement does not extend the
-  period a second time. An already-confirmed invoice keeps its first
+  `last_settled_invoice_id` and `last_settled_at`, appends the invoice id to
+  `settled_invoice_ids`, and sets `period_start`/`period_end`. A still-running
+  period extends from its existing `period_end`; a lapsed or first period starts
+  at the settlement time. A new period ends at
+  `period_start + term_period_seconds`. `last_settled_invoice_id` is summary
+  metadata for the latest settlement; `settled_invoice_ids` is the complete
+  deduplication record.
+- **Idempotent replay:** `settle_invoice` checks `settled_invoice_ids` (and the
+  summary `last_settled_invoice_id` for rows written before history existed)
+  before extending the period, returning `Duplicate` with the row unchanged when
+  that invoice was already applied. A duplicate settlement — including replaying
+  an older invoice A after a newer invoice B settled (A → B → A) — does not
+  extend the period again. An already-confirmed invoice keeps its first
   `confirmed_at`/`amount_paid` and a peering settlement never credits a user
   balance.
 - **Underpaid:** a payment below `term_amount_msats` returns `Underpaid`, records
@@ -206,7 +212,9 @@ The Postgres peering migrations apply both to an empty database and to a
 database carrying the previous schema. Applying them to the previous schema
 backfills existing invoices as `purpose = 'admission'` with absent terms,
 replaces `confirm_invoice` so an admission payment still credits its payee while
-a peering invoice does not, and creates `peering_payments` with its primary key,
-checks and `(status, period_end)` index. The Postgres-to-LMDB migration carries
+a peering invoice does not, creates `peering_payments` with its primary key,
+checks and `(status, period_end)` index, and adds its append-only
+`settled_invoice_ids` settlement history with an empty default for old rows. The
+Postgres-to-LMDB migration carries
 `peering_payments` as one of its ten tables, preserving the primary rows and
 rebuilding the seller sweep index.

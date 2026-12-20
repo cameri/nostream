@@ -100,6 +100,7 @@ pub(crate) fn ensure_row(
         last_error: None,
         created_at: now,
         updated_at: now,
+        settled_invoice_ids: Vec::new(),
     };
     let value = rows::encode("peering_payments", &payment)?;
     databases.peering_payments.put(txn, &key, &value)?;
@@ -172,6 +173,7 @@ pub(crate) fn save(
         last_error: payment.last_error.clone(),
         created_at: previous.created_at,
         updated_at: encoding::micros(now),
+        settled_invoice_ids: payment.settled_invoice_ids.clone(),
     };
     let value = rows::encode("peering_payments", &stored)?;
     databases.peering_payments.put(txn, &key, &value)?;

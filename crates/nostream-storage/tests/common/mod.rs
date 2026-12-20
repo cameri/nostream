@@ -1499,6 +1499,7 @@ pub async fn assert_duplicate_peering_settlement_is_idempotent(
     assert_eq!(applied.last_settled_invoice_id.as_deref(), Some(invoice_id));
     assert_eq!(applied.last_settled_at, Some(now));
     assert_eq!(applied.last_error, None);
+    assert_eq!(applied.settled_invoice_ids, vec![invoice_id.to_owned()]);
 
     // Duplicate settlement: a redelivered confirmation and a duplicate settlement of the same
     // invoice leave the first receipt and the paid period unchanged.
@@ -1598,6 +1599,42 @@ pub async fn assert_duplicate_peering_settlement_is_idempotent(
     };
     assert_eq!(duplicate_renewal.period_start, Some(period_end));
     assert_eq!(duplicate_renewal.period_end, Some(extended_end));
+    assert_eq!(
+        duplicate_renewal.settled_invoice_ids,
+        vec![invoice_id.to_owned(), renewal_id.to_owned()]
+    );
+
+    // A replay of the first invoice after the renewal settled must still be recognized as a
+    // duplicate: the history, not the latest invoice pointer, is the deduplication record.
+    let replay_first = match payments
+        .settle_invoice(
+            &peer,
+            invoice_id,
+            term_amount_msats,
+            term_amount_msats,
+            term_period_seconds,
+            now + Duration::days(3),
+        )
+        .await
+        .expect("replaying the first settled invoice is a no-op")
+    {
+        PeeringSettlementOutcome::Duplicate(payment) => payment,
+        other => panic!("unexpected replayed first invoice outcome: {other:?}"),
+    };
+    assert_eq!(replay_first.period_start, Some(period_end));
+    assert_eq!(
+        replay_first.period_end,
+        Some(extended_end),
+        "A -> B -> A must not extend the period a third time"
+    );
+    assert_eq!(
+        replay_first.last_settled_invoice_id.as_deref(),
+        Some(renewal_id)
+    );
+    assert_eq!(
+        replay_first.settled_invoice_ids,
+        vec![invoice_id.to_owned(), renewal_id.to_owned()]
+    );
     assert_eq!(
         users
             .get_balance_by_pubkey(&peer)

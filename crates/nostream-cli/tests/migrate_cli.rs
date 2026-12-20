@@ -216,6 +216,7 @@ fn peering_payment(seed: u8) -> PeeringPayment {
         last_error: None,
         created_at: at(i64::from(seed)),
         updated_at: at(230),
+        settled_invoice_ids: Vec::new(),
     }
 }
 
