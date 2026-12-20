@@ -1,4 +1,5 @@
 import fs from 'fs'
+import { parseEnv } from 'util'
 
 import { getEnvFilePath } from './paths'
 
@@ -112,6 +113,99 @@ const parseEnvFile = (): { lines: string[]; parsed: ParsedEnvLine[] } => {
 
 export const isSupportedEnvKey = (key: string): boolean => {
   return SUPPORTED_ENV_KEYS.has(key) || RR_KEY_REGEX.test(key)
+}
+
+const lookupComposeValue = (name: string, values: Record<string, string>): string | undefined => {
+  if (process.env[name] !== undefined) {
+    return process.env[name]
+  }
+
+  return values[name]
+}
+
+const expandComposeValue = (value: string, values: Record<string, string>): string => {
+  return value.replace(
+    /\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+    (_match, bracedName: string | undefined, operator: string | undefined, operand = '', bareName: string | undefined) => {
+      if (_match === '$$') {
+        return '$'
+      }
+
+      const name = bracedName ?? bareName ?? ''
+      const current = lookupComposeValue(name, values)
+      if (!operator) {
+        return current ?? ''
+      }
+
+      const word = expandComposeValue(operand, values)
+      const isSet = current !== undefined
+      const hasValue = isSet && current !== ''
+
+      if (operator === ':-' || operator === ':?') {
+        return hasValue ? current : operator === ':-' ? word : ''
+      }
+
+      if (operator === '-' || operator === '?') {
+        return isSet ? current : operator === '-' ? word : ''
+      }
+
+      if (operator === ':+' || operator === '+') {
+        const enabled = operator === ':+' ? hasValue : isSet
+        return enabled ? word : ''
+      }
+
+      return current ?? ''
+    },
+  )
+}
+
+const parseComposeDotEnv = (content: string): Record<string, string> => {
+  const values: Record<string, string> = {}
+
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue
+    }
+
+    const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/)
+    if (!match) {
+      continue
+    }
+
+    const key = match[1]
+    const rawValue = match[2]
+    const parsedValue = parseEnv(`${key}=${rawValue}\n`)[key]
+    if (parsedValue === undefined) {
+      continue
+    }
+
+    // Compose interpolates unquoted and double-quoted values, but keeps single-quoted values literal.
+    values[key] = rawValue.trimStart().startsWith("'")
+      ? parsedValue
+      : expandComposeValue(parsedValue, values)
+  }
+
+  return values
+}
+
+// Compose gives the shell environment precedence over the project .env file. Match that for CLI reads that need a
+// variable Compose will also interpolate.
+export const resolveEnvSetting = (key: string): string | undefined => {
+  if (process.env[key] !== undefined) {
+    return process.env[key]
+  }
+
+  const envPath = getEnvFilePath()
+  if (!fs.existsSync(envPath)) {
+    return undefined
+  }
+
+  try {
+    return parseComposeDotEnv(fs.readFileSync(envPath, 'utf-8'))[key]
+  } catch {
+    return undefined
+  }
 }
 
 const validateInteger = (key: string, value: string): string | undefined => {

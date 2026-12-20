@@ -24,8 +24,9 @@ import {
   validateEnvPair,
   validateEnvValues,
 } from '../utils/env-config'
+import { detectRunningOverlays } from '../utils/docker'
 import { logError, logInfo } from '../utils/output'
-import { runStart } from './start'
+import { runStart, validateNginxBootstrap } from './start'
 import { runStop } from './stop'
 
 type ValueType = 'inferred' | 'json'
@@ -63,13 +64,38 @@ const serialize = (value: unknown): string => {
 const restartRelay = async (): Promise<number> => {
   const spinner = ora('Restarting relay...').start()
 
-  const stopCode = await runStop({ all: true }, [])
+  const overlays = await detectRunningOverlays()
+  if (!overlays) {
+    spinner.fail('Restart failed: could not inspect running containers')
+    return 1
+  }
+
+  if (overlays.nginx) {
+    try {
+      validateNginxBootstrap()
+    } catch (error) {
+      spinner.fail(`Restart failed before stopping relay: ${error instanceof Error ? error.message : String(error)}`)
+      return 1
+    }
+  }
+
+  const startOptions = {
+    tor: overlays.tor,
+    i2p: overlays.i2p,
+    nginx: overlays.nginx,
+    local: overlays.local,
+  }
+  const stopCode = await runStop(
+    startOptions,
+    [],
+    { allowMissingNginxEnv: false, includeAll: false },
+  )
   if (stopCode !== 0) {
     spinner.fail('Restart failed while stopping relay')
     return stopCode
   }
 
-  const startCode = await runStart({}, [])
+  const startCode = await runStart(startOptions, [])
   if (startCode !== 0) {
     spinner.fail('Restart failed while starting relay')
     return startCode

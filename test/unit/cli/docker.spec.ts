@@ -10,12 +10,58 @@ import {
   buildComposeArgs,
   composeConfigEnv,
   createPortOverrideComposeFile,
+  detectRunningOverlays,
+  getComposeProjectName,
   runDockerCompose,
 } from '../../../src/cli/utils/docker'
 
 describe('cli docker utils', () => {
   afterEach(() => {
     sinon.restore()
+  })
+
+  it('detects running overlay containers from this Compose project only', async () => {
+    const baseFile = path.resolve('docker-compose.yml')
+    const nginxFile = path.resolve('docker-compose.nginx.yml')
+    const project = getComposeProjectName()
+    const runCommandWithOutputStub = sinon.stub(processUtils, 'runCommandWithOutput').resolves({
+      ok: true,
+      code: 0,
+      stdout: [
+        `nostream\t${project}\t${baseFile}`,
+        `nostream-nginx\t${project}\t${baseFile},${nginxFile}`,
+        `i2pd\t${project}\t${baseFile}`,
+        `caddy\t${project}\t${baseFile}`,
+        `tor\tother-project\t${baseFile}`,
+      ].join('\n'),
+      stderr: '',
+    })
+
+    expect(await detectRunningOverlays()).to.deep.equal({
+      tor: false,
+      i2p: true,
+      nginx: true,
+      local: true,
+    })
+    expect(runCommandWithOutputStub.firstCall.args).to.deep.equal([
+      'docker',
+      [
+        'ps',
+        '--format',
+        '{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.config_files"}}',
+      ],
+    ])
+  })
+
+  it('reports an unavailable container listing', async () => {
+    sinon.stub(processUtils, 'runCommandWithOutput').resolves({
+      ok: false,
+      reason: 'not-found',
+      stdout: '',
+      stderr: '',
+    })
+
+    expect(await detectRunningOverlays()).to.equal(undefined)
   })
 
   it('includes only existing compose files', () => {
