@@ -35,6 +35,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 const PLACEHOLDER: &str = "{{challenge}}";
 
+/// How long a silent step, or the end of a session with no final close, waits for a
+/// frame before its silence is proven. The suite's other silence and drain windows are
+/// 300 ms (`handlers.rs::frames_within`, the capture's drain grace).
+const SILENCE_WINDOW: Duration = Duration::from_millis(300);
+
 fn fixture() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wire-sessions.json");
     let text = std::fs::read_to_string(&path)
@@ -77,7 +82,6 @@ struct Step {
     expect: Vec<String>,
     allow: Vec<Allow>,
     advance_ms: u64,
-    none: bool,
     drain: bool,
     compare: Compare,
     oversized: Option<usize>,
@@ -108,7 +112,6 @@ fn parse_step(value: &Value) -> Step {
             })
             .unwrap_or_default(),
         advance_ms: value["advance_ms"].as_u64().unwrap_or(0),
-        none: value["send"].is_null() && value["drain"].is_null() && value["connect"].is_null(),
         drain: value["drain"].as_bool().unwrap_or(false),
         compare: match value["compare"].as_str() {
             Some("json") => Compare::Json,
@@ -369,6 +372,22 @@ impl Replay {
     }
 }
 
+/// Asserts the socket gives no message at all for `window`: no frame and no close.
+async fn assert_no_frame(
+    client: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    window: Duration,
+    context: &str,
+) {
+    let observed = tokio::time::timeout(window, client.next()).await;
+
+    assert!(
+        observed.is_err(),
+        "{context}: expected silence for {window:?}, observed {observed:?}"
+    );
+}
+
 /// Replays one session.
 async fn replay(session: &Session, random: Arc<RecordedRandom>) -> BTreeMap<String, usize> {
     let server = Server::start(session, random).await;
@@ -419,6 +438,18 @@ async fn replay(session: &Session, random: Arc<RecordedRandom>) -> BTreeMap<Stri
 
             raw.send_text(&text).await;
 
+            if step.expect.is_empty() {
+                let silent = tokio::time::timeout(SILENCE_WINDOW, raw.read_frame()).await;
+
+                assert!(
+                    silent.is_err(),
+                    "{}: step {:?} promised no frame, got {silent:?}",
+                    session.id,
+                    text
+                );
+                continue;
+            }
+
             let mut frames = Vec::new();
             for _ in 0..step.expect.len() {
                 let frame = raw.read_frame().await.expect("a frame");
@@ -429,6 +460,14 @@ async fn replay(session: &Session, random: Arc<RecordedRandom>) -> BTreeMap<Stri
 
             assert_eq!(frames, step.expect, "{}: step {:?}", session.id, text);
         }
+
+        let trailing = tokio::time::timeout(SILENCE_WINDOW, raw.read_frame()).await;
+
+        assert!(
+            trailing.is_err(),
+            "{}: unexpected trailing frame after the last step: {trailing:?}",
+            session.id
+        );
 
         server.shutdown.begin_draining();
         counts.insert("steps".to_owned(), session.steps.len());
@@ -534,28 +573,41 @@ async fn replay(session: &Session, random: Arc<RecordedRandom>) -> BTreeMap<Stri
             .await
             .unwrap_or_else(|error| panic!("{}: send: {error}", session.id));
 
-        if step.none {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+        // The effective expectation decides silence: an empty recording means no frame
+        // is the answer. A skipped session's empty recording is the one exception,
+        // because `frame_count` compares it against AC29 instead.
+        let expected = frame_count(session, step);
 
-            let silent = tokio::time::timeout(Duration::from_millis(1), client.next()).await;
-
-            assert!(
-                silent.is_err(),
-                "{}: step {:?} promised no frame",
-                session.id,
-                text
-            );
+        if expected == 0 {
+            assert_no_frame(
+                &mut client,
+                SILENCE_WINDOW,
+                &format!("{}: step {:?}", session.id, text),
+            )
+            .await;
             steps += 1;
             continue;
         }
 
-        let replay = collect(&mut client, step, frame_count(session, step), &challenge).await;
+        let replay = collect(&mut client, step, expected, &challenge).await;
 
         compare_step(session, step, &replay);
 
         allow.extend(replay.allow);
         counts.insert(format!("step{steps}"), replay.frames.len());
         steps += 1;
+    }
+
+    // With no final close the recording ends at the last step, so a frame arriving now
+    // is as unexpected as one after a silent step. A final close has its own expected
+    // frame, which the branch below reads and checks itself.
+    if session.final_close.is_none() {
+        assert_no_frame(
+            &mut client,
+            SILENCE_WINDOW,
+            &format!("{}: after the last step", session.id),
+        )
+        .await;
     }
 
     if let Some((code, reason)) = &session.final_close {
@@ -575,7 +627,11 @@ async fn replay(session: &Session, random: Arc<RecordedRandom>) -> BTreeMap<Stri
                             session.id
                         )
                     }
-                    Ok(Some(Ok(_))) => continue,
+                    Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                    Ok(Some(Ok(other))) => panic!(
+                        "{}: unexpected trailing frame before the socket closed: {other:?}",
+                        session.id
+                    ),
                 }
             }
         } else {
