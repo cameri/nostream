@@ -3,7 +3,7 @@ import os from 'os'
 import { join, resolve } from 'path'
 
 import { getConfigBaseDir, getProjectPath } from './paths'
-import { runCommand } from './process'
+import { runCommand, runCommandWithOutput } from './process'
 
 export type ComposeOptions = {
   files: string[]
@@ -34,6 +34,32 @@ export const composeConfigEnv = (): NodeJS.ProcessEnv => ({ NOSTR_CONFIG_HOST_DI
 export const runDockerCompose = async ({ files, args, env }: ComposeOptions): Promise<number> => {
   const composeArgs = buildComposeArgs(files, args)
   return runCommand('docker', ['compose', ...composeArgs], { env: { ...composeConfigEnv(), ...env } })
+}
+
+export type RunningOverlays = {
+  tor: boolean
+  i2p: boolean
+  nginx: boolean
+}
+
+export const detectRunningOverlays = async (): Promise<RunningOverlays | undefined> => {
+  const result = await runCommandWithOutput('docker', ['ps', '--format', '{{.Names}}'])
+  if (!result.ok || result.code !== 0) {
+    return undefined
+  }
+
+  const names = new Set(
+    result.stdout
+      .split(/\r?\n/)
+      .map((name) => name.trim())
+      .filter(Boolean),
+  )
+
+  return {
+    tor: names.has('tor'),
+    i2p: names.has('i2pd'),
+    nginx: names.has('nostream-nginx'),
+  }
 }
 
 export const createPortOverrideComposeFile = (port: number): string => {

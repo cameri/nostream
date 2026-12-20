@@ -1,5 +1,6 @@
 import ora from 'ora'
 
+import { detectRunningOverlays } from '../utils/docker'
 import { runCommand, runCommandWithOutput } from '../utils/process'
 import { runStart } from './start'
 import { runStop } from './stop'
@@ -20,6 +21,12 @@ const wasStashCreated = (output: string): boolean => {
 
 export const runUpdate = async (passthrough: string[]): Promise<number> => {
   const spinner = ora('Updating relay...').start()
+
+  const overlays = await detectRunningOverlays()
+  if (!overlays) {
+    spinner.fail('Update failed: could not inspect running containers')
+    return 1
+  }
 
   let code = await runStop({ all: true }, [], false)
   if (code !== 0) {
@@ -71,7 +78,7 @@ export const runUpdate = async (passthrough: string[]): Promise<number> => {
     }
   }
 
-  code = await runStart({}, passthrough)
+  code = await runStart(overlays, passthrough)
   if (code !== 0) {
     spinner.fail('Update finished pull, but restart failed')
     return code

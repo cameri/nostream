@@ -10,12 +10,36 @@ import {
   buildComposeArgs,
   composeConfigEnv,
   createPortOverrideComposeFile,
+  detectRunningOverlays,
   runDockerCompose,
 } from '../../../src/cli/utils/docker'
 
 describe('cli docker utils', () => {
   afterEach(() => {
     sinon.restore()
+  })
+
+  it('detects running overlay containers', async () => {
+    const runCommandWithOutputStub = sinon.stub(processUtils, 'runCommandWithOutput').resolves({
+      ok: true,
+      code: 0,
+      stdout: 'nostream\nnostream-nginx\ntor\n',
+      stderr: '',
+    })
+
+    expect(await detectRunningOverlays()).to.deep.equal({ tor: true, i2p: false, nginx: true })
+    expect(runCommandWithOutputStub.firstCall.args).to.deep.equal(['docker', ['ps', '--format', '{{.Names}}']])
+  })
+
+  it('reports an unavailable container listing', async () => {
+    sinon.stub(processUtils, 'runCommandWithOutput').resolves({
+      ok: false,
+      reason: 'not-found',
+      stdout: '',
+      stderr: '',
+    })
+
+    expect(await detectRunningOverlays()).to.equal(undefined)
   })
 
   it('includes only existing compose files', () => {

@@ -24,6 +24,7 @@ import {
   validateEnvPair,
   validateEnvValues,
 } from '../utils/env-config'
+import { detectRunningOverlays } from '../utils/docker'
 import { logError, logInfo } from '../utils/output'
 import { runStart } from './start'
 import { runStop } from './stop'
@@ -63,13 +64,19 @@ const serialize = (value: unknown): string => {
 const restartRelay = async (): Promise<number> => {
   const spinner = ora('Restarting relay...').start()
 
+  const overlays = await detectRunningOverlays()
+  if (!overlays) {
+    spinner.fail('Restart failed: could not inspect running containers')
+    return 1
+  }
+
   const stopCode = await runStop({ all: true }, [], false)
   if (stopCode !== 0) {
     spinner.fail('Restart failed while stopping relay')
     return stopCode
   }
 
-  const startCode = await runStart({}, [])
+  const startCode = await runStart(overlays, [])
   if (startCode !== 0) {
     spinner.fail('Restart failed while starting relay')
     return startCode
