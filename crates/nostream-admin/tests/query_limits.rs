@@ -138,7 +138,14 @@ async fn delivery_log_caps_the_limit_at_500() {
         .get_with("/admin/notifications/deliveries?limit=501", &cookie)
         .await;
     assert_eq!(response.status, 200, "{}", response.text());
-    assert_eq!(response.json()["entries"].as_array().unwrap().len(), 1);
+    let body = response.json();
+    let entries = body["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    let created_at = common::delivery_log_rows(&server, 1).await[0].created_at;
+    assert_eq!(
+        entries[0]["createdAt"],
+        created_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    );
 }
 
 #[tokio::test]

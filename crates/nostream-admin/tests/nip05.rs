@@ -109,7 +109,7 @@ async fn the_console_lists_the_stored_records() {
             &dave,
             "dave@example.net",
             false,
-            now - Duration::seconds(120),
+            DateTime::from_timestamp_millis(-1).expect("one millisecond before the epoch"),
         ),
     ];
     for verification in &records {
@@ -121,9 +121,10 @@ async fn the_console_lists_the_stored_records() {
         .await;
     assert_eq!(response.status, 200, "{}", response.text());
     let body = response.json();
-    let listed: Vec<String> = body["verifications"]
+    let rows = body["verifications"]
         .as_array()
-        .expect("a verifications list")
+        .expect("a verifications list");
+    let listed: Vec<String> = rows
         .iter()
         .map(|row| row["pubkey"].as_str().expect("a pubkey").to_owned())
         .collect();
@@ -132,6 +133,12 @@ async fn the_console_lists_the_stored_records() {
         vec![bob.clone(), carol.clone(), dave.clone()],
         "every stored record is listed, newest check first: {}",
         response.text()
+    );
+    assert_eq!(rows[0]["lastVerifiedAt"], "2023-11-14T22:13:20.000Z");
+    assert_eq!(rows[2]["lastCheckedAt"], "1969-12-31T23:59:59.999Z");
+    assert_eq!(
+        rows[2].get("lastVerifiedAt"),
+        Some(&serde_json::Value::Null)
     );
     assert_eq!(
         body["pagination"]["total"], 3,

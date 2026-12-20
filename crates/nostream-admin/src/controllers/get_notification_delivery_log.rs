@@ -13,7 +13,7 @@ use crate::controllers::admin_rate_limit_middleware::AdminRateLimited;
 use crate::controllers::with_admin_controller_request_handler::{
     HandlerResult, error_message, json_response,
 };
-use crate::state::AdminState;
+use crate::state::{AdminState, format_utc};
 
 /// The query string.
 #[derive(Debug, Clone, Deserialize)]
@@ -93,7 +93,7 @@ pub async fn handle(
                 "status": entry.status,
                 "attemptNumber": entry.attempt_number,
                 "errorSnippet": entry.error_snippet,
-                "createdAt": entry.created_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "createdAt": format_utc(entry.created_at),
             })
         })
         .collect();

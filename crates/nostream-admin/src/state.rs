@@ -1127,8 +1127,13 @@ pub fn iso8601(now_ms: u64) -> String {
         seconds,
         u32::try_from(millis * 1_000_000).unwrap_or(0),
     )
-    .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    .map(format_utc)
     .unwrap_or_default()
+}
+
+/// Stored timestamps can predate the epoch, unlike the unsigned millisecond clock.
+pub(crate) fn format_utc(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// Logs a merged document's validation issues: an operator who saved a document the validator
@@ -1183,6 +1188,12 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn iso8601_preserves_milliseconds_and_leaves_an_out_of_range_time_blank() {
+        assert_eq!(iso8601(1_007), "1970-01-01T00:00:01.007Z");
+        assert_eq!(iso8601(u64::MAX), "");
+    }
 
     #[test]
     fn a_failed_count_still_separates_a_regular_file() {
