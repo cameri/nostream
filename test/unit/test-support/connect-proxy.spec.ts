@@ -61,6 +61,27 @@ describe('ConnectProxy', () => {
     client.destroy()
   })
 
+  it('forwards bytes sent in the same packet as the CONNECT headers', async () => {
+    const port = await startEcho()
+    proxy = await ConnectProxy.start('accept')
+
+    const client = await openClient(proxy.url)
+    let received = ''
+    const echoed = new Promise<void>((resolve) =>
+      client.on('data', (chunk) => {
+        received += chunk.toString()
+        if (received.includes('early')) {
+          resolve()
+        }
+      }),
+    )
+    client.write(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\nearly`)
+
+    await echoed
+    expect(received).to.match(/^HTTP\/1\.1 200 [^]*early$/)
+    client.destroy()
+  })
+
   it('answers 403 and opens nothing when it is set to forbid', async () => {
     proxy = await ConnectProxy.start('forbidden')
 
@@ -92,9 +113,9 @@ describe('ConnectProxy', () => {
   })
 
   it('answers 502 when the target cannot be reached', async () => {
+    proxy = await ConnectProxy.start('accept')
     const free = await ConnectProxy.unreachableUrl()
     const closedPort = new URL(free).port
-    proxy = await ConnectProxy.start('accept')
 
     const client = await openClient(proxy.url)
     client.write(`CONNECT 127.0.0.1:${closedPort} HTTP/1.1\r\nHost: 127.0.0.1:${closedPort}\r\n\r\n`)

@@ -30,13 +30,14 @@ export class ConnectProxy {
     const server = createServer()
     const proxy = new ConnectProxy(server, behaviour)
 
-    server.on('connect', (request, socket) => proxy.handle(request, socket))
+    server.on('connect', (request, socket, head) => proxy.handle(request, socket, head))
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
 
     return proxy
   }
 
-  // A proxy URL with nothing listening behind it: the port is taken from a server that is closed again.
+  // A proxy URL nothing was listening on when it was made: the port is taken from a server that is closed again. It is
+  // not reserved, so start any other listener before calling this to keep it from being handed the same port.
   public static async unreachableUrl(): Promise<string> {
     const server = createServer()
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -57,7 +58,7 @@ export class ConnectProxy {
     await new Promise<void>((resolve) => this.server.close(() => resolve()))
   }
 
-  private handle(request: IncomingMessage, client: Duplex): void {
+  private handle(request: IncomingMessage, client: Duplex, head: Buffer): void {
     this.sockets.add(client)
     client.on('close', () => this.sockets.delete(client))
     client.on('error', () => client.destroy())
@@ -94,6 +95,10 @@ export class ConnectProxy {
     upstream.on('connect', () => {
       tunnelled = true
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      // Bytes the client sent in the same packet as the CONNECT headers belong to the tunnel.
+      if (head.length > 0) {
+        upstream.write(head)
+      }
       upstream.pipe(client)
       client.pipe(upstream)
     })
