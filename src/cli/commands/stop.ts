@@ -3,14 +3,20 @@ import ora from 'ora'
 import { StopOptions } from '../types'
 import { runDockerCompose } from '../utils/docker'
 
+type StopComposeOptions = {
+  allowMissingNginxEnv?: boolean
+  includeAll?: boolean
+}
+
 export const runStop = async (
   options: StopOptions,
   passthrough: string[],
-  allowMissingNginxEnv = true,
+  { allowMissingNginxEnv = true, includeAll: includeAllOverride }: StopComposeOptions = {},
 ): Promise<number> => {
   const composeFiles = ['docker-compose.yml']
 
-  const includeAll = options.all || (!options.tor && !options.i2p && !options.nginx && !options.local)
+  const includeAll =
+    includeAllOverride ?? (options.all || (!options.tor && !options.i2p && !options.nginx && !options.local))
 
   if (includeAll || options.tor) {
     composeFiles.push('docker-compose.tor.yml')

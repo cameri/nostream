@@ -41,7 +41,11 @@ describe('runUpdate', () => {
     const code = await runUpdate([])
 
     expect(code).to.equal(1)
-    expect(runStopStub.firstCall.args).to.deep.equal([{ all: true }, [], false])
+    expect(runStopStub.firstCall.args).to.deep.equal([
+      { tor: false, i2p: false, nginx: false },
+      [],
+      { allowMissingNginxEnv: false, includeAll: false },
+    ])
     expect(runCommandStub.firstCall.args).to.deep.equal(['git', ['pull']])
     expect(runCommandStub.secondCall.args).to.deep.equal(['git', ['stash', 'pop']])
     expect(runStartStub.called).to.equal(false)
@@ -68,6 +72,7 @@ describe('runUpdate', () => {
 
   it('restarts the overlays that were running before the stop', async () => {
     detectOverlays.resolves({ tor: true, i2p: false, nginx: true })
+    sinon.stub(startCommand, 'ensureNginxBootstrap').resolves()
     const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
     const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
     sinon.stub(processUtils, 'runCommandWithOutput').resolves({
@@ -80,7 +85,11 @@ describe('runUpdate', () => {
 
     expect(await runUpdate([])).to.equal(0)
 
-    expect(runStopStub.firstCall.args).to.deep.equal([{ all: true }, [], false])
+    expect(runStopStub.firstCall.args).to.deep.equal([
+      { tor: true, i2p: false, nginx: true },
+      [],
+      { allowMissingNginxEnv: false, includeAll: false },
+    ])
     expect(runStartStub.firstCall.args).to.deep.equal([{ tor: true, i2p: false, nginx: true }, []])
   })
 

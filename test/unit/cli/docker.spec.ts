@@ -19,16 +19,26 @@ describe('cli docker utils', () => {
     sinon.restore()
   })
 
-  it('detects running overlay containers', async () => {
+  it('detects running overlay containers from this Compose project only', async () => {
+    const baseFile = path.resolve('docker-compose.yml')
+    const nginxFile = path.resolve('docker-compose.nginx.yml')
     const runCommandWithOutputStub = sinon.stub(processUtils, 'runCommandWithOutput').resolves({
       ok: true,
       code: 0,
-      stdout: 'nostream\nnostream-nginx\ntor\n',
+      stdout: [
+        `nostream\t${baseFile}`,
+        `nostream-nginx\t${baseFile},${nginxFile}`,
+        `i2pd\t${baseFile}`,
+        `tor\t/other/project/docker-compose.yml`,
+      ].join('\n'),
       stderr: '',
     })
 
-    expect(await detectRunningOverlays()).to.deep.equal({ tor: true, i2p: false, nginx: true })
-    expect(runCommandWithOutputStub.firstCall.args).to.deep.equal(['docker', ['ps', '--format', '{{.Names}}']])
+    expect(await detectRunningOverlays()).to.deep.equal({ tor: false, i2p: true, nginx: true })
+    expect(runCommandWithOutputStub.firstCall.args).to.deep.equal([
+      'docker',
+      ['ps', '--format', '{{.Names}}\t{{.Label "com.docker.compose.project.config_files"}}'],
+    ])
   })
 
   it('reports an unavailable container listing', async () => {

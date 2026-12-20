@@ -45,8 +45,20 @@ describe('runStop nginx variables', () => {
   it('leaves placeholders out when a caller must fail fast', async () => {
     const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(1)
 
-    expect(await runStop({ all: true }, [], false)).to.equal(1)
+    expect(
+      await runStop({ nginx: true }, [], { allowMissingNginxEnv: false, includeAll: false }),
+    ).to.equal(1)
     expect(runDockerComposeStub.firstCall.args[0].files).to.include('docker-compose.nginx.yml')
+    expect(runDockerComposeStub.firstCall.args[0].env).to.deep.equal({})
+  })
+
+  it('does not include the nginx overlay for a base-only restart stop', async () => {
+    const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(0)
+
+    expect(
+      await runStop({}, [], { allowMissingNginxEnv: false, includeAll: false }),
+    ).to.equal(0)
+    expect(runDockerComposeStub.firstCall.args[0].files).to.deep.equal(['docker-compose.yml'])
     expect(runDockerComposeStub.firstCall.args[0].env).to.deep.equal({})
   })
 })
@@ -70,31 +82,86 @@ describe('config set --restart', () => {
     fs.rmSync(tempDir, { recursive: true, force: true })
   })
 
-  it('keeps the fail-fast stop and restores the nginx overlay for restart', async () => {
+  it('restores the nginx overlay after preflighting it', async () => {
     sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: true })
+    const ensureNginxStub = sinon.stub(startCommand, 'ensureNginxBootstrap').resolves()
     const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
     const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
 
     expect(
       await runConfigSet('limits.event.retention.maxDays', '30', { restart: true, validate: false }),
     ).to.equal(0)
-    expect(runStopStub.firstCall.args).to.deep.equal([{ all: true }, [], false])
+    expect(ensureNginxStub.calledOnce).to.equal(true)
+    expect(runStopStub.firstCall.args).to.deep.equal([
+      { tor: false, i2p: false, nginx: true },
+      [],
+      { allowMissingNginxEnv: false, includeAll: false },
+    ])
     expect(runStartStub.firstCall.args).to.deep.equal([{ tor: false, i2p: false, nginx: true }, []])
+  })
+
+  it('restarts a base-only stack without nginx variables', async () => {
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: false })
+    const ensureNginxStub = sinon.stub(startCommand, 'ensureNginxBootstrap').resolves()
+    const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
+    const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
+
+    expect(
+      await runConfigSet('limits.event.retention.maxDays', '30', { restart: true, validate: false }),
+    ).to.equal(0)
+    expect(ensureNginxStub.called).to.equal(false)
+    expect(runStopStub.firstCall.args).to.deep.equal([
+      { tor: false, i2p: false, nginx: false },
+      [],
+      { allowMissingNginxEnv: false, includeAll: false },
+    ])
+    expect(runStartStub.firstCall.args).to.deep.equal([{ tor: false, i2p: false, nginx: false }, []])
+  })
+
+  it('leaves the relay up when nginx preflight fails', async () => {
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: true })
+    sinon.stub(startCommand, 'ensureNginxBootstrap').rejects(new Error('RELAY_DOMAIN is required'))
+    const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
+    const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
+
+    expect(
+      await runConfigSet('limits.event.retention.maxDays', '30', { restart: true, validate: false }),
+    ).to.equal(1)
+    expect(runStopStub.called).to.equal(false)
+    expect(runStartStub.called).to.equal(false)
   })
 })
 
 describe('dev docker clean', () => {
-  afterEach(() => {
-    sinon.restore()
+  const originalEnv = { RELAY_DOMAIN: process.env.RELAY_DOMAIN, CERTBOT_EMAIL: process.env.CERTBOT_EMAIL }
+
+  beforeEach(() => {
+    delete process.env.RELAY_DOMAIN
+    delete process.env.CERTBOT_EMAIL
   })
 
-  it('keeps the fail-fast stop before pruning', async () => {
-    const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
+  afterEach(() => {
+    sinon.restore()
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) {
+        delete process.env[key]
+      } else {
+        process.env[key] = value
+      }
+    }
+  })
+
+  it('keeps nginx placeholders enabled for cleanup', async () => {
+    const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(0)
     const runCommandStub = sinon.stub(processUtils, 'runCommand').resolves(0)
 
     expect(await runDevDockerClean({ yes: true })).to.equal(0)
 
-    expect(runStopStub.firstCall.args).to.deep.equal([{ all: true }, [], false])
+    expect(runDockerComposeStub.firstCall.args[0].files).to.include('docker-compose.nginx.yml')
+    expect(runDockerComposeStub.firstCall.args[0].env).to.deep.equal({
+      RELAY_DOMAIN: 'unused.invalid',
+      CERTBOT_EMAIL: 'unused@unused.invalid',
+    })
     expect(runCommandStub.firstCall.args).to.deep.equal(['docker', ['system', 'prune', '-a', '-f']])
     expect(runCommandStub.secondCall.args).to.deep.equal(['docker', ['volume', 'prune', '-f']])
   })

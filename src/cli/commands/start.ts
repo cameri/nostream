@@ -12,7 +12,7 @@ import { runCommand } from '../utils/process'
 const FQDN_REGEX =
   /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 
-const ensureNginxBootstrap = async (): Promise<void> => {
+export const ensureNginxBootstrap = async (): Promise<void> => {
   const relayDomain = process.env.RELAY_DOMAIN?.trim()
   if (!relayDomain) {
     throw new Error(

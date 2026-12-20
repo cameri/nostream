@@ -43,17 +43,31 @@ export type RunningOverlays = {
 }
 
 export const detectRunningOverlays = async (): Promise<RunningOverlays | undefined> => {
-  const result = await runCommandWithOutput('docker', ['ps', '--format', '{{.Names}}'])
+  const composeFile = resolveComposeFile('docker-compose.yml')
+  const result = await runCommandWithOutput('docker', [
+    'ps',
+    '--format',
+    '{{.Names}}\t{{.Label "com.docker.compose.project.config_files"}}',
+  ])
   if (!result.ok || result.code !== 0) {
     return undefined
   }
 
-  const names = new Set(
-    result.stdout
-      .split(/\r?\n/)
-      .map((name) => name.trim())
-      .filter(Boolean),
-  )
+  const names = new Set<string>()
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const [name, configFiles = ''] = line.split('\t')
+    if (!name) {
+      continue
+    }
+
+    const files = configFiles
+      .split(',')
+      .map((file) => file.trim())
+      .filter(Boolean)
+    if (files.some((file) => resolve(file) === composeFile)) {
+      names.add(name.trim())
+    }
+  }
 
   return {
     tor: names.has('tor'),
