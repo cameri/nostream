@@ -31,12 +31,12 @@ either: a regression that restores a fully-qualified call stays invisible.
 
 ## Decisions
 
-| id | record | what |
-|---|---|---|
-| D51 | this ADR | the six doors and the two log sites run `nostream_config::validate_document_and_fit`, superseding ADR 0032 D38's "the admin API is not converted" clause |
-| D52 | this ADR | `nostream-unit` gains a `[[deny]]` rule that fails on a path expression as well as on an expanded `use` path, naming `file:line` and the declared message |
+| id  | record   | what                                                                                                                                                                                                               |
+| --- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D51 | this ADR | the six doors and the two log sites run `nostream_config::validate_document_and_fit`, superseding ADR 0032 D38's "the admin API is not converted" clause                                                           |
+| D52 | this ADR | `nostream-unit` gains a `[[deny]]` rule that fails on a path expression as well as on an expanded `use` path, naming `file:line` and the declared message                                                          |
 | D53 | this ADR | `crates/nostream-admin/spec/admin-settings-validate.unit.toml` enumerates the crate's real imports — eleven `nostream_config` and four `nostream_storage` — and carries two deny entries; its preview is generated |
-| D54 | this ADR | the two log-only sites and the `#[cfg(test)]` caller are in scope with no per-file exemption, because the scan is crate-wide and cfg-blind |
+| D54 | this ADR | the two log-only sites and the `#[cfg(test)]` caller are in scope with no per-file exemption, because the scan is crate-wide and cfg-blind                                                                         |
 
 ### D51 — The composition at every door, and no door left on the walk
 
@@ -47,7 +47,7 @@ it. `settings()` logs the walk's findings and leaves the operator's typed findin
 `log_fit_issue`'s once-per-rendering line (upstream #1473's `admin_issue_logging` test); both
 keep their signatures, and the composition is the only walk entry the crate may call (D52).
 `patch_settings.rs:178` composes the merged document with the defaults before
-the save at `:189`; that document is now *derived* from the one the save writes
+the save at `:189`; that document is now _derived_ from the one the save writes
 (`next_merged = merge(defaults, &next_user)`, `:70-74`) rather than the old merged document with
 each change poked into it, because the poke form drops the defaults' keys a container write
 restores and so refuses a document the save would make valid — `write_path`'s container-write
@@ -61,7 +61,7 @@ backup does not fit is refused with `ConfigError::BackupInvalid { paths }` and w
 The behaviour change is intended and one-directional: a document the walk approves but the
 typed schema cannot represent (a fractional `limits.event.pow.periodMs`, a `u32` overflow) is
 no longer written by the admin API. A document written before this change stays readable — the
-daemon already discarded it — while a *write* to it now fails. `POST /admin/settings/validate`
+daemon already discarded it — while a _write_ to it now fails. `POST /admin/settings/validate`
 still never refuses and still answers `200`; the gate 404s that route while such a document is
 stored, and that is unchanged (a product decision, out of scope here).
 
@@ -173,8 +173,16 @@ that import no type or module. Renaming that macro to `disk` leaves `disk::write
 visible, while `use std as core;` makes `core::env` refer to the module. Other imports
 are assumed to bind a name in the type namespace unless known otherwise. An unrelated
 macro or function imported under the same name can therefore hide a module from the
-scan. Each file is its own root. The scan does not resolve re-exports across files or
-infer names from ancestor globs.
+scan. Each file is its own root. The scan does not resolve re-exports across files. For #1581, an
+ancestor glob in scope (such as `use std::*;` or an aliased `use g::*;`) also resolves
+qualified paths and nested imports such as `fs::write(p, b)` and `use fs::*;` against a
+denied prefix while leaving the bare glob and sibling paths (`use std::*;`, `fs::read(p)`)
+permitted; explicit bindings, local items, and type parameters shadow globs in the same or
+outer scopes up to the enclosing module boundary, while inner-scope globs remain candidates
+against outer bindings and chained globs expand up to the denied prefix length. External
+crate exports are still unknown to the text scan, so an unrelated inner glob without a local
+binding does not shadow an outer alias, and single-segment calls are caught through a parent
+glob import (`use std::fs::*;`) rather than an ancestor glob.
 Capability checks still compare the expanded import itself, so an
 enumerated declaration can reject a bare crate import before the deny check runs.
 

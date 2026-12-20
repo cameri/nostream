@@ -850,6 +850,13 @@ struct Scope {
     associated_items: bool,
     /// Possible import indices across configurations. A local type has no indices.
     bindings: BTreeMap<String, Vec<usize>>,
+    /// Glob import indices in this scope (`use foo::*;`).
+    globs: Vec<usize>,
+}
+
+struct BindingLookup<'s, 'p> {
+    binding: Option<(&'s [usize], &'p [String])>,
+    globs: Vec<(usize, &'p [String])>,
 }
 
 #[derive(Default)]
@@ -870,12 +877,13 @@ impl Paths {
     }
 
     /// A qualified path starts in the named module, bypassing block-local bindings.
-    fn binding<'a>(
-        &self,
+    fn lookup<'s, 'p>(
+        &'s self,
         mut scope: usize,
-        mut path: &'a [String],
+        mut path: &'p [String],
         seen: &[usize],
-    ) -> Option<(&[usize], &'a [String])> {
+        include_globs: bool,
+    ) -> Option<BindingLookup<'s, 'p>> {
         match path.first()?.as_str() {
             "self" => {
                 scope = self.module(scope);
@@ -897,20 +905,40 @@ impl Paths {
             _ => {}
         }
         let (name, suffix) = path.split_first()?;
+        let mut globs = Vec::new();
         loop {
             let current = &self.scopes[scope];
             // Skip the import being resolved, keeping other bindings of the
-            // same name. A local type still stops the search.
+            // same name. A local type still stops the search. Same-scope globs
+            // are shadowed by an explicit binding; inner-scope globs collected
+            // before reaching an outer binding are kept as candidates.
             if let Some(indices) = current.bindings.get(name)
                 && (indices.is_empty() || indices.iter().any(|index| !seen.contains(index)))
             {
-                return Some((indices, suffix));
+                return Some(BindingLookup {
+                    binding: Some((indices, suffix)),
+                    globs,
+                });
+            }
+            if include_globs {
+                for &glob_index in &current.globs {
+                    if !seen.contains(&glob_index) {
+                        globs.push((glob_index, path));
+                    }
+                }
             }
             if current.module {
-                return None;
+                break;
             }
-            scope = current.parent?;
+            let Some(parent) = current.parent else {
+                break;
+            };
+            scope = parent;
         }
+        (!globs.is_empty()).then_some(BindingLookup {
+            binding: None,
+            globs,
+        })
     }
 
     /// Follow every alternative at the nearest scope. The scan reads all cfg
@@ -920,24 +948,35 @@ impl Paths {
         path: &[String],
         scope: Option<usize>,
         origin: Option<usize>,
+        glob_prefix_limit: Option<usize>,
         matches: impl Fn(&[String], Option<&[usize]>) -> bool,
     ) -> bool {
         let mut pending = vec![(
             Cow::Borrowed(path),
             scope,
             origin.into_iter().collect::<Vec<_>>(),
+            0usize,
         )];
         let mut expanded = BTreeSet::new();
-        while let Some((path, scope, seen)) = pending.pop() {
-            let binding = scope.and_then(|scope| self.binding(scope, &path, &seen));
-            if matches(&path, binding.map(|(indices, _)| indices)) {
+        while let Some((path, scope, seen, glob_added)) = pending.pop() {
+            let lookup = scope
+                .and_then(|scope| self.lookup(scope, &path, &seen, glob_prefix_limit.is_some()));
+            let binding = lookup
+                .as_ref()
+                .and_then(|found| found.binding.map(|(indices, _)| indices));
+            if matches(&path, binding) {
                 return true;
             }
-            if let Some((indices, suffix)) = binding {
+            let Some(found) = lookup else {
+                continue;
+            };
+            let binding_len = found.binding.map_or(0, |(indices, _)| indices.len());
+            let total_candidates = binding_len + found.globs.len();
+            if let Some((indices, suffix)) = found.binding {
                 for &index in indices {
                     // Conditional aliases can converge on the same path.
                     if seen.contains(&index)
-                        || (indices.len() > 1 && !expanded.insert((index, suffix.to_vec())))
+                        || (total_candidates > 1 && !expanded.insert((index, suffix.to_vec())))
                     {
                         continue;
                     }
@@ -945,7 +984,30 @@ impl Paths {
                     chain.push(index);
                     let item = &self.imports[index];
                     let next = [&item.import.path[..], suffix].concat();
-                    pending.push((Cow::Owned(next), item.scope, chain));
+                    pending.push((Cow::Owned(next), item.scope, chain, glob_added));
+                }
+            }
+            if let Some(limit) = glob_prefix_limit {
+                for (index, glob_path) in found.globs {
+                    let item = &self.imports[index];
+                    let added = if matches!(
+                        item.import.path.first().map(String::as_str),
+                        Some("self" | "super" | "crate")
+                    ) {
+                        0
+                    } else {
+                        item.import.path.len()
+                    };
+                    if glob_added + added >= limit
+                        || seen.contains(&index)
+                        || (total_candidates > 1 && !expanded.insert((index, glob_path.to_vec())))
+                    {
+                        continue;
+                    }
+                    let mut chain = seen.clone();
+                    chain.push(index);
+                    let next = [&item.import.path[..], glob_path].concat();
+                    pending.push((Cow::Owned(next), item.scope, chain, glob_added + added));
                 }
             }
         }
@@ -967,6 +1029,7 @@ impl Paths {
                         &item.import.path,
                         item.scope,
                         Some(index),
+                        None,
                         |path, binding| match binding {
                             Some(indices) => indices.is_empty(),
                             None => !imports::outside_type_namespace(path),
@@ -1004,19 +1067,29 @@ impl Paths {
         entry: &str,
     ) -> bool {
         let glob = origin.is_some_and(|index| self.imports[index].glob);
+        let parent_len = entry
+            .rsplit_once("::")
+            .map(|(parent, _)| parent.split("::").count());
         let matches = |path: &[String]| {
             let resolved = resolve_extern_path(path, externs);
             path_starts_with(&resolved, entry)
                 || (glob
                     && entry.rsplit_once("::").is_some_and(|(parent, _)| {
-                        resolved.len() == parent.split("::").count()
+                        resolved.len() == parent_len.unwrap_or_default()
                             && path_starts_with(&resolved, parent)
                     }))
         };
         if path.len() < 2 && !glob {
             return matches(path);
         }
-        self.any_path(path, scope, origin, |path, _| matches(path))
+        let glob_prefix_limit = if glob {
+            parent_len.unwrap_or(1)
+        } else {
+            entry.split("::").count()
+        };
+        self.any_path(path, scope, origin, Some(glob_prefix_limit), |path, _| {
+            matches(path)
+        })
     }
 }
 
@@ -1045,14 +1118,17 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 && index <= statement.end
             {
                 for item in imports::expand(&statement.body) {
-                    if let Some(name) = &item.binding
-                        && name != "_"
-                    {
-                        found.scopes[scope]
-                            .bindings
-                            .entry(name.clone())
-                            .or_default()
-                            .push(found.imports.len());
+                    let import_index = found.imports.len();
+                    if let Some(name) = &item.binding {
+                        if name != "_" {
+                            found.scopes[scope]
+                                .bindings
+                                .entry(name.clone())
+                                .or_default()
+                                .push(import_index);
+                        }
+                    } else {
+                        found.scopes[scope].globs.push(import_index);
                     }
                     found.imports.push(ScopedImport {
                         import: Import {

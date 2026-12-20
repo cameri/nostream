@@ -409,6 +409,23 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         ),
         ("mod inner { use std::fs; fn f() { fs::write(p, b); } }", 1),
         ("fn f() { let w = fs::write; use std::fs; }", 1),
+        ("use std::*;\nfn f() { fs::write(p, b); }", 2),
+        ("use ::std::*;\nfn f() { fs::write(p, b); }", 2),
+        ("use std::*;\nfn f() { self::fs::write(p, b); }", 2),
+        (
+            "use std::*;\nmod child { fn f() { super::fs::write(p, b); } }",
+            2,
+        ),
+        (
+            "use std::*;\nmod child { use super::*; fn f() { fs::write(p, b); } }",
+            2,
+        ),
+        ("use std::*;\nuse fs::write;", 2),
+        ("use std::*;\nuse fs::*;", 2),
+        (
+            "use std::fmt as fs;\nfn f() { use std::*; fs::write(p, b); }",
+            2,
+        ),
     ] {
         std::fs::write(&source, code).expect("write the scratch source");
         let Err(Failure::Check(message)) = run_with_source("internal_group", &source) else {
@@ -457,6 +474,11 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
         "fn f() { use std::fs; self::fs::write(); }",
         "use std::fs; mod child { use self::fs::*; mod fs {} }",
         "use std::fs; // fs::write()\nconst S: &str = \"use std::fs::*;\";",
+        "use std::*; fn f() { fs::read(p); }",
+        "use std::*; mod other { fn f() { fs::write(p, b); } }",
+        "use std::*; use std::fmt as fs; fn f() { fs::write(p, b); }",
+        "use std::*; fn f() { struct fs; fs::write(p, b); }",
+        "use std::*; fn f() { write(p, b); }",
     ] {
         std::fs::write(&source, code).expect("write the scratch source");
         run_with_source("internal_group", &source)
@@ -1030,6 +1052,12 @@ fn generated_denials(segments: &[&str]) -> Vec<(String, usize)> {
         let alias = format!("m{split}");
         if split + 1 == len {
             cases.push((format!("use {prefix}::*;"), 1));
+        } else {
+            cases.push((format!("use {prefix}::*;\nfn f() {{ {suffix}(); }}"), 2));
+            cases.push((
+                format!("use {prefix} as g{split};\nuse g{split}::*;\nfn f() {{ {suffix}(); }}"),
+                3,
+            ));
         }
         cases.push((
             format!("use {prefix} as {alias};\nfn f() {{ {alias}::{suffix}(); }}"),
