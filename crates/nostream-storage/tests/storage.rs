@@ -52,9 +52,9 @@ async fn the_repository_traits_are_dyn_compatible() {
         InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
         Nip05VerificationRepository, NotificationDeliveryLogRepository,
         NotificationOutboxRepository, OutboxMessage, OutboxPayload, PeeringPayment,
-        PeeringPaymentCursor, PeeringPaymentRepository, QueryStream, ReconciliationItem, Report,
-        ReportRepository, ScanCursor, StorageFuture, StreamedEvent, User, UserPatch,
-        UserRepository,
+        PeeringPaymentCursor, PeeringPaymentRepository, PeeringSettlementOutcome, QueryStream,
+        ReconciliationItem, Report, ReportRepository, ScanCursor, StorageFuture, StreamedEvent,
+        User, UserPatch, UserRepository,
     };
 
     struct Noop;
@@ -232,6 +232,18 @@ async fn the_repository_traits_are_dyn_compatible() {
 
         fn save<'a>(&'a self, _payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
             unsupported("noop::peering_payments::save")
+        }
+
+        fn settle_invoice<'a>(
+            &'a self,
+            _peer_pubkey: &'a Pubkey,
+            _invoice_id: &'a str,
+            _amount_paid_msats: i64,
+            _term_amount_msats: i64,
+            _term_period_seconds: i32,
+            _settled_at: chrono::DateTime<chrono::Utc>,
+        ) -> StorageFuture<'a, PeeringSettlementOutcome> {
+            unsupported("noop::peering_payments::settle_invoice")
         }
 
         fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>> {

@@ -18,6 +18,7 @@ use super::rows;
 use crate::error::StorageError;
 use crate::repositories::{
     PeeringPayment, PeeringPaymentCursor, PeeringPaymentDirection, PeeringPaymentStatus,
+    PeeringSettlementOutcome,
 };
 
 const SELL: u8 = 0;
@@ -192,6 +193,50 @@ pub(crate) fn save(
         )?;
     }
     Ok(stored)
+}
+
+/// Applies one paid peering invoice to the seller row in the caller's write transaction.
+///
+/// The read, transition and save share one transaction, and the transition checks
+/// `last_settled_invoice_id`, so a duplicate settlement returns
+/// [`PeeringSettlementOutcome::Duplicate`] without moving the period or the sweep entry.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settle_invoice(
+    txn: &mut RwTxn<'_>,
+    databases: &Databases,
+    peer_pubkey: &Pubkey,
+    invoice_id: &str,
+    amount_paid_msats: i64,
+    term_amount_msats: i64,
+    term_period_seconds: i32,
+    settled_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<PeeringSettlementOutcome, StorageError> {
+    let Some(payment) = load(txn, databases, peer_pubkey, PeeringPaymentDirection::Sell)? else {
+        return Err(StorageError::InvalidArgument {
+            message: "peering payment row does not exist",
+        });
+    };
+    match crate::records::settle_peering_payment(
+        &payment,
+        invoice_id,
+        amount_paid_msats,
+        term_amount_msats,
+        term_period_seconds,
+        settled_at,
+    )? {
+        PeeringSettlementOutcome::Duplicate(payment) => {
+            Ok(PeeringSettlementOutcome::Duplicate(payment))
+        }
+        PeeringSettlementOutcome::Applied(payment) => {
+            let stored = save(txn, databases, &payment, now)?;
+            Ok(PeeringSettlementOutcome::Applied(stored))
+        }
+        PeeringSettlementOutcome::Underpaid(payment) => {
+            let stored = save(txn, databases, &payment, now)?;
+            Ok(PeeringSettlementOutcome::Underpaid(stored))
+        }
+    }
 }
 
 /// `list`: the seller-side rows in peer-pubkey order.

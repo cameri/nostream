@@ -7,8 +7,9 @@ proof, and a configured pubkey list for trust.
 
 This document covers relay identity and the v4 paid-peering seller ledger
 contract. Feed treatment, sync, on-demand requests, invoice delivery, access
-enforcement and the admin console build on it; the seller-ledger storage and
-operator read below are implemented in `nostream-storage`.
+enforcement and the admin console build on it; the seller-ledger storage,
+idempotent settlement transition and operator read below are implemented in
+`nostream-storage`.
 
 ## Relay keypair
 
@@ -151,18 +152,22 @@ The ledger transition contract is:
   initial invoice records `current_invoice_id`, the term snapshot and
   `invoiced`; issuing a renewal before the current period ends records
   `renewal_invoice_id` and `renewal_pending` without moving `period_end` yet.
-- **Settled:** a paid invoice activates the relationship with `status = active`,
-  clears the open invoice pointers, records `last_settled_invoice_id` and
-  `last_settled_at`, and sets `period_start`/`period_end`. A still-running period
-  extends from its existing `period_end`; a lapsed or first period starts at the
-  settlement time. A new period ends at `period_start + term_period_seconds`.
-- **Idempotent replay:** settling the same invoice again changes neither the
-  invoice confirmation nor the paid period: an already-confirmed invoice keeps
-  its first `confirmed_at`/`amount_paid`, and a duplicate settlement of the
-  recorded invoice does not extend the period a second time or credit a user
-  balance. A replay of the settled row leaves the period unchanged.
-- **Underpaid:** a payment below `term_amount_msats` records `last_error` and
-  does not activate access or set a paid period.
+- **Settled:** `PeeringPaymentRepository::settle_invoice` atomically applies a
+  paid invoice to the seller row: it activates the relationship with
+  `status = active`, clears the open invoice pointers, records
+  `last_settled_invoice_id` and `last_settled_at`, and sets
+  `period_start`/`period_end`. A still-running period extends from its existing
+  `period_end`; a lapsed or first period starts at the settlement time. A new
+  period ends at `period_start + term_period_seconds`.
+- **Idempotent replay:** `settle_invoice` checks `last_settled_invoice_id`
+  before extending the period and returns `Duplicate` with the row unchanged when
+  that invoice was already applied, so a duplicate settlement does not extend the
+  period a second time. An already-confirmed invoice keeps its first
+  `confirmed_at`/`amount_paid` and a peering settlement never credits a user
+  balance.
+- **Underpaid:** a payment below `term_amount_msats` returns `Underpaid`, records
+  `last_error` as `underpaid: received <paid> of <term> msats`, and does not
+  activate access or set a paid period.
 - **Expired or lapsed:** an expired open invoice clears its pointer and records
   the failure; an ended paid period moves to `lapsed`, clears the open pointers
   and ends feed access. A lapsed peer loses feed reads but keeps its stored data

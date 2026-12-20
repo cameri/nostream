@@ -23,8 +23,9 @@ use nostream_storage::repositories::{
     InvoiceRepository, InvoiceStatus, InvoiceUnit, NewDeliveryLogEntry, NewReport,
     Nip05Verification, Nip05VerificationRepository, NotificationDeliveryLogRepository,
     NotificationOutboxRepository, OutboxMessage, PeeringPayment, PeeringPaymentCursor,
-    PeeringPaymentDirection, PeeringPaymentRepository, PeeringPaymentStatus, QueryStream,
-    ReconciliationItem, Report, ReportRepository, User, UserPatch, UserRepository, collect_records,
+    PeeringPaymentDirection, PeeringPaymentRepository, PeeringPaymentStatus,
+    PeeringSettlementOutcome, QueryStream, ReconciliationItem, Report, ReportRepository, User,
+    UserPatch, UserRepository, collect_records,
 };
 
 /// The nine repositories one replay calls, as the traits rather than a concrete backend.
@@ -1410,8 +1411,9 @@ pub async fn assert_peering_payment_ledger(repo: &dyn PeeringPaymentRepository) 
 }
 
 /// Shared duplicate-settlement/idempotency contract: confirming the same peering invoice again
-/// leaves its first confirmation and the payee balance unchanged, and replaying the same
-/// settled ledger row does not extend the paid period a second time.
+/// leaves its first confirmation and the payee balance unchanged, applying the same settlement
+/// twice leaves the paid period where the first call put it, and a renewal extends from the
+/// running period end.
 pub async fn assert_duplicate_peering_settlement_is_idempotent(
     invoices: &dyn InvoiceRepository,
     payments: &dyn PeeringPaymentRepository,
@@ -1421,25 +1423,23 @@ pub async fn assert_duplicate_peering_settlement_is_idempotent(
         .with_ymd_and_hms(2026, 12, 16, 12, 0, 0)
         .single()
         .expect("a fixture instant");
+    let term_amount_msats = 21_000;
+    let term_period_seconds = 2_592_000;
     let period_end = now + Duration::days(30);
     let peer = Pubkey::from_byte_array([88; 32]);
     let invoice_id = "invoice-duplicate-settlement";
 
-    users
-        .admit_user(&peer, now)
-        .await
-        .expect("the payee row exists");
-    let invoice = Invoice {
-        id: invoice_id.to_owned(),
-        pubkey: peer,
-        bolt11: "lnbc-peering-duplicate".to_owned(),
-        amount_requested: 21_000,
+    let peering_invoice = |id: &str, pubkey: Pubkey| Invoice {
+        id: id.to_owned(),
+        pubkey,
+        bolt11: format!("lnbc-peering-{id}"),
+        amount_requested: term_amount_msats,
         amount_paid: None,
         unit: InvoiceUnit::Msats,
         status: InvoiceStatus::Pending,
         purpose: InvoicePurpose::Peering,
-        term_amount_msats: Some(21_000),
-        term_period_seconds: Some(2_592_000),
+        term_amount_msats: Some(term_amount_msats),
+        term_period_seconds: Some(term_period_seconds),
         description: "paid peering".to_owned(),
         confirmed_at: None,
         expires_at: None,
@@ -1447,11 +1447,15 @@ pub async fn assert_duplicate_peering_settlement_is_idempotent(
         created_at: now,
         verify_url: None,
     };
+
+    users
+        .admit_user(&peer, now)
+        .await
+        .expect("the payee row exists");
     invoices
-        .upsert(&invoice)
+        .upsert(&peering_invoice(invoice_id, peer))
         .await
         .expect("the peering invoice inserts");
-
     payments.ensure_row(&peer).await.expect("ensure_row");
     let mut payment = payments
         .find_by_peer(&peer)
@@ -1460,49 +1464,70 @@ pub async fn assert_duplicate_peering_settlement_is_idempotent(
         .expect("the ensured row exists");
     payment.status = PeeringPaymentStatus::Invoiced;
     payment.current_invoice_id = Some(invoice_id.to_owned());
-    payment.term_amount_msats = Some(21_000);
-    payment.term_period_seconds = Some(2_592_000);
+    payment.term_amount_msats = Some(term_amount_msats);
+    payment.term_period_seconds = Some(term_period_seconds);
     payments
         .save(&payment)
         .await
         .expect("the invoiced state saves");
 
-    // First settlement: confirm the invoice and record the activated period on the ledger.
+    // First settlement: confirm the invoice and apply it to the ledger once.
     invoices
-        .confirm_invoice(invoice_id, 21_000, now)
+        .confirm_invoice(invoice_id, term_amount_msats, now)
         .await
         .expect("the invoice confirms");
-    let mut settled = payments
-        .find_by_peer(&peer)
+    let applied = match payments
+        .settle_invoice(
+            &peer,
+            invoice_id,
+            term_amount_msats,
+            term_amount_msats,
+            term_period_seconds,
+            now,
+        )
         .await
-        .expect("find_by_peer")
-        .expect("the invoiced row exists");
-    settled.status = PeeringPaymentStatus::Active;
-    settled.current_invoice_id = None;
-    settled.renewal_invoice_id = None;
-    settled.period_start = Some(now);
-    settled.period_end = Some(period_end);
-    settled.last_settled_invoice_id = Some(invoice_id.to_owned());
-    settled.last_settled_at = Some(now);
-    settled.last_checked_at = Some(now);
-    settled.last_error = None;
-    let first = payments.save(&settled).await.expect("the settlement saves");
-    assert_eq!(first.period_end, Some(period_end));
+        .expect("the first settlement applies")
+    {
+        PeeringSettlementOutcome::Applied(payment) => payment,
+        other => panic!("unexpected first settlement outcome: {other:?}"),
+    };
+    assert_eq!(applied.status, PeeringPaymentStatus::Active);
+    assert_eq!(applied.period_start, Some(now));
+    assert_eq!(applied.period_end, Some(period_end));
+    assert_eq!(applied.current_invoice_id, None);
+    assert_eq!(applied.renewal_invoice_id, None);
+    assert_eq!(applied.last_settled_invoice_id.as_deref(), Some(invoice_id));
+    assert_eq!(applied.last_settled_at, Some(now));
+    assert_eq!(applied.last_error, None);
 
-    let confirmed = invoices
-        .find_by_id(invoice_id)
+    // Duplicate settlement: a redelivered confirmation and a duplicate settlement of the same
+    // invoice leave the first receipt and the paid period unchanged.
+    let duplicate = match payments
+        .settle_invoice(
+            &peer,
+            invoice_id,
+            99_999,
+            term_amount_msats,
+            term_period_seconds,
+            now + Duration::hours(1),
+        )
         .await
-        .expect("find_by_id")
-        .expect("the confirmed invoice reads back");
-    assert_eq!(confirmed.amount_paid, Some(21_000));
+        .expect("duplicate settlement is a no-op")
+    {
+        PeeringSettlementOutcome::Duplicate(payment) => payment,
+        other => panic!("unexpected duplicate settlement outcome: {other:?}"),
+    };
+    assert_eq!(duplicate.period_start, Some(now));
     assert_eq!(
-        confirmed.confirmed_at.map(|at| at.timestamp()),
-        Some(now.timestamp())
+        duplicate.period_end,
+        Some(period_end),
+        "duplicate settlement must not extend the period twice"
+    );
+    assert_eq!(
+        duplicate.last_settled_invoice_id.as_deref(),
+        Some(invoice_id)
     );
 
-    // Duplicate settlement: a redelivered confirmation with a different amount and timestamp
-    // must not overwrite the first confirmation. Replaying the settled row leaves the period
-    // where the first settlement put it, and the payee balance stays at zero.
     invoices
         .confirm_invoice(invoice_id, 99_999, now + Duration::hours(1))
         .await
@@ -1514,7 +1539,7 @@ pub async fn assert_duplicate_peering_settlement_is_idempotent(
         .expect("the confirmed invoice still reads back");
     assert_eq!(
         confirmed_again.amount_paid,
-        Some(21_000),
+        Some(term_amount_msats),
         "duplicate confirmation must not overwrite amount_paid"
     );
     assert_eq!(
@@ -1523,28 +1548,56 @@ pub async fn assert_duplicate_peering_settlement_is_idempotent(
         "duplicate confirmation must not overwrite confirmed_at"
     );
 
-    let settled_again = payments
-        .find_by_peer(&peer)
+    // Early renewal: a second paid invoice extends from the running period end, and replaying
+    // that settlement does not extend it again.
+    let renewal_id = "invoice-renewal-settlement";
+    invoices
+        .upsert(&peering_invoice(renewal_id, peer))
         .await
-        .expect("find_by_peer")
-        .expect("the settled row exists");
-    assert_eq!(settled_again.status, PeeringPaymentStatus::Active);
-    assert_eq!(settled_again.period_start, Some(now));
-    assert_eq!(
-        settled_again.period_end,
-        Some(period_end),
-        "duplicate settlement must not extend the period twice"
-    );
-    assert_eq!(
-        settled_again.last_settled_invoice_id.as_deref(),
-        Some(invoice_id)
-    );
-    let replayed = payments
-        .save(&settled_again)
+        .expect("the renewal invoice inserts");
+    invoices
+        .confirm_invoice(renewal_id, term_amount_msats, now + Duration::days(1))
         .await
-        .expect("replaying the settled row is idempotent");
-    assert_eq!(replayed.period_start, Some(now));
-    assert_eq!(replayed.period_end, Some(period_end));
+        .expect("the renewal invoice confirms");
+    let extended = match payments
+        .settle_invoice(
+            &peer,
+            renewal_id,
+            term_amount_msats,
+            term_amount_msats,
+            term_period_seconds,
+            now + Duration::days(1),
+        )
+        .await
+        .expect("the early renewal applies")
+    {
+        PeeringSettlementOutcome::Applied(payment) => payment,
+        other => panic!("unexpected renewal settlement outcome: {other:?}"),
+    };
+    let extended_end = period_end + Duration::days(30);
+    assert_eq!(extended.period_start, Some(period_end));
+    assert_eq!(extended.period_end, Some(extended_end));
+    assert_eq!(
+        extended.last_settled_invoice_id.as_deref(),
+        Some(renewal_id)
+    );
+    let duplicate_renewal = match payments
+        .settle_invoice(
+            &peer,
+            renewal_id,
+            term_amount_msats,
+            term_amount_msats,
+            term_period_seconds,
+            now + Duration::days(2),
+        )
+        .await
+        .expect("duplicate renewal settlement is a no-op")
+    {
+        PeeringSettlementOutcome::Duplicate(payment) => payment,
+        other => panic!("unexpected duplicate renewal outcome: {other:?}"),
+    };
+    assert_eq!(duplicate_renewal.period_start, Some(period_end));
+    assert_eq!(duplicate_renewal.period_end, Some(extended_end));
     assert_eq!(
         users
             .get_balance_by_pubkey(&peer)
@@ -1552,5 +1605,68 @@ pub async fn assert_duplicate_peering_settlement_is_idempotent(
             .expect("the balance reads"),
         0,
         "a peering settlement never credits a user balance"
+    );
+
+    // Underpayment: recorded on the row as last_error without activating access.
+    let underpaid_peer = Pubkey::from_byte_array([89; 32]);
+    let underpaid_id = "invoice-underpaid-settlement";
+    users
+        .admit_user(&underpaid_peer, now)
+        .await
+        .expect("the underpaid payee row exists");
+    invoices
+        .upsert(&peering_invoice(underpaid_id, underpaid_peer))
+        .await
+        .expect("the underpaid invoice inserts");
+    payments
+        .ensure_row(&underpaid_peer)
+        .await
+        .expect("ensure_row");
+    let mut underpaid_payment = payments
+        .find_by_peer(&underpaid_peer)
+        .await
+        .expect("find_by_peer")
+        .expect("the ensured underpaid row exists");
+    underpaid_payment.status = PeeringPaymentStatus::Invoiced;
+    underpaid_payment.current_invoice_id = Some(underpaid_id.to_owned());
+    underpaid_payment.term_amount_msats = Some(term_amount_msats);
+    underpaid_payment.term_period_seconds = Some(term_period_seconds);
+    payments
+        .save(&underpaid_payment)
+        .await
+        .expect("the invoiced state saves");
+    invoices
+        .confirm_invoice(underpaid_id, 1_000, now)
+        .await
+        .expect("the underpaid invoice records its confirmation");
+    let underpaid = match payments
+        .settle_invoice(
+            &underpaid_peer,
+            underpaid_id,
+            1_000,
+            term_amount_msats,
+            term_period_seconds,
+            now,
+        )
+        .await
+        .expect("the underpayment is recorded")
+    {
+        PeeringSettlementOutcome::Underpaid(payment) => payment,
+        other => panic!("unexpected underpaid outcome: {other:?}"),
+    };
+    assert_eq!(underpaid.status, PeeringPaymentStatus::Invoiced);
+    assert_eq!(underpaid.period_start, None);
+    assert_eq!(underpaid.period_end, None);
+    assert_eq!(underpaid.last_settled_invoice_id, None);
+    assert_eq!(
+        underpaid.last_error.as_deref(),
+        Some("underpaid: received 1000 of 21000 msats")
+    );
+    assert_eq!(
+        users
+            .get_balance_by_pubkey(&underpaid_peer)
+            .await
+            .expect("the balance reads"),
+        0
     );
 }

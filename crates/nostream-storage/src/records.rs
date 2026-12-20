@@ -13,8 +13,8 @@ use nostream_core::{Event, EventId, Kind, Pubkey};
 use crate::error::StorageError;
 use crate::repositories::{
     DvmJobStatus, EventRecord, FieldUpdate, InvoicePurpose, InvoiceStatus, InvoiceUnit,
-    NotificationDeliveryStatus, NotificationTargetType, OutboxStatus, PeeringPaymentDirection,
-    PeeringPaymentStatus, ReportType,
+    NotificationDeliveryStatus, NotificationTargetType, OutboxStatus, PeeringPayment,
+    PeeringPaymentDirection, PeeringPaymentStatus, PeeringSettlementOutcome, ReportType,
 };
 
 // `#[derive(Default)]` would require `T: Default`, which a `FieldUpdate<DateTime<Utc>>` is
@@ -236,6 +236,76 @@ column_enum!(PeeringPaymentStatus {
     RenewalPending => "renewal_pending",
     Lapsed => "lapsed",
 } table "peering_payments", column "status");
+
+/// The seller-ledger settlement transition: applies one paid peering invoice to a seller row.
+///
+/// A row whose `last_settled_invoice_id` already equals `invoice_id` is returned unchanged as
+/// [`PeeringSettlementOutcome::Duplicate`], so a duplicate callback cannot extend a period
+/// twice. A payment below `term_amount_msats` records `last_error` and returns
+/// [`PeeringSettlementOutcome::Underpaid`]. A full payment activates the relationship from
+/// its running `period_end` (or `settled_at` when no period is running) for
+/// `term_period_seconds`. The backends persist the returned row in the same transaction as
+/// the read; this function only computes the transition.
+pub fn settle_peering_payment(
+    payment: &PeeringPayment,
+    invoice_id: &str,
+    amount_paid_msats: i64,
+    term_amount_msats: i64,
+    term_period_seconds: i32,
+    settled_at: DateTime<Utc>,
+) -> Result<PeeringSettlementOutcome, StorageError> {
+    if term_amount_msats <= 0 || term_period_seconds <= 0 {
+        return Err(StorageError::InvalidArgument {
+            message: "peering invoice has no term snapshot",
+        });
+    }
+    if payment.last_settled_invoice_id.as_deref() == Some(invoice_id) {
+        return Ok(PeeringSettlementOutcome::Duplicate(payment.clone()));
+    }
+    if amount_paid_msats < term_amount_msats {
+        return Ok(PeeringSettlementOutcome::Underpaid(PeeringPayment {
+            last_checked_at: Some(settled_at),
+            last_error: Some(format!(
+                "underpaid: received {amount_paid_msats} of {term_amount_msats} msats"
+            )),
+            ..payment.clone()
+        }));
+    }
+
+    let period_start = match payment.period_end {
+        Some(end) if end > settled_at => end,
+        _ => settled_at,
+    };
+    let period =
+        chrono::TimeDelta::try_seconds(i64::from(term_period_seconds)).ok_or_else(|| {
+            StorageError::ValueOutOfRange {
+                column: "peering_payments.term_period_seconds",
+                value: term_period_seconds.to_string(),
+            }
+        })?;
+    let period_end =
+        period_start
+            .checked_add_signed(period)
+            .ok_or_else(|| StorageError::ValueOutOfRange {
+                column: "peering_payments.period_end",
+                value: term_period_seconds.to_string(),
+            })?;
+
+    Ok(PeeringSettlementOutcome::Applied(PeeringPayment {
+        status: PeeringPaymentStatus::Active,
+        current_invoice_id: None,
+        renewal_invoice_id: None,
+        period_start: Some(period_start),
+        period_end: Some(period_end),
+        term_amount_msats: Some(term_amount_msats),
+        term_period_seconds: Some(term_period_seconds),
+        last_settled_invoice_id: Some(invoice_id.to_owned()),
+        last_settled_at: Some(settled_at),
+        last_checked_at: Some(settled_at),
+        last_error: None,
+        ..payment.clone()
+    }))
+}
 
 column_enum!(DvmJobStatus {
     Submitted => "submitted",

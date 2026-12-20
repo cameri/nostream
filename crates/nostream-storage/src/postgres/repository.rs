@@ -16,8 +16,8 @@ use crate::repositories::{
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
     OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
-    QueryStream, ReconciliationItem, Report, ReportRepository, ScanCursor, SearchRule,
-    StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    PeeringSettlementOutcome, QueryStream, ReconciliationItem, Report, ReportRepository,
+    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
 };
 
 impl EventRepository for PostgresBackend {
@@ -231,6 +231,35 @@ impl PeeringPaymentRepository for PostgresBackend {
 
     fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
         Box::pin(async move { peering_payments::save(&self.master, payment).await })
+    }
+
+    fn settle_invoice<'a>(
+        &'a self,
+        peer_pubkey: &'a Pubkey,
+        invoice_id: &'a str,
+        amount_paid_msats: i64,
+        term_amount_msats: i64,
+        term_period_seconds: i32,
+        settled_at: chrono::DateTime<chrono::Utc>,
+    ) -> StorageFuture<'a, PeeringSettlementOutcome> {
+        Box::pin(async move {
+            let mut transaction = self
+                .master
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await?;
+            let outcome = peering_payments::settle_invoice(
+                &mut transaction,
+                peer_pubkey,
+                invoice_id,
+                amount_paid_msats,
+                term_amount_msats,
+                term_period_seconds,
+                settled_at,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(outcome)
+        })
     }
 
     fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>> {
@@ -727,6 +756,31 @@ impl PeeringPaymentRepository for PostgresTransaction {
         Box::pin(async move {
             with_transaction!(self, |transaction| {
                 peering_payments::save(&mut **transaction, payment).await
+            })
+        })
+    }
+
+    fn settle_invoice<'a>(
+        &'a self,
+        peer_pubkey: &'a Pubkey,
+        invoice_id: &'a str,
+        amount_paid_msats: i64,
+        term_amount_msats: i64,
+        term_period_seconds: i32,
+        settled_at: chrono::DateTime<chrono::Utc>,
+    ) -> StorageFuture<'a, PeeringSettlementOutcome> {
+        Box::pin(async move {
+            with_transaction!(self, |transaction| {
+                peering_payments::settle_invoice(
+                    transaction,
+                    peer_pubkey,
+                    invoice_id,
+                    amount_paid_msats,
+                    term_amount_msats,
+                    term_period_seconds,
+                    settled_at,
+                )
+                .await
             })
         })
     }

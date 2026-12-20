@@ -43,8 +43,8 @@ use crate::repositories::{
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
     OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
-    QueryStream, ReconciliationItem, Report, ReportRepository, ScanCursor, SearchRule,
-    StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    PeeringSettlementOutcome, QueryStream, ReconciliationItem, Report, ReportRepository,
+    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
 };
 
 /// The fixed map size every environment is opened with: `Env::resize` is `unsafe` and this
@@ -932,6 +932,37 @@ impl PeeringPaymentRepository for LmdbBackend {
             let now = encoding::micros(Utc::now());
             self.write(move |txn, databases| peering_payments::save(txn, databases, &payment, now))
                 .await
+        })
+    }
+
+    fn settle_invoice<'a>(
+        &'a self,
+        peer_pubkey: &'a Pubkey,
+        invoice_id: &'a str,
+        amount_paid_msats: i64,
+        term_amount_msats: i64,
+        term_period_seconds: i32,
+        settled_at: chrono::DateTime<chrono::Utc>,
+    ) -> StorageFuture<'a, PeeringSettlementOutcome> {
+        Box::pin(async move {
+            let peer_pubkey = *peer_pubkey;
+            let invoice_id = invoice_id.to_owned();
+            let settled_at = encoding::micros(settled_at);
+            let now = encoding::micros(Utc::now());
+            self.write(move |txn, databases| {
+                peering_payments::settle_invoice(
+                    txn,
+                    databases,
+                    &peer_pubkey,
+                    &invoice_id,
+                    amount_paid_msats,
+                    term_amount_msats,
+                    term_period_seconds,
+                    settled_at,
+                    now,
+                )
+            })
+            .await
         })
     }
 

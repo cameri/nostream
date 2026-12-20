@@ -10,6 +10,7 @@ use super::{Arg, Args, EventQuery};
 use crate::error::StorageError;
 use crate::repositories::{
     PeeringPayment, PeeringPaymentCursor, PeeringPaymentDirection, PeeringPaymentStatus,
+    PeeringSettlementOutcome,
 };
 
 pub(super) const PEERING_PAYMENT_COLUMNS: &str = "peer_pubkey, direction, status, \
@@ -143,6 +144,49 @@ where
         updated_at: now,
         ..payment.clone()
     })
+}
+
+/// Applies one paid peering invoice to the seller row inside the caller's transaction.
+///
+/// The row is locked `FOR UPDATE` and the transition runs through
+/// [`crate::records::settle_peering_payment`], so a duplicate settlement sees the first
+/// settlement and leaves it unchanged. A missing seller row is an invalid argument, matching
+/// `save`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn settle_invoice(
+    connection: &mut sqlx::PgConnection,
+    peer_pubkey: &Pubkey,
+    invoice_id: &str,
+    amount_paid_msats: i64,
+    term_amount_msats: i64,
+    term_period_seconds: i32,
+    settled_at: DateTime<Utc>,
+) -> Result<PeeringSettlementOutcome, StorageError> {
+    let Some(payment) = lock_by_peer(&mut *connection, peer_pubkey).await? else {
+        return Err(StorageError::InvalidArgument {
+            message: "peering payment row does not exist",
+        });
+    };
+    match crate::records::settle_peering_payment(
+        &payment,
+        invoice_id,
+        amount_paid_msats,
+        term_amount_msats,
+        term_period_seconds,
+        settled_at,
+    )? {
+        PeeringSettlementOutcome::Duplicate(payment) => {
+            Ok(PeeringSettlementOutcome::Duplicate(payment))
+        }
+        PeeringSettlementOutcome::Applied(payment) => {
+            let stored = save(&mut *connection, &payment).await?;
+            Ok(PeeringSettlementOutcome::Applied(stored))
+        }
+        PeeringSettlementOutcome::Underpaid(payment) => {
+            let stored = save(&mut *connection, &payment).await?;
+            Ok(PeeringSettlementOutcome::Underpaid(stored))
+        }
+    }
 }
 
 /// `list`: the seller-side payment rows, ordered by peer pubkey.
