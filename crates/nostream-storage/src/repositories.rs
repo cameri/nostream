@@ -932,7 +932,12 @@ pub trait PeeringPaymentRepository: Send + Sync {
     /// row with [`ensure_row`](Self::ensure_row) first.
     fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment>;
 
-    /// Lists the seller-side payment rows, ordered by peer pubkey.
+    /// The operator read: lists the seller-side payment rows ordered by peer pubkey.
+    ///
+    /// Each returned row carries the peer, term amount/period snapshot, period start/end,
+    /// status, current and renewal invoice ids, last error and settlement/check metadata from
+    /// the ledger row alone, so an operator reads the relationship state without joining the
+    /// invoices table. Postgres and LMDB return the same rows in the same order.
     fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>>;
 
     /// Active or renewal-pending relationships whose period ends by `before`, ordered by

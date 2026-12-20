@@ -20,12 +20,18 @@ use sqlx::{Executor, Row};
 
 use nostream_core::{Event, EventId, Kind, Pubkey, Signature};
 use nostream_storage::postgres::{PostgresBackend, migrate_pool};
-use nostream_storage::repositories::{EventRecord, EventRepository};
+use nostream_storage::repositories::{
+    EventRecord, EventRepository, InvoicePurpose, InvoiceRepository, PeeringPaymentRepository,
+    PeeringPaymentStatus, UserRepository,
+};
 
 const RUST_DATABASE: &str = "nostream_parity_rust";
 const CUCUMBER_DATABASE: &str = "nostream_parity_cucumber";
 const UPGRADE_DATABASE: &str = "nostream_parity_upgrade";
+const PREVIOUS_SCHEMA_DATABASE: &str = "nostream_parity_previous_schema";
 const EXPECTED_MIGRATIONS: i64 = 41;
+/// The last migration before the peering invoice fields and `peering_payments` table.
+const PRE_PEERING_MIGRATION: i64 = 20261207120000;
 
 fn admin_url() -> String {
     std::env::var("PARITY_ADMIN_URL").expect(
@@ -399,6 +405,111 @@ async fn the_migrations_apply_from_empty_are_idempotent_and_match_the_capture_sc
         applied_migrations(&cucumber).await.len() as i64,
         EXPECTED_MIGRATIONS
     );
+}
+
+/// The peering migrations apply on a database carrying the previous schema: an existing
+/// invoice is backfilled as an admission invoice with absent terms, the updated
+/// `confirm_invoice` still credits an admission payment, and the new seller ledger is usable.
+/// The resulting catalogue is the same one the empty-database migration produces.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn the_peering_migrations_apply_on_the_previous_schema() {
+    let admin = PgPool::connect(&admin_url())
+        .await
+        .expect("the administrative database is reachable");
+    recreate_database(&admin, PREVIOUS_SCHEMA_DATABASE).await;
+    let backend = PostgresBackend::connect(&with_database(&admin_url(), PREVIOUS_SCHEMA_DATABASE))
+        .await
+        .expect("the scratch database is reachable");
+
+    let migrator = sqlx::migrate!("./migrations");
+    migrator
+        .run_to(PRE_PEERING_MIGRATION, backend.master())
+        .await
+        .expect("the previous schema migrates");
+    let previous = applied_migrations(backend.master()).await;
+    assert_eq!(
+        previous.len() as i64,
+        EXPECTED_MIGRATIONS - 3,
+        "the previous schema stops before the three peering-era migrations"
+    );
+    assert!(
+        previous
+            .iter()
+            .all(|(version, success)| *version <= PRE_PEERING_MIGRATION && *success),
+        "every previous-schema migration succeeded"
+    );
+
+    // Rows an existing deployment can hold before the peering columns exist.
+    let legacy_pubkey = vec![44u8; 32];
+    sqlx::query("INSERT INTO users (pubkey) VALUES ($1)")
+        .bind(&legacy_pubkey)
+        .execute(backend.master())
+        .await
+        .expect("the legacy user inserts");
+    sqlx::query(
+        "INSERT INTO invoices (id, pubkey, bolt11, amount_requested, unit, status, \
+         description, created_at, updated_at) \
+         VALUES ('legacy-invoice', $1, 'lnbc-legacy', 1000, 'msats', 'pending', \
+         'legacy admission', now(), now())",
+    )
+    .bind(&legacy_pubkey)
+    .execute(backend.master())
+    .await
+    .expect("the legacy invoice inserts");
+
+    migrate_pool(backend.master())
+        .await
+        .expect("the peering migrations apply on the previous schema");
+    let applied = applied_migrations(backend.master()).await;
+    assert_eq!(applied.len() as i64, EXPECTED_MIGRATIONS);
+    assert!(
+        applied.iter().all(|(_, success)| *success),
+        "every migration is successful after the upgrade"
+    );
+
+    let legacy = backend
+        .find_by_id("legacy-invoice")
+        .await
+        .expect("the legacy invoice reads through the repository")
+        .expect("the legacy invoice still exists");
+    assert_eq!(legacy.purpose, InvoicePurpose::Admission);
+    assert_eq!(legacy.term_amount_msats, None);
+    assert_eq!(legacy.term_period_seconds, None);
+    assert_eq!(legacy.amount_paid, None);
+    assert!(legacy.confirmed_at.is_none());
+
+    // The replaced confirmation function still credits an admission payment after the
+    // previous row was backfilled to `admission`.
+    backend
+        .confirm_invoice("legacy-invoice", 1_000, chrono::Utc::now())
+        .await
+        .expect("the legacy admission invoice confirms");
+    assert_eq!(
+        backend
+            .get_balance_by_pubkey(&Pubkey::from_byte_array([44; 32]))
+            .await
+            .expect("the legacy balance reads"),
+        1_000,
+        "an admission invoice still credits its payee after the peering migration"
+    );
+
+    // The new seller ledger table and constraints are ready on the upgraded schema.
+    let peer = Pubkey::from_byte_array([45; 32]);
+    backend
+        .ensure_row(&peer)
+        .await
+        .expect("the peering ledger is usable");
+    let payment = backend
+        .find_by_peer(&peer)
+        .await
+        .expect("the peering ledger reads")
+        .expect("ensure_row created the seller row");
+    assert_eq!(payment.status, PeeringPaymentStatus::Unpaid);
+
+    assert_same(&catalogue(backend.master()).await, &fixture());
+
+    backend.master().close().await;
 }
 
 /// The trigger as `20240108130100_add_event_tags_table.sql` defined it, kept verbatim so the

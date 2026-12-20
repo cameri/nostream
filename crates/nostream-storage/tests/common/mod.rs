@@ -19,12 +19,12 @@ use nostream_core::{Event, EventId, Filter, Kind, Pubkey, Signature};
 use nostream_storage::repositories::{
     ActionableTarget, CreateInviteCodeOptions, DeliveryLogEntry, DeliveryLogFilters, DvmJob,
     DvmJobRepository, DvmJobUpdate, EventPurgeCounts, EventRecord, EventRepository,
-    EventRetentionOptions, FieldUpdate, InviteCode, InviteCodeRepository, Invoice,
-    InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
-    Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
-    OutboxMessage, PeeringPayment, PeeringPaymentCursor, PeeringPaymentDirection,
-    PeeringPaymentRepository, PeeringPaymentStatus, QueryStream, ReconciliationItem, Report,
-    ReportRepository, User, UserPatch, UserRepository, collect_records,
+    EventRetentionOptions, FieldUpdate, InviteCode, InviteCodeRepository, Invoice, InvoicePurpose,
+    InvoiceRepository, InvoiceStatus, InvoiceUnit, NewDeliveryLogEntry, NewReport,
+    Nip05Verification, Nip05VerificationRepository, NotificationDeliveryLogRepository,
+    NotificationOutboxRepository, OutboxMessage, PeeringPayment, PeeringPaymentCursor,
+    PeeringPaymentDirection, PeeringPaymentRepository, PeeringPaymentStatus, QueryStream,
+    ReconciliationItem, Report, ReportRepository, User, UserPatch, UserRepository, collect_records,
 };
 
 /// The nine repositories one replay calls, as the traits rather than a concrete backend.
@@ -1361,7 +1361,8 @@ pub async fn assert_peering_payment_ledger(repo: &dyn PeeringPaymentRepository) 
         "clearing period_end removes the row from the sweep"
     );
 
-    // list returns only seller-side rows, ordered by peer pubkey.
+    // list is the operator read: it returns only seller-side rows, ordered by peer pubkey,
+    // and each row carries the ledger fields and state without a join to the invoices table.
     let listed = repo.list().await.expect("list");
     assert!(
         listed
@@ -1380,5 +1381,176 @@ pub async fn assert_peering_payment_ledger(repo: &dyn PeeringPaymentRepository) 
             Pubkey::from_byte_array([75; 32]),
             Pubkey::from_byte_array([76; 32])
         ]
+    );
+    let operator_row = listed
+        .iter()
+        .find(|row| row.peer_pubkey == peer)
+        .expect("the operator read lists the relationship");
+    assert_eq!(operator_row.status, PeeringPaymentStatus::Lapsed);
+    assert_eq!(operator_row.term_amount_msats, Some(21_000));
+    assert_eq!(operator_row.term_period_seconds, Some(2_592_000));
+    assert_eq!(operator_row.period_start, Some(now));
+    assert_eq!(operator_row.period_end, Some(period_end));
+    assert_eq!(
+        operator_row.current_invoice_id.as_deref(),
+        Some("inv-current")
+    );
+    assert_eq!(
+        operator_row.renewal_invoice_id.as_deref(),
+        Some("inv-renewal")
+    );
+    assert_eq!(
+        operator_row.last_settled_invoice_id.as_deref(),
+        Some("inv-settled")
+    );
+    assert_eq!(
+        operator_row.last_error.as_deref(),
+        Some("processor pending")
+    );
+}
+
+/// Shared duplicate-settlement/idempotency contract: confirming the same peering invoice again
+/// leaves its first confirmation and the payee balance unchanged, and replaying the same
+/// settled ledger row does not extend the paid period a second time.
+pub async fn assert_duplicate_peering_settlement_is_idempotent(
+    invoices: &dyn InvoiceRepository,
+    payments: &dyn PeeringPaymentRepository,
+    users: &dyn UserRepository,
+) {
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 16, 12, 0, 0)
+        .single()
+        .expect("a fixture instant");
+    let period_end = now + Duration::days(30);
+    let peer = Pubkey::from_byte_array([88; 32]);
+    let invoice_id = "invoice-duplicate-settlement";
+
+    users
+        .admit_user(&peer, now)
+        .await
+        .expect("the payee row exists");
+    let invoice = Invoice {
+        id: invoice_id.to_owned(),
+        pubkey: peer,
+        bolt11: "lnbc-peering-duplicate".to_owned(),
+        amount_requested: 21_000,
+        amount_paid: None,
+        unit: InvoiceUnit::Msats,
+        status: InvoiceStatus::Pending,
+        purpose: InvoicePurpose::Peering,
+        term_amount_msats: Some(21_000),
+        term_period_seconds: Some(2_592_000),
+        description: "paid peering".to_owned(),
+        confirmed_at: None,
+        expires_at: None,
+        updated_at: now,
+        created_at: now,
+        verify_url: None,
+    };
+    invoices
+        .upsert(&invoice)
+        .await
+        .expect("the peering invoice inserts");
+
+    payments.ensure_row(&peer).await.expect("ensure_row");
+    let mut payment = payments
+        .find_by_peer(&peer)
+        .await
+        .expect("find_by_peer")
+        .expect("the ensured row exists");
+    payment.status = PeeringPaymentStatus::Invoiced;
+    payment.current_invoice_id = Some(invoice_id.to_owned());
+    payment.term_amount_msats = Some(21_000);
+    payment.term_period_seconds = Some(2_592_000);
+    payments
+        .save(&payment)
+        .await
+        .expect("the invoiced state saves");
+
+    // First settlement: confirm the invoice and record the activated period on the ledger.
+    invoices
+        .confirm_invoice(invoice_id, 21_000, now)
+        .await
+        .expect("the invoice confirms");
+    let mut settled = payments
+        .find_by_peer(&peer)
+        .await
+        .expect("find_by_peer")
+        .expect("the invoiced row exists");
+    settled.status = PeeringPaymentStatus::Active;
+    settled.current_invoice_id = None;
+    settled.renewal_invoice_id = None;
+    settled.period_start = Some(now);
+    settled.period_end = Some(period_end);
+    settled.last_settled_invoice_id = Some(invoice_id.to_owned());
+    settled.last_settled_at = Some(now);
+    settled.last_checked_at = Some(now);
+    settled.last_error = None;
+    let first = payments.save(&settled).await.expect("the settlement saves");
+    assert_eq!(first.period_end, Some(period_end));
+
+    let confirmed = invoices
+        .find_by_id(invoice_id)
+        .await
+        .expect("find_by_id")
+        .expect("the confirmed invoice reads back");
+    assert_eq!(confirmed.amount_paid, Some(21_000));
+    assert_eq!(
+        confirmed.confirmed_at.map(|at| at.timestamp()),
+        Some(now.timestamp())
+    );
+
+    // Duplicate settlement: a redelivered confirmation with a different amount and timestamp
+    // must not overwrite the first confirmation. Replaying the settled row leaves the period
+    // where the first settlement put it, and the payee balance stays at zero.
+    invoices
+        .confirm_invoice(invoice_id, 99_999, now + Duration::hours(1))
+        .await
+        .expect("duplicate confirmation is a no-op");
+    let confirmed_again = invoices
+        .find_by_id(invoice_id)
+        .await
+        .expect("find_by_id")
+        .expect("the confirmed invoice still reads back");
+    assert_eq!(
+        confirmed_again.amount_paid,
+        Some(21_000),
+        "duplicate confirmation must not overwrite amount_paid"
+    );
+    assert_eq!(
+        confirmed_again.confirmed_at.map(|at| at.timestamp()),
+        Some(now.timestamp()),
+        "duplicate confirmation must not overwrite confirmed_at"
+    );
+
+    let settled_again = payments
+        .find_by_peer(&peer)
+        .await
+        .expect("find_by_peer")
+        .expect("the settled row exists");
+    assert_eq!(settled_again.status, PeeringPaymentStatus::Active);
+    assert_eq!(settled_again.period_start, Some(now));
+    assert_eq!(
+        settled_again.period_end,
+        Some(period_end),
+        "duplicate settlement must not extend the period twice"
+    );
+    assert_eq!(
+        settled_again.last_settled_invoice_id.as_deref(),
+        Some(invoice_id)
+    );
+    let replayed = payments
+        .save(&settled_again)
+        .await
+        .expect("replaying the settled row is idempotent");
+    assert_eq!(replayed.period_start, Some(now));
+    assert_eq!(replayed.period_end, Some(period_end));
+    assert_eq!(
+        users
+            .get_balance_by_pubkey(&peer)
+            .await
+            .expect("the balance reads"),
+        0,
+        "a peering settlement never credits a user balance"
     );
 }

@@ -2713,6 +2713,12 @@ async fn peering_payments_match_the_postgres_ledger_contract() {
 }
 
 #[tokio::test]
+async fn duplicate_peering_settlement_is_idempotent() {
+    let (_directory, backend) = open_store().await;
+    common::assert_duplicate_peering_settlement_is_idempotent(&backend, &backend, &backend).await;
+}
+
+#[tokio::test]
 async fn peering_payments_lock_by_peer_is_not_implemented_without_transactions() {
     use nostream_core::Pubkey;
     use nostream_storage::repositories::PeeringPaymentRepository;

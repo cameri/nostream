@@ -968,6 +968,41 @@ async fn invoices_round_trip_purpose_and_terms_through_the_repository() {
     backend.master().close().await;
 }
 
+/// Duplicate settlement is idempotent across the invoice and payment rows: replaying the same
+/// confirmed peering invoice and settled ledger row leaves the first confirmation, period and
+/// payee balance unchanged.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn duplicate_peering_settlement_is_idempotent() {
+    let admin_url = admin_url();
+    let database = "nostream_parity_duplicate_settlement";
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let fixture = fixture();
+    let backend = PostgresBackend::connect(&with_database(&admin_url, database))
+        .await
+        .expect("the scratch database is reachable")
+        .with_settings(Arc::new(settings_from_fixture(&fixture)));
+    backend.migrate().await.expect("the schema migrates");
+
+    common::assert_duplicate_peering_settlement_is_idempotent(&backend, &backend, &backend).await;
+
+    backend.master().close().await;
+}
+
 /// The peering payment repository: the shared ledger contract, then the Postgres-only
 /// composite-key uniqueness and transactional row lock.
 #[tokio::test]

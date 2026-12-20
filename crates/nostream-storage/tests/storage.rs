@@ -600,6 +600,12 @@ async fn the_opened_repositories_expose_the_peering_payment_ledger() {
         .expect("the ensured row is visible through Repositories");
     assert_eq!(row.peer_pubkey, peer);
     assert_eq!(row.status, PeeringPaymentStatus::Unpaid);
+    let ledger = repositories
+        .peering_payments
+        .list()
+        .await
+        .expect("the operator read is exposed through Repositories");
+    assert_eq!(ledger, vec![row]);
 }
 
 #[cfg(all(feature = "lmdb", unix))]
