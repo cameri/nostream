@@ -307,6 +307,31 @@ describe('cli integration (spawn)', function () {
     expect(fs.readFileSync(path.join(workDir, '.env'), 'utf-8')).to.include('DB_PASSWORD=-my-password')
   })
 
+  it('saves a literal --help value after -- without printing usage', async () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-env-help-'))
+    const { promise, resolve, reject } = Promise.withResolvers<CliResult>()
+    const child = spawn(
+      'node',
+      [path.join(projectRoot, 'dist/src/cli/index.js'), 'config', 'env', 'set', 'DB_PASSWORD', '--', '--help'],
+      { cwd: workDir, env: process.env, stdio: 'pipe' },
+    )
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString()
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString()
+    })
+    child.on('error', reject)
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }))
+
+    const result = await promise
+    expect(result.code, result.stderr).to.equal(0)
+    expect(result.stdout).to.not.include('Usage')
+    expect(fs.readFileSync(path.join(workDir, '.env'), 'utf-8')).to.include('DB_PASSWORD=--help')
+  })
+
   it('supports config set JSON mode', async () => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-json-'))
 

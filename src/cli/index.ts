@@ -529,10 +529,12 @@ withErrorBoundary(async () => {
     'peering',
   ])
 
-  if (userArgs.length >= 2 && userArgs.includes('--help')) {
-    if (userArgs[0] === 'config' && userArgs[1] === 'env') {
-      if (userArgs[2] && configEnvSubHelp[userArgs[2]]) {
-        logInfo(configEnvSubHelp[userArgs[2]])
+  const optionArgs = userArgs.includes('--') ? userArgs.slice(0, userArgs.indexOf('--')) : userArgs
+
+  if (optionArgs.length >= 2 && optionArgs.includes('--help')) {
+    if (optionArgs[0] === 'config' && optionArgs[1] === 'env') {
+      if (optionArgs[2] && configEnvSubHelp[optionArgs[2]]) {
+        logInfo(configEnvSubHelp[optionArgs[2]])
         return 0
       }
 
@@ -540,23 +542,23 @@ withErrorBoundary(async () => {
       return 0
     }
 
-    if (userArgs[0] === 'config' && configSubHelp[userArgs[1]]) {
-      logInfo(configSubHelp[userArgs[1]])
+    if (optionArgs[0] === 'config' && configSubHelp[optionArgs[1]]) {
+      logInfo(configSubHelp[optionArgs[1]])
       return 0
     }
 
-    if (userArgs[0] === 'dev' && devSubHelp[userArgs[1]]) {
-      logInfo(devSubHelp[userArgs[1]])
+    if (optionArgs[0] === 'dev' && devSubHelp[optionArgs[1]]) {
+      logInfo(devSubHelp[optionArgs[1]])
       return 0
     }
 
-    if (userArgs[0] === 'invite' && inviteSubHelp[userArgs[1]]) {
-      logInfo(inviteSubHelp[userArgs[1]])
+    if (optionArgs[0] === 'invite' && inviteSubHelp[optionArgs[1]]) {
+      logInfo(inviteSubHelp[optionArgs[1]])
       return 0
     }
 
-    if (userArgs[0] === 'peering' && peeringSubHelp[userArgs[1]]) {
-      logInfo(peeringSubHelp[userArgs[1]])
+    if (optionArgs[0] === 'peering' && peeringSubHelp[optionArgs[1]]) {
+      logInfo(peeringSubHelp[optionArgs[1]])
       return 0
     }
   }
