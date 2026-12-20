@@ -3,7 +3,11 @@ import ora from 'ora'
 import { StopOptions } from '../types'
 import { runDockerCompose } from '../utils/docker'
 
-export const runStop = async (options: StopOptions, passthrough: string[]): Promise<number> => {
+export const runStop = async (
+  options: StopOptions,
+  passthrough: string[],
+  allowMissingNginxEnv = true,
+): Promise<number> => {
   const composeFiles = ['docker-compose.yml']
 
   const includeAll = options.all || (!options.tor && !options.i2p && !options.nginx && !options.local)
@@ -17,13 +21,16 @@ export const runStop = async (options: StopOptions, passthrough: string[]): Prom
   }
 
   // The nginx overlay requires RELAY_DOMAIN and CERTBOT_EMAIL (`${VAR:?}`), and compose checks them before running even
-  // `down`, which never uses them. Stand in a placeholder for each one that is unset so the stack can still be stopped.
+  // `down`, which never uses them. A direct stop may stand in a placeholder for each one that is unset, but restart
+  // and update start again without the nginx overlay, so they must keep failing fast instead of tearing nginx down.
   const env: NodeJS.ProcessEnv = {}
 
   if (includeAll || options.nginx) {
     composeFiles.push('docker-compose.nginx.yml')
-    env.RELAY_DOMAIN = process.env.RELAY_DOMAIN || 'unused.invalid'
-    env.CERTBOT_EMAIL = process.env.CERTBOT_EMAIL || 'unused@unused.invalid'
+    if (allowMissingNginxEnv) {
+      env.RELAY_DOMAIN = process.env.RELAY_DOMAIN || 'unused.invalid'
+      env.CERTBOT_EMAIL = process.env.CERTBOT_EMAIL || 'unused@unused.invalid'
+    }
   }
 
   if (includeAll || options.local) {

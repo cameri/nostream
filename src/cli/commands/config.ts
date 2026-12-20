@@ -63,7 +63,7 @@ const serialize = (value: unknown): string => {
 const restartRelay = async (): Promise<number> => {
   const spinner = ora('Restarting relay...').start()
 
-  const stopCode = await runStop({ all: true }, [])
+  const stopCode = await runStop({ all: true }, [], false)
   if (stopCode !== 0) {
     spinner.fail('Restart failed while stopping relay')
     return stopCode

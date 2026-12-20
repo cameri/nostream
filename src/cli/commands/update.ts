@@ -21,7 +21,7 @@ const wasStashCreated = (output: string): boolean => {
 export const runUpdate = async (passthrough: string[]): Promise<number> => {
   const spinner = ora('Updating relay...').start()
 
-  let code = await runStop({ all: true }, [])
+  let code = await runStop({ all: true }, [], false)
   if (code !== 0) {
     spinner.fail('Update failed while stopping relay')
     return code

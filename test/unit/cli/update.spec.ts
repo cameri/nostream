@@ -17,7 +17,7 @@ describe('runUpdate', () => {
   })
 
   it('attempts to restore stash when pull fails and stash was created', async () => {
-    sinon.stub(stopCommand, 'runStop').resolves(0)
+    const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
     const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
     sinon.stub(processUtils, 'runCommandWithOutput').resolves({
       ok: true,
@@ -30,6 +30,7 @@ describe('runUpdate', () => {
     const code = await runUpdate([])
 
     expect(code).to.equal(1)
+    expect(runStopStub.firstCall.args).to.deep.equal([{ all: true }, [], false])
     expect(runCommandStub.firstCall.args).to.deep.equal(['git', ['pull']])
     expect(runCommandStub.secondCall.args).to.deep.equal(['git', ['stash', 'pop']])
     expect(runStartStub.called).to.equal(false)
