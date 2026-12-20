@@ -5,6 +5,7 @@ import ora from 'ora'
 import { StartOptions } from '../types'
 import { ensureConfigBootstrap, ensureI2PDataDir, ensureNotRoot, ensureTorDataDir } from '../utils/bootstrap'
 import { createPortOverrideComposeFile, runDockerCompose } from '../utils/docker'
+import { resolveEnvSetting } from '../utils/env-config'
 import { logStep } from '../utils/output'
 import { getProjectPath } from '../utils/paths'
 import { runCommand } from '../utils/process'
@@ -12,8 +13,8 @@ import { runCommand } from '../utils/process'
 const FQDN_REGEX =
   /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 
-const ensureNginxBootstrap = async (): Promise<void> => {
-  const relayDomain = process.env.RELAY_DOMAIN?.trim()
+export const validateNginxBootstrap = (): { relayDomain: string; templateContent: string } => {
+  const relayDomain = resolveEnvSetting('RELAY_DOMAIN')?.trim()
   if (!relayDomain) {
     throw new Error(
       'RELAY_DOMAIN environment variable is required when using --nginx (example: RELAY_DOMAIN=relay.example.com).',
@@ -24,18 +25,21 @@ const ensureNginxBootstrap = async (): Promise<void> => {
     throw new Error('RELAY_DOMAIN must be a valid fully-qualified domain name when using --nginx.')
   }
 
-  const certbotEmail = process.env.CERTBOT_EMAIL?.trim()
+  const certbotEmail = resolveEnvSetting('CERTBOT_EMAIL')?.trim()
   if (!certbotEmail) {
     throw new Error(
       'CERTBOT_EMAIL environment variable is required when using --nginx (example: CERTBOT_EMAIL=you@example.com).',
     )
   }
 
-  const nginxConfDir = getProjectPath('nginx', 'conf.d')
-  const nginxTemplate = join(nginxConfDir, 'nostream.conf.template')
-  const nginxConf = join(nginxConfDir, 'nostream.conf')
+  const nginxTemplate = join(getProjectPath('nginx', 'conf.d'), 'nostream.conf.template')
+  return { relayDomain, templateContent: fs.readFileSync(nginxTemplate, 'utf-8') }
+}
 
-  const templateContent = fs.readFileSync(nginxTemplate, 'utf-8')
+export const ensureNginxBootstrap = async (): Promise<void> => {
+  const { relayDomain, templateContent } = validateNginxBootstrap()
+  const nginxConfDir = getProjectPath('nginx', 'conf.d')
+  const nginxConf = join(nginxConfDir, 'nostream.conf')
   const rendered = templateContent.replaceAll('${RELAY_DOMAIN}', relayDomain)
   fs.writeFileSync(nginxConf, rendered, { encoding: 'utf-8' })
 
@@ -101,6 +105,10 @@ export const runStart = async (options: StartOptions, passthrough: string[]): Pr
   if (options.nginx) {
     await ensureNginxBootstrap()
     composeFiles.push('docker-compose.nginx.yml')
+  }
+
+  if (options.local) {
+    composeFiles.push('docker-compose.local.yml')
   }
 
   let overrideFile: string | undefined

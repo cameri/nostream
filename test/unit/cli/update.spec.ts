@@ -7,17 +7,29 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 
 import { runUpdate, STASH_ARGS, STASH_ENV } from '../../../src/cli/commands/update'
+import * as dockerUtils from '../../../src/cli/utils/docker'
 import * as processUtils from '../../../src/cli/utils/process'
 import * as startCommand from '../../../src/cli/commands/start'
 import * as stopCommand from '../../../src/cli/commands/stop'
 
 describe('runUpdate', () => {
+  let detectOverlays: sinon.SinonStub
+
+  beforeEach(() => {
+    detectOverlays = sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({
+      tor: false,
+      i2p: false,
+      nginx: false,
+      local: false,
+    })
+  })
+
   afterEach(() => {
     sinon.restore()
   })
 
   it('attempts to restore stash when pull fails and stash was created', async () => {
-    sinon.stub(stopCommand, 'runStop').resolves(0)
+    const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
     const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
     sinon.stub(processUtils, 'runCommandWithOutput').resolves({
       ok: true,
@@ -30,6 +42,11 @@ describe('runUpdate', () => {
     const code = await runUpdate([])
 
     expect(code).to.equal(1)
+    expect(runStopStub.firstCall.args).to.deep.equal([
+      { tor: false, i2p: false, nginx: false, local: false },
+      [],
+      { allowMissingNginxEnv: false, includeAll: false },
+    ])
     expect(runCommandStub.firstCall.args).to.deep.equal(['git', ['pull']])
     expect(runCommandStub.secondCall.args).to.deep.equal(['git', ['stash', 'pop']])
     expect(runStartStub.called).to.equal(false)
@@ -52,6 +69,35 @@ describe('runUpdate', () => {
     expect(runCommandStub.firstCall.args).to.deep.equal(['git', ['pull']])
     expect(runCommandStub.secondCall.args).to.deep.equal(['git', ['stash', 'pop']])
     expect(runStartStub.called).to.equal(false)
+  })
+
+  it('restarts the overlays that were running before the stop', async () => {
+    detectOverlays.resolves({ tor: true, i2p: false, nginx: true, local: false })
+    sinon.stub(startCommand, 'validateNginxBootstrap').returns({
+      relayDomain: 'relay.example.com',
+      templateContent: '',
+    })
+    const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
+    const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
+    sinon.stub(processUtils, 'runCommandWithOutput').resolves({
+      ok: true,
+      code: 0,
+      stdout: 'No local changes to save',
+      stderr: '',
+    })
+    sinon.stub(processUtils, 'runCommand').resolves(0)
+
+    expect(await runUpdate([])).to.equal(0)
+
+    expect(runStopStub.firstCall.args).to.deep.equal([
+      { tor: true, i2p: false, nginx: true, local: false },
+      [],
+      { allowMissingNginxEnv: false, includeAll: false },
+    ])
+    expect(runStartStub.firstCall.args).to.deep.equal([
+      { tor: true, i2p: false, nginx: true, local: false },
+      [],
+    ])
   })
 
   it('stashes with the arguments that leave nginx/ssl out, in the C locale', async () => {

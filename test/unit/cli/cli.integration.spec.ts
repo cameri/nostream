@@ -260,6 +260,78 @@ describe('cli integration (spawn)', function () {
     expect(getStrategyAfterNoValidate.stdout).to.include('broken-strategy')
   })
 
+  it('sets a value that starts with - when it follows --', async () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-config-dash-'))
+
+    const setPositive = await runCli(['config', 'set', 'limits.event.retention.maxDays', '30'], {
+      NOSTR_CONFIG_DIR: configDir,
+    })
+    expect(setPositive.code, setPositive.stderr).to.equal(0)
+
+    // Back to the shipped default, -1 (retention off), which only `--` lets through.
+    const setNegative = await runCli(['config', 'set', 'limits.event.retention.maxDays', '--', '-1'], {
+      NOSTR_CONFIG_DIR: configDir,
+    })
+    expect(setNegative.code, setNegative.stderr).to.equal(0)
+
+    const get = await runCli(['config', 'get', 'limits.event.retention.maxDays', '--json'], {
+      NOSTR_CONFIG_DIR: configDir,
+    })
+    expect(get.code).to.equal(0)
+    expect(JSON.parse(get.stdout)).to.equal(-1)
+  })
+
+  it('passes a value after -- to config env set', async () => {
+    // config env set writes .env in the working directory, so run it from a temporary one, not the project.
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-env-dash-'))
+
+    const result = await new Promise<CliResult>((resolve, reject) => {
+      const child = spawn(
+        'node',
+        [path.join(projectRoot, 'dist/src/cli/index.js'), 'config', 'env', 'set', 'DB_PASSWORD', '--', '-my-password'],
+        { cwd: workDir, env: process.env, stdio: 'pipe' },
+      )
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString()
+      })
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString()
+      })
+      child.on('error', reject)
+      child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }))
+    })
+
+    expect(result.code, result.stderr).to.equal(0)
+    expect(fs.readFileSync(path.join(workDir, '.env'), 'utf-8')).to.include('DB_PASSWORD=-my-password')
+  })
+
+  it('saves a literal --help value after -- without printing usage', async () => {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-env-help-'))
+    const { promise, resolve, reject } = Promise.withResolvers<CliResult>()
+    const child = spawn(
+      'node',
+      [path.join(projectRoot, 'dist/src/cli/index.js'), 'config', 'env', 'set', 'DB_PASSWORD', '--', '--help'],
+      { cwd: workDir, env: process.env, stdio: 'pipe' },
+    )
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString()
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString()
+    })
+    child.on('error', reject)
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }))
+
+    const result = await promise
+    expect(result.code, result.stderr).to.equal(0)
+    expect(result.stdout).to.not.include('Usage')
+    expect(fs.readFileSync(path.join(workDir, '.env'), 'utf-8')).to.include('DB_PASSWORD=--help')
+  })
+
   it('supports config set JSON mode', async () => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-json-'))
 
@@ -424,6 +496,61 @@ describe('cli integration (spawn)', function () {
     expect(logs).to.include('docker-compose.tor.yml')
     expect(logs).to.include('docker-compose.i2p.yml')
     expect(logs).to.include('up --build --remove-orphans')
+  })
+
+  describe('stop with the nginx overlay', () => {
+    // Fails like `docker compose` does when the nginx overlay's required variables are unset, and logs what it saw.
+    const createComposeShim = (shimDir: string, logPath: string) =>
+      createShimCommand(
+        shimDir,
+        'docker',
+        [
+          `echo "$* RELAY_DOMAIN=\${RELAY_DOMAIN:-} CERTBOT_EMAIL=\${CERTBOT_EMAIL:-}" >> "${logPath}"`,
+          'if [[ "$*" == *docker-compose.nginx.yml* ]]; then',
+          '  [[ -n "${RELAY_DOMAIN:-}" ]] || { echo "required variable RELAY_DOMAIN is missing a value" >&2; exit 1; }',
+          '  [[ -n "${CERTBOT_EMAIL:-}" ]] || { echo "required variable CERTBOT_EMAIL is missing a value" >&2; exit 1; }',
+          'fi',
+          'exit 0',
+        ].join('\n'),
+      )
+
+    for (const args of [['stop'], ['stop', '--all'], ['stop', '--nginx']]) {
+      it(`${args.join(' ')} succeeds without RELAY_DOMAIN and CERTBOT_EMAIL set`, async () => {
+        const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-stop-'))
+        const logPath = path.join(shimDir, 'docker.log')
+        createComposeShim(shimDir, logPath)
+
+        const result = await runCli(args, {
+          PATH: `${shimDir}:${process.env.PATH}`,
+          RELAY_DOMAIN: '',
+          CERTBOT_EMAIL: '',
+        })
+
+        expect(result.code, result.stderr).to.equal(0)
+
+        const logs = fs.readFileSync(logPath, 'utf-8')
+        expect(logs).to.include('docker-compose.nginx.yml')
+        expect(logs).to.include(' down')
+      })
+    }
+
+    it('passes RELAY_DOMAIN and CERTBOT_EMAIL through unchanged when they are set', async () => {
+      const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-stop-env-'))
+      const logPath = path.join(shimDir, 'docker.log')
+      createComposeShim(shimDir, logPath)
+
+      const result = await runCli(['stop'], {
+        PATH: `${shimDir}:${process.env.PATH}`,
+        RELAY_DOMAIN: 'relay.example.com',
+        CERTBOT_EMAIL: 'ops@example.com',
+      })
+
+      expect(result.code, result.stderr).to.equal(0)
+
+      const logs = fs.readFileSync(logPath, 'utf-8')
+      expect(logs).to.include('RELAY_DOMAIN=relay.example.com')
+      expect(logs).to.include('CERTBOT_EMAIL=ops@example.com')
+    })
   })
 
   it('cleans temporary port override compose files after start', async () => {

@@ -1,7 +1,8 @@
 import ora from 'ora'
 
+import { detectRunningOverlays } from '../utils/docker'
 import { runCommand, runCommandWithOutput } from '../utils/process'
-import { runStart } from './start'
+import { runStart, validateNginxBootstrap } from './start'
 import { runStop } from './stop'
 
 // `git stash -u` takes every untracked file that is not ignored. nginx/ssl holds the certificates the nginx compose file
@@ -21,7 +22,32 @@ const wasStashCreated = (output: string): boolean => {
 export const runUpdate = async (passthrough: string[]): Promise<number> => {
   const spinner = ora('Updating relay...').start()
 
-  let code = await runStop({ all: true }, [])
+  const overlays = await detectRunningOverlays()
+  if (!overlays) {
+    spinner.fail('Update failed: could not inspect running containers')
+    return 1
+  }
+
+  if (overlays.nginx) {
+    try {
+      validateNginxBootstrap()
+    } catch (error) {
+      spinner.fail(`Update failed before stopping relay: ${error instanceof Error ? error.message : String(error)}`)
+      return 1
+    }
+  }
+
+  const startOptions = {
+    tor: overlays.tor,
+    i2p: overlays.i2p,
+    nginx: overlays.nginx,
+    local: overlays.local,
+  }
+  let code = await runStop(
+    startOptions,
+    [],
+    { allowMissingNginxEnv: false, includeAll: false },
+  )
   if (code !== 0) {
     spinner.fail('Update failed while stopping relay')
     return code
@@ -71,7 +97,7 @@ export const runUpdate = async (passthrough: string[]): Promise<number> => {
     }
   }
 
-  code = await runStart({}, passthrough)
+  code = await runStart(startOptions, passthrough)
   if (code !== 0) {
     spinner.fail('Update finished pull, but restart failed')
     return code
