@@ -85,7 +85,12 @@ describe('config set --restart', () => {
   })
 
   it('restores the nginx overlay after preflighting it', async () => {
-    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: true })
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({
+      tor: false,
+      i2p: false,
+      nginx: true,
+      local: false,
+    })
     const validateNginxStub = sinon
       .stub(startCommand, 'validateNginxBootstrap')
       .returns({ relayDomain: 'relay.example.com', templateContent: '' })
@@ -97,7 +102,7 @@ describe('config set --restart', () => {
     ).to.equal(0)
     expect(validateNginxStub.calledOnce).to.equal(true)
     expect(runStopStub.firstCall.args).to.deep.equal([
-      { tor: false, i2p: false, nginx: true },
+      { tor: false, i2p: false, nginx: true, local: false },
       [],
       { allowMissingNginxEnv: false, includeAll: false },
     ])
@@ -105,7 +110,12 @@ describe('config set --restart', () => {
   })
 
   it('restarts a base-only stack without nginx variables', async () => {
-    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: false })
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({
+      tor: false,
+      i2p: false,
+      nginx: false,
+      local: false,
+    })
     const validateNginxStub = sinon.stub(startCommand, 'validateNginxBootstrap')
     const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
     const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
@@ -115,7 +125,7 @@ describe('config set --restart', () => {
     ).to.equal(0)
     expect(validateNginxStub.called).to.equal(false)
     expect(runStopStub.firstCall.args).to.deep.equal([
-      { tor: false, i2p: false, nginx: false },
+      { tor: false, i2p: false, nginx: false, local: false },
       [],
       { allowMissingNginxEnv: false, includeAll: false },
     ])
@@ -123,7 +133,12 @@ describe('config set --restart', () => {
   })
 
   it('leaves the relay up when nginx preflight fails', async () => {
-    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: true })
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({
+      tor: false,
+      i2p: false,
+      nginx: true,
+      local: false,
+    })
     sinon.stub(startCommand, 'validateNginxBootstrap').throws(new Error('RELAY_DOMAIN is required'))
     const runStopStub = sinon.stub(stopCommand, 'runStop').resolves(0)
     const runStartStub = sinon.stub(startCommand, 'runStart').resolves(0)
@@ -157,7 +172,12 @@ describe('dev docker clean', () => {
   })
 
   it('skips the inactive nginx overlay and prunes a base-only stack without nginx settings', async () => {
-    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: false })
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({
+      tor: false,
+      i2p: false,
+      nginx: false,
+      local: false,
+    })
     const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(0)
     const runCommandStub = sinon.stub(processUtils, 'runCommand').resolves(0)
 
@@ -170,7 +190,12 @@ describe('dev docker clean', () => {
   })
 
   it('does not prune when the running nginx overlay lacks settings', async () => {
-    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: true })
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({
+      tor: false,
+      i2p: false,
+      nginx: true,
+      local: false,
+    })
     const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(1)
     const runCommandStub = sinon.stub(processUtils, 'runCommand').resolves(0)
 
@@ -179,5 +204,19 @@ describe('dev docker clean', () => {
     expect(runDockerComposeStub.firstCall.args[0].files).to.include('docker-compose.nginx.yml')
     expect(runDockerComposeStub.firstCall.args[0].env).to.deep.equal({})
     expect(runCommandStub.called).to.equal(false)
+  })
+
+  it('includes the local overlay in cleanup when Caddy is running', async () => {
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({
+      tor: false,
+      i2p: false,
+      nginx: false,
+      local: true,
+    })
+    const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(0)
+    sinon.stub(processUtils, 'runCommand').resolves(0)
+
+    expect(await runDevDockerClean({ yes: true })).to.equal(0)
+    expect(runDockerComposeStub.firstCall.args[0].files).to.include('docker-compose.local.yml')
   })
 })

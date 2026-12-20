@@ -37,8 +37,9 @@ export const runUpdate = async (passthrough: string[]): Promise<number> => {
     }
   }
 
+  const startOptions = { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx }
   let code = await runStop(
-    { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx },
+    { ...startOptions, local: overlays.local },
     [],
     { allowMissingNginxEnv: false, includeAll: false },
   )
@@ -91,7 +92,7 @@ export const runUpdate = async (passthrough: string[]): Promise<number> => {
     }
   }
 
-  code = await runStart(overlays, passthrough)
+  code = await runStart(startOptions, passthrough)
   if (code !== 0) {
     spinner.fail('Update finished pull, but restart failed')
     return code

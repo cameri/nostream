@@ -31,12 +31,18 @@ describe('cli docker utils', () => {
         `nostream\t${project}\t${baseFile}`,
         `nostream-nginx\t${project}\t${baseFile},${nginxFile}`,
         `i2pd\t${project}\t${baseFile}`,
+        `caddy\t${project}\t${baseFile}`,
         `tor\tother-project\t${baseFile}`,
       ].join('\n'),
       stderr: '',
     })
 
-    expect(await detectRunningOverlays()).to.deep.equal({ tor: false, i2p: true, nginx: true })
+    expect(await detectRunningOverlays()).to.deep.equal({
+      tor: false,
+      i2p: true,
+      nginx: true,
+      local: true,
+    })
     expect(runCommandWithOutputStub.firstCall.args).to.deep.equal([
       'docker',
       [

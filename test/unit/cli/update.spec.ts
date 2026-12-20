@@ -20,6 +20,7 @@ describe('runUpdate', () => {
       tor: false,
       i2p: false,
       nginx: false,
+      local: false,
     })
   })
 
@@ -42,7 +43,7 @@ describe('runUpdate', () => {
 
     expect(code).to.equal(1)
     expect(runStopStub.firstCall.args).to.deep.equal([
-      { tor: false, i2p: false, nginx: false },
+      { tor: false, i2p: false, nginx: false, local: false },
       [],
       { allowMissingNginxEnv: false, includeAll: false },
     ])
@@ -71,7 +72,7 @@ describe('runUpdate', () => {
   })
 
   it('restarts the overlays that were running before the stop', async () => {
-    detectOverlays.resolves({ tor: true, i2p: false, nginx: true })
+    detectOverlays.resolves({ tor: true, i2p: false, nginx: true, local: false })
     sinon.stub(startCommand, 'validateNginxBootstrap').returns({
       relayDomain: 'relay.example.com',
       templateContent: '',
@@ -89,7 +90,7 @@ describe('runUpdate', () => {
     expect(await runUpdate([])).to.equal(0)
 
     expect(runStopStub.firstCall.args).to.deep.equal([
-      { tor: true, i2p: false, nginx: true },
+      { tor: true, i2p: false, nginx: true, local: false },
       [],
       { allowMissingNginxEnv: false, includeAll: false },
     ])

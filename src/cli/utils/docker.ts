@@ -42,6 +42,7 @@ export type RunningOverlays = {
   tor: boolean
   i2p: boolean
   nginx: boolean
+  local: boolean
 }
 
 export const getComposeProjectName = (): string => {
@@ -95,6 +96,7 @@ export const detectRunningOverlays = async (): Promise<RunningOverlays | undefin
     tor: names.has('tor'),
     i2p: names.has('i2pd'),
     nginx: names.has('nostream-nginx'),
+    local: names.has('caddy'),
   }
 }
 

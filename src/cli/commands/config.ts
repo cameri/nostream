@@ -79,8 +79,9 @@ const restartRelay = async (): Promise<number> => {
     }
   }
 
+  const startOptions = { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx }
   const stopCode = await runStop(
-    { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx },
+    { ...startOptions, local: overlays.local },
     [],
     { allowMissingNginxEnv: false, includeAll: false },
   )
@@ -89,7 +90,7 @@ const restartRelay = async (): Promise<number> => {
     return stopCode
   }
 
-  const startCode = await runStart(overlays, [])
+  const startCode = await runStart(startOptions, [])
   if (startCode !== 0) {
     spinner.fail('Restart failed while starting relay')
     return startCode

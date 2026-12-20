@@ -111,7 +111,7 @@ export const runDevDockerClean = async (options: DevOptions): Promise<number> =>
   }
 
   let code = await runStop(
-    { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx },
+    { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx, local: overlays.local },
     [],
     { allowMissingNginxEnv: false, includeAll: false },
   )
