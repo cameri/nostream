@@ -2,6 +2,7 @@ import { confirm, isCancel, cancel } from '@clack/prompts'
 import ora from 'ora'
 
 import { runCleanDb } from '../../clean-db'
+import { detectRunningOverlays } from '../utils/docker'
 import { runCommand } from '../utils/process'
 import { runStop } from './stop'
 
@@ -104,7 +105,16 @@ export const runDevDockerClean = async (options: DevOptions): Promise<number> =>
     return 1
   }
 
-  let code = await runStop({ all: true }, [], { allowMissingNginxEnv: false })
+  const overlays = await detectRunningOverlays()
+  if (!overlays) {
+    return 1
+  }
+
+  let code = await runStop(
+    { tor: overlays.tor, i2p: overlays.i2p, nginx: overlays.nginx },
+    [],
+    { allowMissingNginxEnv: false, includeAll: false },
+  )
   if (code !== 0) {
     return code
   }

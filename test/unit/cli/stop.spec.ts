@@ -156,7 +156,21 @@ describe('dev docker clean', () => {
     }
   })
 
-  it('fails before pruning when nginx settings are missing', async () => {
+  it('skips the inactive nginx overlay and prunes a base-only stack without nginx settings', async () => {
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: false })
+    const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(0)
+    const runCommandStub = sinon.stub(processUtils, 'runCommand').resolves(0)
+
+    expect(await runDevDockerClean({ yes: true })).to.equal(0)
+
+    expect(runDockerComposeStub.firstCall.args[0].files).to.deep.equal(['docker-compose.yml'])
+    expect(runDockerComposeStub.firstCall.args[0].env).to.deep.equal({})
+    expect(runCommandStub.firstCall.args).to.deep.equal(['docker', ['system', 'prune', '-a', '-f']])
+    expect(runCommandStub.secondCall.args).to.deep.equal(['docker', ['volume', 'prune', '-f']])
+  })
+
+  it('does not prune when the running nginx overlay lacks settings', async () => {
+    sinon.stub(dockerUtils, 'detectRunningOverlays').resolves({ tor: false, i2p: false, nginx: true })
     const runDockerComposeStub = sinon.stub(dockerUtils, 'runDockerCompose').resolves(1)
     const runCommandStub = sinon.stub(processUtils, 'runCommand').resolves(0)
 
