@@ -89,6 +89,11 @@ describe('ConnectProxy', () => {
     client.write('late')
     await until('late')
 
+    // Close our side and wait for the tunnel to end, so bytes that arrive after `late` are counted too.
+    const ended = new Promise<void>((resolve) => client.once('end', resolve))
+    client.end()
+    await ended
+
     const delimiter = received.indexOf('\r\n\r\n')
     expect(delimiter).to.be.greaterThan(-1)
     expect(received.slice(0, delimiter)).to.match(/^HTTP\/1\.1 200 /)
