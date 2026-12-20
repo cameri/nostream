@@ -175,13 +175,18 @@ pub enum StorageError {
     /// `open_existing` is read-only and never creates missing databases. A writable open with
     /// the current version creates them in one transaction, so this refusal names both the
     /// absent databases and that prerequisite rather than turning verification into a write.
+    /// The prerequisite is an initialization-only open through `LmdbBackend::open` with the
+    /// relay stopped, not daemon startup: `nostreamd` writes `relay.restarted` into the
+    /// manifest-covered `notification_outbox` before serving, and its `--data-dir` does not
+    /// select LMDB.
     #[cfg(feature = "lmdb")]
     #[error(
         "{}: the store is from an older version and is missing named databases this build \
          requires ({}). Verification is read-only and never creates databases. Upgrade \
-         prerequisite: open the store once with a writable build of the current version (for \
-         example `nostreamd --data-dir <DIR>`, not --verify) to create them, then re-run \
-         verification",
+         prerequisite: open the store once with a writable build of the current version via \
+         `LmdbBackend::open` (an initialization-only writable open with the relay stopped, not \
+         `--verify` and not `nostreamd`: its startup enqueues `relay.restarted` into the \
+         manifest-covered `notification_outbox`) to create them, then re-run verification",
         EscapedPath(path),
         missing
     )]
@@ -338,8 +343,10 @@ mod tests {
              databases this build requires (peering_payments, \
              peering_payments_by_status_period_end). Verification is read-only and never creates \
              databases. Upgrade prerequisite: open the store once with a writable build of the \
-             current version (for example `nostreamd --data-dir <DIR>`, not --verify) to create \
-             them, then re-run verification"
+             current version via `LmdbBackend::open` (an initialization-only writable open with \
+             the relay stopped, not `--verify` and not `nostreamd`: its startup enqueues \
+             `relay.restarted` into the manifest-covered `notification_outbox`) to create them, \
+             then re-run verification"
         );
     }
 

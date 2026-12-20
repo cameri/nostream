@@ -1320,6 +1320,44 @@ fn entries(path: &std::path::Path) -> Vec<(String, bool)> {
     entries
 }
 
+/// Every entry below `path`, recursively, with its relative path and bytes; a directory is
+/// recorded with no bytes so added or removed directories show up too. Sorting the map by path
+/// makes the snapshots deterministic, and descending into `lmdb/` catches a refusal that adds or
+/// rewrites a store file. `lmdb/lock.mdb` is left out: LMDB's read-only open is allowed to
+/// recreate or update that lock file, as ADR 0011 records.
+fn tree_snapshot(path: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    fn walk(
+        base: &std::path::Path,
+        directory: &std::path::Path,
+        out: &mut BTreeMap<std::path::PathBuf, Vec<u8>>,
+    ) {
+        for entry in std::fs::read_dir(directory).expect("the directory reads") {
+            let entry = entry.expect("an entry reads");
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(base)
+                .expect("the entry is under the snapshot root")
+                .to_path_buf();
+            if relative == std::path::Path::new("lmdb").join("lock.mdb") {
+                continue;
+            }
+            let file_type = entry.file_type().expect("the entry's type");
+            if file_type.is_dir() {
+                out.insert(relative, Vec::new());
+                walk(base, &path, out);
+            } else if file_type.is_file() {
+                out.insert(relative, std::fs::read(&path).expect("the file reads"));
+            } else {
+                out.insert(relative, format!("special:{file_type:?}").into_bytes());
+            }
+        }
+    }
+
+    let mut snapshot = BTreeMap::new();
+    walk(path, path, &mut snapshot);
+    snapshot
+}
+
 // `run` builds a runtime of its own, so this test cannot be a `#[tokio::test]`: the async half
 // is driven by a runtime this test owns, and the two `run` calls happen outside any `block_on`.
 #[test]
@@ -2146,7 +2184,7 @@ async fn verify_refuses_an_older_store_missing_newer_databases_with_the_upgrade_
     write_manifest_fixture(directory.path(), true);
     let data_file = nostream_storage::backend::store_file(directory.path());
     let before_data = std::fs::read(&data_file).expect("the legacy data.mdb reads");
-    let before_entries = entries(directory.path());
+    let before_tree = tree_snapshot(directory.path());
 
     for verify in [true, false] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_nostream-cli"));
@@ -2183,11 +2221,19 @@ async fn verify_refuses_an_older_store_missing_newer_databases_with_the_upgrade_
             "the refusal names the upgrade prerequisite: {stderr}"
         );
         assert!(
-            stderr.contains("writable build") && stderr.contains("nostreamd --data-dir"),
+            stderr.contains("writable build") && stderr.contains("`LmdbBackend::open`"),
             "the prerequisite names the writable open: {stderr}"
         );
         assert!(
-            stderr.contains("not --verify"),
+            stderr.contains("initialization-only writable open with the relay stopped"),
+            "the prerequisite names an initialization-only open with the relay offline: {stderr}"
+        );
+        assert!(
+            stderr.contains("not `nostreamd`") && stderr.contains("relay.restarted"),
+            "the prerequisite refuses daemon startup and says why: {stderr}"
+        );
+        assert!(
+            stderr.contains("not `--verify`"),
             "the prerequisite does not tell the operator to repeat verify: {stderr}"
         );
         assert!(
@@ -2200,9 +2246,9 @@ async fn verify_refuses_an_older_store_missing_newer_databases_with_the_upgrade_
             "verify = {verify} must not create named databases or mutate rows"
         );
         assert_eq!(
-            entries(directory.path()),
-            before_entries,
-            "verify = {verify} must create no files"
+            tree_snapshot(directory.path()),
+            before_tree,
+            "verify = {verify} must create or rewrite no files other than lmdb/lock.mdb"
         );
     }
 

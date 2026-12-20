@@ -61,13 +61,16 @@ inherent in `heed` canonicalising the path before `mdb_env_open`.
 existing environment lacks one or more names this build opens — a store written before
 `peering_payments` and `peering_payments_by_status_period_end` were added, or before any later
 named database — `Databases::open` returns `StorageError::OutdatedStore` naming every absent
-database and the store path, with the writable open as the stated upgrade prerequisite: open
-the store once with a writable build of the current version (for example `nostreamd --data-dir
-<DIR>`, not `--verify`) so `Databases::create` creates the missing names, then re-run
-verification. `LmdbBackend::open` remains the sole writable initializer; verification still
-creates no named databases and mutates no rows (the read-only open can still recreate a missing
-`lock.mdb`, as recorded above). The `migrate pg-to-lmdb` CLI appends its migration-specific
-alternative, starting over on a fresh `--target`.
+database and the store path, with the writable open as the stated upgrade prerequisite: keep
+the relay stopped (ADR 0013 D9) and open the store once for initialization through
+`LmdbBackend::open` with a writable build of the current version so `Databases::create` creates
+the missing names, then re-run verification.
+The prerequisite is explicitly not daemon startup: `nostreamd` writes `relay.restarted` into
+the manifest-covered `notification_outbox` before serving, and its `--data-dir` does not select
+LMDB (Postgres remains the settings default). `LmdbBackend::open` remains the sole writable
+initializer; verification still creates no named databases and mutates no rows (the read-only
+open can still recreate a missing `lock.mdb`, as recorded above). The `migrate pg-to-lmdb` CLI
+appends its migration-specific alternative, starting over on a fresh `--target`.
 
 The alternative was to make read-only verification tolerate an absent database by treating it
 as empty or by opening only the primary database a manifest's table names. That weakens the
@@ -79,8 +82,9 @@ verification pass whose result depends on which later schema names the tool happ
 
 Rollback implications: the refusal itself changes nothing (apart from the documented
 `lock.mdb` recreation), so rolling back after a failed verify leaves the store as it was. The
-upgrade prerequisite is a writable open of a newer build, which creates the missing named
-databases in one write transaction and runs its usual search-index marker check, leaving every
+upgrade prerequisite is an initialization-only writable open of a newer build through
+`LmdbBackend::open`, which creates the missing named databases in one write transaction and runs
+its usual search-index marker check, leaving every
 existing table's rows in place; it never drops or rewrites them (the derived `events_by_term`
 index may be rebuilt when its marker is stale or absent). An older build opens only the named
 databases it knows and ignores extra named databases, so a store that was only upgraded (no

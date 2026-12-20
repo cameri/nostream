@@ -1085,11 +1085,19 @@ async fn open_existing_names_missing_newer_databases_and_creates_nothing() {
         "the refusal names the upgrade prerequisite: {rendered}"
     );
     assert!(
-        rendered.contains("writable build") && rendered.contains("nostreamd --data-dir"),
+        rendered.contains("writable build") && rendered.contains("`LmdbBackend::open`"),
         "the prerequisite gives the operator a writable open: {rendered}"
     );
     assert!(
-        rendered.contains("not --verify"),
+        rendered.contains("initialization-only writable open with the relay stopped"),
+        "the prerequisite names an initialization-only open with the relay offline: {rendered}"
+    );
+    assert!(
+        rendered.contains("not `nostreamd`") && rendered.contains("relay.restarted"),
+        "the prerequisite refuses daemon startup and says why: {rendered}"
+    );
+    assert!(
+        rendered.contains("not `--verify`"),
         "the prerequisite is explicit that verification is not the writable open: {rendered}"
     );
     assert!(
