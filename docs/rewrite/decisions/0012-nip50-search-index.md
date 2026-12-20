@@ -313,6 +313,19 @@ handle per store per process, and a rebuild must not overlap writes.** Closing i
 rebuild taking the write path's own lock or indexing from a snapshot that later writers cannot
 invalidate, and it needs its own failing test.
 
+**Amended by #1111 — the window is closed by the snapshot, not the lock.** Each batch now reads its
+keys inside the write transaction that indexes them, and the first of those transactions is the one
+that clears. LMDB serialises write transactions, across processes as well as handles, so a write
+either commits before the clear (and the first batch reads its row) or after it (and its own
+postings land in the cleared index, where a later batch's `put` of the same key is a no-op). Writers
+take no new lock, and the case covers a writer in another process too, which a lock inside `open`
+could not. Measured by
+`lmdb::search::tests::a_write_from_a_second_handle_during_a_rebuild_keeps_its_postings`, which
+commits a write through a second handle while the rebuild is paused before its first write
+transaction and failed on the posting assertion before the change. The rest of the contract above —
+one `open` rebuilds at a time, and a sidecar of a newer index version must not start against a
+running relay of an older one — is unchanged.
+
 ## Consequences
 
 - One more named database, its key shape and its marker are maintained by hand; the environment

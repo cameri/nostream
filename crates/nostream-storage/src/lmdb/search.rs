@@ -544,6 +544,14 @@ where
 /// would keep every key a previous tokeniser wrote, and the body verdict would mask the stale
 /// postings forever. The marker is written after the last batch, so a rebuild interrupted part
 /// way leaves no valid marker and the next open runs it again.
+///
+/// Each batch reads its keys inside the write transaction that indexes them, and the first of
+/// those transactions is the one that clears. Writers do not take the rebuild lock (a second
+/// handle in this process, or another process on the store), so a write can commit at any point
+/// between two of the rebuild's transactions: one before the clear is in the rows the first batch
+/// reads, and one after it has already written its own postings into the cleared index. Reading
+/// the batch outside its transaction left a write between that read and the clear with its
+/// postings swept and its row never read (#1111).
 pub(crate) fn rebuild(env: &Env, databases: &Databases) -> Result<(), StorageError> {
     let started = std::time::Instant::now();
     let path = env.path();
@@ -557,16 +565,16 @@ pub(crate) fn rebuild(env: &Env, databases: &Databases) -> Result<(), StorageErr
     let mut keys_written = 0;
     let mut cleared = false;
     loop {
-        let keys = batch_keys(env, databases, after.as_deref())?;
-        if keys.is_empty() {
-            break;
+        #[cfg(test)]
+        if !cleared {
+            probes::pause(path);
         }
-        after = keys.last().cloned();
         let mut transaction = env.write_txn()?;
         if !cleared {
             databases.events_by_term.clear(&mut transaction)?;
             cleared = true;
         }
+        let keys = batch_keys(&transaction, databases, after.as_deref())?;
         let mut written = 0;
         for key in &keys {
             let id = posting_id(key)?;
@@ -577,6 +585,9 @@ pub(crate) fn rebuild(env: &Env, databases: &Databases) -> Result<(), StorageErr
             written += index_event(&mut transaction, databases, &record)?;
         }
         transaction.commit()?;
+        if keys.is_empty() {
+            break;
+        }
         #[cfg(test)]
         probes::batch(path, indexed + keys.len());
         #[cfg(test)]
@@ -586,12 +597,10 @@ pub(crate) fn rebuild(env: &Env, databases: &Databases) -> Result<(), StorageErr
         if keys.len() < SEARCH_REINDEX_BATCH {
             break;
         }
+        after = keys.last().cloned();
     }
 
     let mut transaction = env.write_txn()?;
-    if !cleared {
-        databases.events_by_term.clear(&mut transaction)?;
-    }
     databases.meta.put(
         &mut transaction,
         SEARCH_INDEX_MARKER,
@@ -611,13 +620,13 @@ pub(crate) fn rebuild(env: &Env, databases: &Databases) -> Result<(), StorageErr
     Ok(())
 }
 
-/// The next [`SEARCH_REINDEX_BATCH`] `created_at ‖ event_id` keys of the store, after `after`.
+/// The next [`SEARCH_REINDEX_BATCH`] `created_at ‖ event_id` keys of the store, after `after`, as
+/// the transaction that will index them sees the store.
 fn batch_keys(
-    env: &Env,
+    transaction: &RoTxn<'_>,
     databases: &Databases,
     after: Option<&[u8]>,
 ) -> Result<Vec<Vec<u8>>, StorageError> {
-    let transaction = env.read_txn()?;
     let start = match after {
         Some(after) => Bound::Excluded(after),
         None => Bound::Unbounded,
@@ -625,7 +634,7 @@ fn batch_keys(
     let mut keys = Vec::with_capacity(SEARCH_REINDEX_BATCH);
     for entry in databases
         .events_by_created_at
-        .range(&transaction, &(start, Bound::Unbounded))?
+        .range(transaction, &(start, Bound::Unbounded))?
     {
         let (key, _) = entry?;
         keys.push(key.to_vec());
@@ -643,7 +652,9 @@ fn batch_keys(
 pub(crate) mod probes {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{LazyLock, Mutex};
+    use std::time::Duration;
 
     /// One commit of a rebuild: a batch's, or the marker's.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -693,6 +704,52 @@ pub(crate) mod probes {
 
     pub(super) fn put_keys(path: &Path, written: usize) {
         with(path, |records| records.keys += written);
+    }
+
+    /// The test's side of an armed pause: it learns the rebuild has stopped on `reached`, and lets
+    /// it go on by sending on `release` (or by dropping it).
+    ///
+    /// Channels rather than barriers, so a test that fails part way can never leave the rebuild,
+    /// or itself, waiting forever: the rebuild's wait ends when `release` is dropped, and the
+    /// test's wait on `reached` takes a timeout.
+    pub(crate) struct Pause {
+        pub(crate) reached: Receiver<()>,
+        pub(crate) release: Sender<()>,
+    }
+
+    /// The rebuild's side: it reports on the first and waits on the second.
+    type Armed = (Sender<()>, Receiver<()>);
+
+    static PAUSES: LazyLock<Mutex<HashMap<PathBuf, Armed>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// The longest an armed rebuild waits to be released, should the test neither send nor drop.
+    const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// Arms the next rebuild at `path` to stop before its first write transaction, and hands the
+    /// test its side of the pause.
+    pub(crate) fn arm_pause(path: &Path) -> Pause {
+        let (reached_tx, reached) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        PAUSES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(path.to_path_buf(), (reached_tx, release_rx));
+        Pause { reached, release }
+    }
+
+    /// Stops an armed rebuild until the test releases it. An unarmed path returns at once, and an
+    /// armed one is disarmed by the rebuild that takes it.
+    pub(super) fn pause(path: &Path) {
+        let armed = PAUSES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(path);
+        if let Some((reached, release)) = armed {
+            // Either side may be gone already (a failed test); the rebuild goes on regardless.
+            let _ = reached.send(());
+            let _ = release.recv_timeout(RELEASE_TIMEOUT);
+        }
     }
 }
 
@@ -862,6 +919,124 @@ mod tests {
             "the marker carries the whole store, written after the batches"
         );
         drop((first, second));
+    }
+
+    /// #1111: a second handle on one store shares its `Env`, and its writes do not take the
+    /// rebuild lock. A write that commits after the rebuild has started — once it could have read
+    /// the rows it is about to index, and before it clears the old index — must still be in the
+    /// index the marker vouches for, or a later open skips the rebuild and search never finds it.
+    #[tokio::test]
+    async fn a_write_from_a_second_handle_during_a_rebuild_keeps_its_postings() {
+        fn signed(index: i64, content: &str) -> EventRecord {
+            let mut event = nostream_core::Event {
+                id: EventId::from_byte_array([0; 32]),
+                pubkey: nostream_core::Pubkey::from_byte_array([0; 32]),
+                created_at: 1_700_000_000 + index,
+                kind: nostream_core::Kind(1),
+                tags: Vec::new(),
+                content: content.to_owned(),
+                sig: nostream_core::Signature::from_byte_array([0; 64]),
+            };
+            nostream_core::crypto::sign_event(&[3; 32], &mut event).expect("the event signs");
+            EventRecord::from_event(&event)
+        }
+
+        let (directory, writer) = backend().await;
+        let earlier: Vec<EventRecord> = (0..3)
+            .map(|index| signed(index, &format!("token{index}")))
+            .collect();
+        writer
+            .create_many(&earlier)
+            .await
+            .expect("the events store");
+
+        // The C16 way: clear the index and delete the marker, so the next open rebuilds.
+        let path = writer.env().path().to_path_buf();
+        {
+            let env = writer.env();
+            let read = env.read_txn().expect("a read transaction");
+            let index = env
+                .open_database::<heed::types::Bytes, heed::types::Bytes>(
+                    &read,
+                    Some(SEARCH_INDEX_DB),
+                )
+                .expect("the index opens")
+                .expect("the index exists");
+            let meta = env
+                .open_database::<heed::types::Bytes, heed::types::Bytes>(&read, Some("meta"))
+                .expect("meta opens")
+                .expect("meta exists");
+            drop(read);
+            let mut write = env.write_txn().expect("a write transaction");
+            index.clear(&mut write).expect("the index clears");
+            meta.delete(&mut write, SEARCH_INDEX_MARKER)
+                .expect("the marker clears");
+            write.commit().expect("the commit");
+        }
+
+        // The writer stays open, so the reopen below is a second handle on the same `Env`, and
+        // its rebuild stops before its first write transaction until the late write is in.
+        let pause = probes::arm_pause(&path);
+        let root = directory.path().to_path_buf();
+        let reopening = tokio::spawn(async move { LmdbBackend::open(root).await });
+        let probes::Pause { reached, release } = pause;
+        tokio::task::spawn_blocking(move || {
+            reached.recv_timeout(std::time::Duration::from_secs(10))
+        })
+        .await
+        .expect("the task ran")
+        .expect("the rebuild reaches the window");
+
+        let late = signed(10, "latecomer");
+        writer
+            .create_many(std::slice::from_ref(&late))
+            .await
+            .expect("the late event stores");
+
+        release
+            .send(())
+            .expect("the rebuild is still waiting to be released");
+        let reopened = tokio::time::timeout(std::time::Duration::from_secs(10), reopening)
+            .await
+            .expect("the reopen finishes")
+            .expect("the task ran")
+            .expect("the store reopens");
+
+        let env = reopened.env();
+        let read = env.read_txn().expect("a read transaction");
+        let index = env
+            .open_database::<heed::types::Bytes, heed::types::Bytes>(&read, Some(SEARCH_INDEX_DB))
+            .expect("the index opens")
+            .expect("the index exists");
+        let meta = env
+            .open_database::<heed::types::Bytes, heed::types::Bytes>(&read, Some("meta"))
+            .expect("meta opens")
+            .expect("meta exists");
+        assert_eq!(
+            meta.get(&read, SEARCH_INDEX_MARKER)
+                .expect("the marker reads"),
+            Some(&[SEARCH_INDEX_VERSION][..]),
+            "the rebuild finished and vouches for the index"
+        );
+        assert!(
+            index
+                .get(&read, &term_key("latecomer", &late.event.id))
+                .expect("the index reads")
+                .is_some(),
+            "the late write's posting survives the rebuild the marker vouches for"
+        );
+        for record in &earlier {
+            let term = &terms(&record.event.content)[0];
+            assert!(
+                index
+                    .get(&read, &term_key(term, &record.event.id))
+                    .expect("the index reads")
+                    .is_some(),
+                "the rows the rebuild read are indexed too"
+            );
+        }
+        drop(read);
+        drop((reopened, writer));
     }
 
     #[tokio::test]
