@@ -2127,16 +2127,83 @@ async fn a_count_repository_failure_is_generic() {
 
 #[tokio::test]
 async fn a_restricted_count_needs_a_scoped_authors_filter() {
-    let mut settings = settings();
-    settings.nip42 = Some(nip42_settings());
-    let server = start(Fixture::new(settings)).await;
-    let (mut client, _challenge) = server.connect().await;
+    let mut restricted_settings = settings();
+    restricted_settings.nip42 = Some(nip42_settings());
+    let server = start(Fixture::new(restricted_settings)).await;
+    let pubkey = nostream_core::crypto::public_key(&CLIENT_SECRET).expect("client pubkey");
+    let stranger = "f".repeat(64);
 
-    client.send(r#"["COUNT","c1",{"kinds":[4]}]"#).await;
+    // Unauthenticated: a restricted kind is CLOSED, while a filter that targets no
+    // restricted kind is counted.
+    let (mut anonymous, _challenge) = server.connect().await;
+    anonymous.send(r#"["COUNT","c1",{"kinds":[4]}]"#).await;
+    assert_eq!(
+        anonymous.expect_frame().await,
+        r#"["CLOSED","c1","auth-required: authentication is required to count these event kinds"]"#
+    );
+    anonymous.send(r#"["COUNT","c2",{"kinds":[1]}]"#).await;
+    assert_eq!(
+        anonymous.expect_frame().await,
+        r#"["COUNT","c2",{"count":0}]"#
+    );
+    anonymous.send(r#"["COUNT","c3",{}]"#).await;
+    assert_eq!(
+        anonymous.expect_frame().await,
+        r#"["COUNT","c3",{"count":0}]"#
+    );
 
+    // Authenticated as `pubkey`: an unscoped restricted count and one scoped to another
+    // pubkey are CLOSED; scoping to #p or authors that names the client counts.
+    let (mut client, challenge) = server.connect().await;
+    let auth = auth_event(&challenge, NOW_SECS);
+    client
+        .send(&format!(
+            r#"["AUTH",{}]"#,
+            serde_json::to_string(&auth).expect("json")
+        ))
+        .await;
     assert_eq!(
         client.expect_frame().await,
-        r#"["CLOSED","c1","auth-required: authentication is required to count these event kinds"]"#
+        format!(r#"["OK","{}",true,""]"#, auth.id)
+    );
+
+    client.send(r#"["COUNT","c4",{"kinds":[4]}]"#).await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["CLOSED","c4","auth-required: authentication is required to count these event kinds"]"#
+    );
+
+    client
+        .send(&format!(
+            r##"["COUNT","c5",{{"kinds":[1059],"#p":["{stranger}"]}}]"##
+        ))
+        .await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["CLOSED","c5","auth-required: authentication is required to count these event kinds"]"#
+    );
+
+    client
+        .send(&format!(
+            r##"["COUNT","c6",{{"kinds":[1059],"#p":["{pubkey}"]}}]"##
+        ))
+        .await;
+    assert_eq!(client.expect_frame().await, r#"["COUNT","c6",{"count":0}]"#);
+
+    client
+        .send(&format!(
+            r#"["COUNT","c7",{{"kinds":[4],"authors":["{pubkey}"]}}]"#
+        ))
+        .await;
+    assert_eq!(client.expect_frame().await, r#"["COUNT","c7",{"count":0}]"#);
+
+    // With restricted reads disabled, the same unauthenticated count is answered.
+    let server = start(Fixture::new(settings())).await;
+    let (mut unrestricted, _challenge) = server.connect().await;
+    unrestricted.send(r#"["COUNT","c8",{"kinds":[4]}]"#).await;
+    assert_eq!(
+        unrestricted.expect_frame().await,
+        r#"["COUNT","c8",{"count":0}]"#
     );
 }
 
@@ -2144,16 +2211,23 @@ async fn a_restricted_count_needs_a_scoped_authors_filter() {
 // AUTH (R13)
 // ---------------------------------------------------------------------------------------
 
+/// A kind-22242 event for `secret` answering `challenge` at `relay`.
+fn auth_event_at(secret: &[u8; 32], challenge: &str, relay: &str, created_at: i64) -> Event {
+    signed_event(
+        secret,
+        22_242,
+        vec![vec!["relay", relay], vec!["challenge", challenge]],
+        "",
+        created_at,
+    )
+}
+
 /// A kind-22242 event answering `challenge` for the relay URL.
 fn auth_event(challenge: &str, created_at: i64) -> Event {
-    signed_event(
+    auth_event_at(
         &CLIENT_SECRET,
-        22_242,
-        vec![
-            vec!["relay", "wss://relay.example.com"],
-            vec!["challenge", challenge],
-        ],
-        "",
+        challenge,
+        "wss://relay.example.com",
         created_at,
     )
 }
@@ -2214,7 +2288,7 @@ async fn auth_outcomes_are_the_captures_seven() {
         )
     );
 
-    // 4. created_at too far from the clock
+    // 4. created_at too far from the clock, in either direction
     let stale = auth_event(&challenge, NOW_SECS - 601);
     client
         .send(&format!(
@@ -2227,6 +2301,21 @@ async fn auth_outcomes_are_the_captures_seven() {
         format!(
             r#"["OK","{}",false,"invalid: created_at is too far from the current time"]"#,
             stale.id
+        )
+    );
+
+    let future = auth_event(&challenge, NOW_SECS + 601);
+    client
+        .send(&format!(
+            r#"["AUTH",{}]"#,
+            serde_json::to_string(&future).expect("json")
+        ))
+        .await;
+    assert_eq!(
+        client.expect_frame().await,
+        format!(
+            r#"["OK","{}",false,"invalid: created_at is too far from the current time"]"#,
+            future.id
         )
     );
 
@@ -2246,32 +2335,62 @@ async fn auth_outcomes_are_the_captures_seven() {
         )
     );
 
-    // 6. relay url does not match
-    let wrong_relay = signed_event(
+    // 6. relay url does not match, and an unparseable relay tag cannot match either
+    for wrong_relay in [
+        auth_event_at(
+            &CLIENT_SECRET,
+            &challenge,
+            "wss://elsewhere.example",
+            NOW_SECS,
+        ),
+        auth_event_at(&CLIENT_SECRET, &challenge, "not-a-url", NOW_SECS),
+    ] {
+        client
+            .send(&format!(
+                r#"["AUTH",{}]"#,
+                serde_json::to_string(&wrong_relay).expect("json")
+            ))
+            .await;
+        assert_eq!(
+            client.expect_frame().await,
+            format!(
+                r#"["OK","{}",false,"invalid: relay url does not match"]"#,
+                wrong_relay.id
+            )
+        );
+    }
+
+    // 7. accepted at the exact 10-minute boundary and with a different path on the same
+    // domain, then accepted and replayed
+    let boundary = auth_event(&challenge, NOW_SECS - 600);
+    client
+        .send(&format!(
+            r#"["AUTH",{}]"#,
+            serde_json::to_string(&boundary).expect("json")
+        ))
+        .await;
+    assert_eq!(
+        client.expect_frame().await,
+        format!(r#"["OK","{}",true,""]"#, boundary.id)
+    );
+
+    let same_host_path = auth_event_at(
         &CLIENT_SECRET,
-        22_242,
-        vec![
-            vec!["relay", "wss://elsewhere.example"],
-            vec!["challenge", &challenge],
-        ],
-        "",
+        &challenge,
+        "wss://relay.example.com/v1",
         NOW_SECS,
     );
     client
         .send(&format!(
             r#"["AUTH",{}]"#,
-            serde_json::to_string(&wrong_relay).expect("json")
+            serde_json::to_string(&same_host_path).expect("json")
         ))
         .await;
     assert_eq!(
         client.expect_frame().await,
-        format!(
-            r#"["OK","{}",false,"invalid: relay url does not match"]"#,
-            wrong_relay.id
-        )
+        format!(r#"["OK","{}",true,""]"#, same_host_path.id)
     );
 
-    // 7. accepted, then replayed
     let good = auth_event(&challenge, NOW_SECS);
     client
         .send(&format!(
@@ -2313,8 +2432,15 @@ async fn the_challenge_is_never_rotated_by_auth() {
         .await;
     assert!(client.expect_frame().await.ends_with(r#"true,""]"#));
 
-    // A second AUTH for another pubkey still uses the first challenge.
-    let second = auth_event(&challenge, NOW_SECS);
+    // A second, distinct AUTH from another key, signed over the challenge the socket was
+    // given, still authenticates: AUTH never rotates the connection's challenge.
+    let other_secret = [9u8; 32];
+    let second = auth_event_at(
+        &other_secret,
+        &challenge,
+        "wss://relay.example.com",
+        NOW_SECS,
+    );
     client
         .send(&format!(
             r#"["AUTH",{}]"#,
@@ -2322,11 +2448,9 @@ async fn the_challenge_is_never_rotated_by_auth() {
         ))
         .await;
 
-    assert!(
-        client
-            .expect_frame()
-            .await
-            .contains("auth event already used")
+    assert_eq!(
+        client.expect_frame().await,
+        format!(r#"["OK","{}",true,""]"#, second.id)
     );
 }
 
