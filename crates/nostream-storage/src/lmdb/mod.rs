@@ -2004,8 +2004,7 @@ mod tests {
 
     /// The child half of [`a_store_survives_its_writer_being_killed_mid_write`], which runs this
     /// test binary again with the two variables set; without them this does nothing. It commits
-    /// one batch through the seam, puts a second inside a write that never returns, says so and
-    /// waits to be killed.
+    /// one batch through the seam, stages a second and waits to be killed.
     #[tokio::test]
     #[ignore = "the child process of a_store_survives_its_writer_being_killed_mid_write"]
     async fn the_writer_a_kill_stops_mid_write() {
@@ -2032,9 +2031,12 @@ mod tests {
                     "both rows are put inside the open transaction"
                 );
                 std::fs::write(&ready, b"").expect("the parent is told");
-                loop {
-                    std::thread::park();
-                }
+                // The parent holds the pipe open without writing. If it dies before it can
+                // kill us, EOF releases the writer instead of leaving it parked forever.
+                std::io::stdin()
+                    .read_line(&mut String::new())
+                    .expect("the parent pipe is readable");
+                panic!("the parent exited before killing the writer");
             })
             .await;
         panic!("the write returned instead of waiting to be killed: {returned:?}");
@@ -2065,6 +2067,7 @@ mod tests {
                 ])
                 .env(KILLED_WRITER_ROOT, directory.path())
                 .env(KILLED_WRITER_READY, &ready)
+                .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
                 .spawn()
                 .expect("the child starts"),
