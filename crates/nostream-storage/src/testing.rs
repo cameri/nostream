@@ -861,7 +861,8 @@ impl EventRepository for InMemoryEventRepository {
         })
     }
 
-    /// `UPDATE … SET deleted_at = now()` for the given ids of one author, skipping kind 62.
+    /// `UPDATE … SET deleted_at = now()` for the given ids of one author, skipping a deletion request
+    /// (kind 5, NIP-09) and kind 62.
     fn delete_by_pubkey_and_ids<'a>(
         &'a self,
         pubkey: &'a Pubkey,
@@ -882,6 +883,7 @@ impl EventRepository for InMemoryEventRepository {
             Ok(self.soft_delete(|record| {
                 record.event.pubkey == *pubkey
                     && ids.contains(&record.event.id)
+                    && record.event.kind != Kind::DELETE
                     && record.event.kind != Kind::REQUEST_TO_VANISH
             }))
         })

@@ -256,6 +256,23 @@ async fn delete_by_pubkey_and_ids_counts_soft_deleted_rows() {
 }
 
 #[tokio::test]
+async fn delete_by_pubkey_and_ids_skips_a_deletion_request() {
+    let repository = InMemoryEventRepository::new();
+    let note = event(1, 1, 100, Kind::TEXT_NOTE, Vec::new(), "note");
+    let request = event(2, 1, 100, Kind(5), Vec::new(), "request");
+    repository.create(&record(&note)).await.unwrap();
+    repository.create(&record(&request)).await.unwrap();
+
+    let deleted = repository
+        .delete_by_pubkey_and_ids(&author(1), &[note.id, request.id])
+        .await
+        .unwrap();
+
+    assert_eq!(deleted, 1);
+    assert_eq!(repository.live_events(), vec![request.clone()]);
+}
+
+#[tokio::test]
 async fn delete_by_addresses_counts_soft_deleted_rows() {
     let repository = InMemoryEventRepository::new();
     let matching = event(

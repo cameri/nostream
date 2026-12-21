@@ -196,6 +196,21 @@ async fn a_request_to_vanish_is_never_deleted() {
 }
 
 #[tokio::test]
+async fn a_deletion_request_is_never_deleted() {
+    let fixture = TestMcp::start().await;
+    let record = event(25, 5, 1_699_999_964);
+    let id = id_of(&record);
+    fixture.seed(std::slice::from_ref(&record)).await;
+    let client = fixture.client().await;
+
+    let deleted = client.call(TOOL_DELETE_EVENT, json!({ "id": id })).await;
+    let answer = payload(&deleted);
+    assert_eq!(answer["outcome"], OUTCOME_NOT_DELETEABLE, "{answer}");
+    assert_eq!(answer["event"]["event"]["kind"], 5, "{answer}");
+    assert!(answer["event"]["deleted_at"].is_null(), "{answer}");
+}
+
+#[tokio::test]
 async fn a_deleted_event_leaves_the_counts() {
     let fixture = TestMcp::start().await;
     let record = event(25, 1, 1_699_999_964);

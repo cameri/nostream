@@ -37,6 +37,9 @@ use crate::repositories::{
 /// The kind of the capture's `REQUEST_TO_VANISH`, which every retention whitelist keeps and
 /// every soft delete of one pubkey's ids spares.
 const REQUEST_TO_VANISH: i32 = 62;
+/// The kind of a NIP-09 deletion request. `09.md` says a request against a deletion request "has no
+/// effect", so [`delete_by_pubkey_and_ids`] leaves it alone (#1599).
+const DELETION_REQUEST: i32 = 5;
 
 // ---------------------------------------------------------------------------------------
 // Write paths.
@@ -404,7 +407,8 @@ pub(crate) fn find_stored_replaceable(
     }))
 }
 
-/// `delete_by_pubkey_and_ids`: a soft delete that never touches kind 62 or a deleted row.
+/// `delete_by_pubkey_and_ids`: a soft delete that never touches a deletion request (kind 5), kind 62
+/// or a deleted row.
 pub(crate) fn delete_by_pubkey_and_ids(
     txn: &mut RwTxn<'_>,
     databases: &Databases,
@@ -418,8 +422,10 @@ pub(crate) fn delete_by_pubkey_and_ids(
             continue;
         };
         let record = rows::decode_event(value)?;
+        let kind = kind_of(&record)?;
         if record.event.pubkey != *pubkey
-            || kind_of(&record)? == REQUEST_TO_VANISH
+            || kind == DELETION_REQUEST
+            || kind == REQUEST_TO_VANISH
             || record.deleted_at.is_some()
         {
             continue;
