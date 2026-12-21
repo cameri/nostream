@@ -1021,3 +1021,110 @@ fn open_existing_on_a_missing_store_directory_keeps_the_open_lmdb_error() {
         "open_existing must not create a missing directory"
     );
 }
+
+#[cfg(feature = "lmdb")]
+#[tokio::test]
+async fn open_existing_names_missing_newer_databases_and_creates_nothing() {
+    use heed::types::Bytes;
+
+    use nostream_storage::lmdb::LMDB_MAP_SIZE;
+    use nostream_storage::{LmdbBackend, LmdbEnv, StorageError, backend};
+
+    // The 30 named databases of a store written before peering payments were added.
+    const LEGACY_DATABASES: [&str; 30] = [
+        "events",
+        "events_by_created_at",
+        "events_by_author",
+        "events_deleted",
+        "events_expiring",
+        "replaceable",
+        "tags",
+        "users",
+        "invoices",
+        "invoices_pending",
+        "nip05_verifications",
+        "nip05_by_last_checked_at",
+        "invite_codes",
+        "invite_codes_by_created_at",
+        "invite_codes_by_expires_at",
+        "dvm_jobs",
+        "dvm_jobs_by_status_created_at",
+        "reports",
+        "reports_by_event_id",
+        "reports_actionable_by_created_at",
+        "reports_actionable_event",
+        "reports_actionable_pubkey",
+        "notification_outbox",
+        "outbox_by_status_created_at",
+        "outbox_by_status_updated_at",
+        "notification_delivery_log",
+        "delivery_log_by_created_at",
+        "delivery_log_by_outbox",
+        "events_by_term",
+        "meta",
+    ];
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let store = backend::store_dir(root.path());
+    let environment = LmdbEnv::open(&store, LMDB_MAP_SIZE).expect("legacy store opens");
+    {
+        let mut transaction = environment
+            .env()
+            .write_txn()
+            .expect("legacy write transaction opens");
+        for name in LEGACY_DATABASES {
+            environment
+                .env()
+                .create_database::<Bytes, Bytes>(&mut transaction, Some(name))
+                .expect("legacy database creates");
+        }
+        transaction.commit().expect("legacy schema commits");
+    }
+    let env = environment.env().clone();
+    drop(environment);
+    env.prepare_for_closing().wait();
+
+    let data_file = backend::store_file(root.path());
+    let before = std::fs::read(&data_file).expect("the legacy data file reads");
+    let error = LmdbBackend::open_existing(root.path())
+        .await
+        .expect_err("a store missing newer databases must be refused");
+    assert!(
+        matches!(error, StorageError::OutdatedStore { .. }),
+        "unexpected error: {error:?}"
+    );
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains("peering_payments, peering_payments_by_status_period_end"),
+        "the refusal names every missing database: {rendered}"
+    );
+    assert!(
+        rendered.contains("Upgrade prerequisite"),
+        "the refusal names the upgrade prerequisite: {rendered}"
+    );
+    assert!(
+        rendered.contains("writable build") && rendered.contains("`LmdbBackend::open`"),
+        "the prerequisite gives the operator a writable open: {rendered}"
+    );
+    assert!(
+        rendered.contains("initialization-only writable open with the relay stopped"),
+        "the prerequisite names an initialization-only open with the relay offline: {rendered}"
+    );
+    assert!(
+        rendered.contains("not `nostreamd`") && rendered.contains("relay.restarted"),
+        "the prerequisite refuses daemon startup and says why: {rendered}"
+    );
+    assert!(
+        rendered.contains("not `--verify`"),
+        "the prerequisite is explicit that verification is not the writable open: {rendered}"
+    );
+    assert!(
+        rendered.contains(&store.display().to_string()),
+        "the refusal names the store: {rendered}"
+    );
+    assert_eq!(
+        std::fs::read(&data_file).expect("the data file reads after refusal"),
+        before,
+        "read-only open_existing did not create the missing named databases or mutate rows"
+    );
+}

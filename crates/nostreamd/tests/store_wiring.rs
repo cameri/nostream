@@ -6,7 +6,7 @@
 //! | LMDB: an event published to one daemon is read back from a second after a restart | `an_event_survives_a_restart_on_lmdb` |
 //! | Postgres: the same, from the same binary, selected by settings (needs `PARITY_ADMIN_URL`) | `an_event_survives_a_restart_on_postgres` |
 //! | the lmdb backend without `--data-dir` refuses to start, naming the flag | `the_lmdb_backend_without_a_data_dir_refuses_to_start` |
-//! | Postgres that cannot be reached refuses to start instead of serving an empty store | `an_unreachable_postgres_refuses_to_start` |
+//! | Postgres that cannot be reached refuses to start instead of serving an empty store, or the LMDB store at `--data-dir` | `an_unreachable_postgres_refuses_to_start` |
 //! | a rejected document that selected lmdb refuses before opening a store | `a_rejected_document_that_selected_lmdb_refuses_before_opening_a_store` |
 //! | a document refused under `eventStore` refuses too, naming the path and value | `a_refused_event_store_subtree_refuses_before_opening_a_store` |
 //! | a refusal escapes a newline-bearing selection, so it occupies one line | `a_refusal_escapes_a_newline_bearing_selection` |
@@ -334,6 +334,10 @@ fn the_lmdb_backend_without_a_data_dir_refuses_to_start() {
 fn an_unreachable_postgres_refuses_to_start() {
     let config_dir = tempfile::tempdir().expect("tempdir");
     write_settings(config_dir.path(), "postgres");
+    // A data directory the settings do not ask for. A build that resolved `postgres` and then
+    // opened the LMDB store has everything it needs here, so it serves instead of refusing;
+    // without the flag its own refusal for the missing flag would pass for this one.
+    let data_dir = tempfile::tempdir().expect("tempdir");
     // A port nothing listens on.
     let uri = format!(
         "postgres://postgres:postgres@127.0.0.1:{}/nostream",
@@ -342,7 +346,7 @@ fn an_unreachable_postgres_refuses_to_start() {
 
     let daemon = Daemon::spawn(
         config_dir.path(),
-        None,
+        Some(data_dir.path()),
         free_port(),
         &[("DB_URI", &uri), ("DB_ACQUIRE_CONNECTION_TIMEOUT", "2000")],
     );
@@ -356,6 +360,10 @@ fn an_unreachable_postgres_refuses_to_start() {
     assert!(
         !logs.contains("the acceptor is listening"),
         "nothing is served: {logs}"
+    );
+    assert!(
+        !nostream_storage::backend::store_exists(data_dir.path()),
+        "the store the settings did not name was not opened: {logs}"
     );
 }
 

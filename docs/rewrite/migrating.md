@@ -281,6 +281,23 @@ No store at /tmp/046-scratch/mig/empty/lmdb: a re-run resumes once the store is 
 exit 1
 ```
 
+**An older store missing a newer named database.** `--verify` and a rerun against a completed
+manifest open the store read-only and never create named databases. A store written before this
+build added a named database (for example the two `peering_payments` databases) is refused with
+a `StorageError::OutdatedStore` refusal naming every absent database and the upgrade prerequisite:
+keep the relay stopped (ADR 0013 D9) and open the store once for initialization through
+`LmdbBackend::open` with a writable build of the current version so it creates the missing
+databases, then re-run verification. That prerequisite is not `--verify` and not daemon startup:
+`nostreamd --data-dir` does not select LMDB (Postgres is the default), and an LMDB daemon
+startup enqueues `relay.restarted` into the manifest-covered `notification_outbox` before
+serving, which would change the rows verification checks. The refusal also names the alternative for a migration target,
+starting over on a fresh `--target`. The failed verify creates no named database and mutates no
+row; the initialization-only writable open creates only the missing names, and an older build
+ignores extra named databases if rolled back before any new-feature writes. ADR 0011 records the decision and the rollback implications. The
+storage-level refusal is covered by `open_existing_names_missing_newer_databases_and_creates_nothing`
+and the CLI refusal, non-mutation, and post-upgrade success by
+`verify_refuses_an_older_store_missing_newer_databases_with_the_upgrade_prerequisite`.
+
 **The source half cannot run here.** No Postgres, no Docker daemon: the copy was never executed
 end to end in this sandbox, so what the copy does with a live database is the ADR's and the
 parity targets' — the three `#[ignore]`d storage tests, one of which (`migration_pg`) seeds a

@@ -16,6 +16,8 @@ postgres = ["dep:sqlx"]
 # The LMDB backend, its environment and its row encodings. `uuid` is only used to mint
 # the canonical text ids the outbox and delivery-log columns generate.
 lmdb = ["dep:heed", "dep:uuid", "dep:tracing"]
+# LMDB fixtures for the services recovery test (ADR 0034, D45).
+testing = []
 
 [dependencies]
 chrono.workspace = true

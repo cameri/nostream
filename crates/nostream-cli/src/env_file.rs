@@ -17,7 +17,7 @@
 //! CLI looks up is [`SUPPORTED_KEYS`] and the `RR<digits>_DB_*` family, plus the handful its
 //! commands name by hand — `NOSTR_CONFIG_DIR` (`config.rs:34`), `DB_URI`/`DB_HOST`
 //! (`store.rs:81`), `RELAY_DOMAIN` (`compose.rs:136`), `NOSTREAM_XZ_PRESET`/`_THREADS`
-//! (`compression.rs:73,85`) — and an `export`/dotted/spaced key is in none of them. So the only
+//! (`compression::xz_options`) — and an `export`/dotted/spaced key is in none of them. So the only
 //! exposure is a line node would honour and the port would not, such as `export NOSTR_CONFIG_DIR=…`.
 //!
 //! **Multi-line values are the second, and this parser does not join them**, deliberately. Measured

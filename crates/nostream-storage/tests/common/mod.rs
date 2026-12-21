@@ -931,6 +931,45 @@ pub async fn run_op(
     }
 }
 
+/// A signed event of the given kind and creation time, carrying `content`.
+pub fn event_with_content(secret: u8, kind: u64, created_at: i64, content: &str) -> EventRecord {
+    event_with_tags(secret, kind, created_at, content, Vec::new())
+}
+
+/// [`event_with_content`], carrying `tags`.
+pub fn event_with_tags(
+    secret: u8,
+    kind: u64,
+    created_at: i64,
+    content: &str,
+    tags: Vec<Vec<String>>,
+) -> EventRecord {
+    let mut event = Event {
+        id: EventId::from_byte_array([0; 32]),
+        pubkey: Pubkey::from_byte_array([0; 32]),
+        created_at,
+        kind: Kind(kind),
+        tags,
+        content: content.to_owned(),
+        sig: Signature::from_byte_array([0; 64]),
+    };
+    nostream_core::crypto::sign_event(&[secret; 32], &mut event).expect("the event signs");
+    EventRecord::from_event(&event)
+}
+
+/// The filter a search test sends.
+pub fn search(query: &str) -> Filter {
+    Filter {
+        search: Some(query.to_owned()),
+        ..Filter::default()
+    }
+}
+
+/// The ids of the records a read returned, in the order it returned them.
+pub fn ids_of(records: &[EventRecord]) -> Vec<EventId> {
+    records.iter().map(|record| record.event.id).collect()
+}
+
 pub fn signed_geohash_event(secret: u8, created_at: i64, geohash: &str) -> EventRecord {
     let mut event = Event {
         id: EventId::from_byte_array([0; 32]),
