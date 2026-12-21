@@ -16,6 +16,8 @@ mod notifications;
 mod peering_payments;
 mod rows;
 mod search;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod users;
 
 pub use search::{
@@ -1481,6 +1483,7 @@ pub(crate) mod rendezvous {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use super::testing::{clean_rows, database_keys};
     use super::*;
 
     /// #1206 puts a second process on one store (the relay and its `--mcp-stdio` sidecar), so the
@@ -1725,28 +1728,6 @@ mod tests {
         transaction.abort();
     }
 
-    /// `total` unsigned kind-1 rows (distinct ids, one second apart), which is all the clean-up
-    /// walk reads: kind, `created_at` and the id the key carries.
-    fn clean_rows(total: usize) -> Vec<EventRecord> {
-        use nostream_core::{Event, Signature};
-
-        (0..total)
-            .map(|step| {
-                let mut id = [0u8; 32];
-                id[..8].copy_from_slice(&(step as u64).to_be_bytes());
-                EventRecord::from_event(&Event {
-                    id: EventId::from_byte_array(id),
-                    pubkey: Pubkey::from_byte_array([7; 32]),
-                    created_at: 1_700_000_000 + step as i64,
-                    kind: Kind(1),
-                    tags: Vec::new(),
-                    content: format!("row {step}"),
-                    sig: Signature::from_byte_array([0; 64]),
-                })
-            })
-            .collect()
-    }
-
     /// Rewrites one row's stored value: its first `keep` bytes, then `tail`. What the read paths
     /// decode is the header at `1..1 + EVENT_HEADER_LEN` and the body after it, so `keep` alone
     /// decides which of the two fails.
@@ -1908,41 +1889,6 @@ mod tests {
         );
     }
 
-    /// The unnamed database lists every index. Compare keys because replacing an index entry
-    /// can leave the count unchanged. Separately seeded events have different `first_seen` values.
-    fn database_keys(backend: &LmdbBackend) -> HashMap<String, Vec<Vec<u8>>> {
-        let transaction = backend.env.read_txn().expect("a read transaction");
-        let unnamed: Database<Bytes, Bytes> = backend
-            .env
-            .open_database(&transaction, None)
-            .expect("the unnamed database opens")
-            .expect("the unnamed database is there");
-        let names: Vec<String> = unnamed
-            .iter(&transaction)
-            .expect("its keys are read")
-            .map(|entry| {
-                let (name, _) = entry.expect("a name");
-                String::from_utf8(name.to_vec()).expect("a utf-8 name")
-            })
-            .collect();
-        names
-            .into_iter()
-            .map(|name| {
-                let database: Database<Bytes, Bytes> = backend
-                    .env
-                    .open_database(&transaction, Some(&name))
-                    .expect("the database opens")
-                    .expect("the database is there");
-                let keys = database
-                    .iter(&transaction)
-                    .expect("the database is readable")
-                    .map(|entry| entry.expect("a key").0.to_vec())
-                    .collect();
-                (name, keys)
-            })
-            .collect()
-    }
-
     /// The rollback path (#1215). `write` commits only when its work answers `Ok`; an error
     /// drops the transaction, which aborts it. This batch fails on its third record, after the
     /// first two and their index entries were put inside that transaction, and none of it may
@@ -1982,154 +1928,6 @@ mod tests {
                 .expect("the two fresh rows are free to write"),
             2,
             "the writer was released and neither id was left behind"
-        );
-    }
-
-    /// Where the killed writer's store is, and the file it creates once it is mid-write.
-    const KILLED_WRITER_ROOT: &str = "NOSTREAM_TEST_KILLED_WRITER_ROOT";
-    const KILLED_WRITER_READY: &str = "NOSTREAM_TEST_KILLED_WRITER_READY";
-
-    /// A child process a test started, killed and reaped when the test lets go of it, however
-    /// the test ends.
-    #[cfg(unix)]
-    struct Killed(std::process::Child);
-
-    #[cfg(unix)]
-    impl Drop for Killed {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    /// The child half of [`a_store_survives_its_writer_being_killed_mid_write`], which runs this
-    /// test binary again with the two variables set; without them this does nothing. It commits
-    /// one batch through the seam, stages a second and waits to be killed.
-    #[tokio::test]
-    #[ignore = "the child process of a_store_survives_its_writer_being_killed_mid_write"]
-    async fn the_writer_a_kill_stops_mid_write() {
-        let (Some(root), Some(ready)) = (
-            std::env::var_os(KILLED_WRITER_ROOT),
-            std::env::var_os(KILLED_WRITER_READY),
-        ) else {
-            return;
-        };
-        let backend = LmdbBackend::open(PathBuf::from(root))
-            .await
-            .expect("the store opens");
-        let records = clean_rows(4);
-        EventRepository::upsert_many(&backend, &records[..2])
-            .await
-            .expect("the committed batch");
-
-        let staged = records[2..].to_vec();
-        let returned: Result<(), StorageError> = backend
-            .write(move |txn, databases| {
-                assert_eq!(
-                    events::upsert_many(txn, databases, &staged, encoding::micros(Utc::now()))?,
-                    2,
-                    "both rows are put inside the open transaction"
-                );
-                std::fs::write(&ready, b"").expect("the parent is told");
-                // The parent holds the pipe open without writing. If it dies before it can
-                // kill us, EOF releases the writer instead of leaving it parked forever.
-                std::io::stdin()
-                    .read_line(&mut String::new())
-                    .expect("the parent pipe is readable");
-                panic!("the parent exited before killing the writer");
-            })
-            .await;
-        panic!("the write returned instead of waiting to be killed: {returned:?}");
-    }
-
-    /// Kills a process in the middle of a write and reopens its store (#1215).
-    ///
-    /// LMDB publishes the new pages when it commits the meta page. Kill the only writer
-    /// before that commit, then reopen the store with no other process holding it. The first
-    /// batch must survive intact, the staged keys must be absent and the next write must work.
-    ///
-    /// Not reached here: a kill inside the commit itself, which this test cannot time, and a
-    /// power loss, where the question is what the disk kept.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_store_survives_its_writer_being_killed_mid_write() {
-        use std::os::unix::process::ExitStatusExt;
-
-        let directory = tempfile::tempdir().expect("tempdir");
-        let ready = directory.path().join("mid-write");
-        let mut child = Killed(
-            std::process::Command::new(std::env::current_exe().expect("this test binary"))
-                .args([
-                    "--exact",
-                    "lmdb::tests::the_writer_a_kill_stops_mid_write",
-                    "--ignored",
-                    "--nocapture",
-                ])
-                .env(KILLED_WRITER_ROOT, directory.path())
-                .env(KILLED_WRITER_READY, &ready)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .expect("the child starts"),
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !ready.exists() {
-            assert!(
-                child.0.try_wait().expect("the child is polled").is_none(),
-                "the child exited before it was mid-write"
-            );
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the child never got mid-write"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        // SIGKILL, with the write transaction open and its two rows put but not committed.
-        child.0.kill().expect("the writer is killed");
-        let status = child.0.wait().expect("the writer is reaped");
-        assert_eq!(status.signal(), Some(9), "the writer died by SIGKILL");
-
-        let backend = LmdbBackend::open(directory.path())
-            .await
-            .expect("the store reopens after its writer died");
-        let records = clean_rows(4);
-        {
-            let transaction = backend.env.read_txn().expect("a read transaction");
-            for record in &records[..2] {
-                let value = backend
-                    .databases
-                    .events
-                    .get(&transaction, record.event.id.as_bytes())
-                    .expect("the store")
-                    .expect("a committed row");
-                assert_eq!(
-                    rows::decode_event(value).expect("the row").event,
-                    record.event,
-                    "a committed row reads back whole"
-                );
-            }
-        }
-
-        // A store that only ever held the committed batch.
-        let reference_directory = tempfile::tempdir().expect("tempdir");
-        let reference = LmdbBackend::open(reference_directory.path())
-            .await
-            .expect("the reference store opens");
-        EventRepository::upsert_many(&reference, &records[..2])
-            .await
-            .expect("the committed batch");
-        assert_eq!(
-            database_keys(&backend),
-            database_keys(&reference),
-            "no database kept anything of the write the kill interrupted"
-        );
-
-        assert_eq!(
-            EventRepository::upsert_many(&backend, &records[2..])
-                .await
-                .expect("the store takes the next write"),
-            2,
-            "the dead writer's lock is gone and its two rows were never stored"
         );
     }
 }
