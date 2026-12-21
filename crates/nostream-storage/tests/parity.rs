@@ -502,9 +502,10 @@ async fn find_stored_answers_a_hidden_and_a_deleted_row() {
     );
 }
 
-#[tokio::test]
-#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
-async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
+async fn with_scratch_database<F>(check: fn(PostgresBackend) -> F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -514,7 +515,7 @@ async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
         .unwrap_or_default()
         .as_nanos();
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let database = format!("nostream_parity_g_{}_{}_{}", std::process::id(), stamp, seq);
+    let database = format!("nostream_parity_{}_{}_{}", std::process::id(), stamp, seq);
 
     let admin_url = admin_url();
     let admin = PgPool::connect(&admin_url)
@@ -534,6 +535,34 @@ async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
             .with_settings(Arc::new(settings_from_fixture(&fixture)));
         backend.migrate().await.expect("the schema migrates");
 
+        check(backend.clone()).await;
+        backend.master().close().await;
+    })
+    .await;
+
+    let drop_result = admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await;
+    admin.close().await;
+
+    if let Err(join_error) = outcome {
+        if let Err(drop_error) = drop_result {
+            eprintln!("failed to drop scratch database {database}: {drop_error}");
+        }
+        if join_error.is_panic() {
+            std::panic::resume_unwind(join_error.into_panic());
+        }
+        panic!("parity task failed: {join_error}");
+    }
+    drop_result.expect("the scratch database drops");
+}
+
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
+    with_scratch_database(|backend| async move {
         let mut corpus = common::assert_geohash_prefix_matches_literally(&backend).await;
 
         // Positive and one-vs-two backslash prefix matching on the trigger's own rows: since
@@ -581,28 +610,30 @@ async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
             &[&one_backslash_a, &one_backslash_b, &two_backslashes],
         )
         .await;
-
-        backend.master().close().await;
     })
     .await;
+}
 
-    let drop_result = admin
-        .execute(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
-        )))
-        .await;
-    admin.close().await;
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn a_search_page_is_in_rank_order_then_event_id_order() {
+    with_scratch_database(|backend| async move {
+        let note = |secret, content| common::event_with_content(secret, 1, 1_700_000_000, content);
+        let first = note(1, "a relay for nostr");
+        let second = note(2, "nostr relay");
+        let repeated = note(3, "nostr nostr nostr");
 
-    if let Err(join_error) = outcome {
-        if let Err(drop_error) = drop_result {
-            eprintln!("failed to drop scratch database {database}: {drop_error}");
-        }
-        if join_error.is_panic() {
-            std::panic::resume_unwind(join_error.into_panic());
-        }
-        panic!("geohash prefix parity task failed: {join_error}");
-    }
-    drop_result.expect("the scratch database drops");
+        // The highest ts_rank has the largest id. Insert the tied rows in reverse id order.
+        let expected = [repeated.event.id, first.event.id, second.event.id];
+        assert!(first.event.id < second.event.id && second.event.id < repeated.event.id);
+        EventRepository::create_many(&backend, &[second, note(4, "bitcoin"), repeated, first])
+            .await
+            .expect("the events store");
+
+        let page = page_of_pg(&backend, &[common::search("nostr")]).await;
+        assert_eq!(common::ids_of(&page), expected);
+    })
+    .await;
 }
 
 /// The users revision advances on every users write and holds on every read, so the
