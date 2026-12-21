@@ -332,7 +332,11 @@ pub struct PeeringPayment {
     /// this append-only history is the settlement deduplication record, so replaying an
     /// older settled invoice after a newer one cannot extend the period again. Empty on rows
     /// written before settlement history existed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ///
+    /// Read with `default` so version-1 LMDB values written before the field existed decode;
+    /// written always so the canonical format-4 projection and stored rows carry it even when
+    /// empty.
+    #[serde(default)]
     pub settled_invoice_ids: Vec<String>,
 }
 

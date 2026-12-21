@@ -145,7 +145,12 @@ Postgres indexes `(status, period_end)`. LMDB keeps the same seller sweep in the
 `peering_payments_by_status_period_end` database, holding only `sell` rows in
 `active` or `renewal_pending` with a non-null `period_end`, keyed by
 `period_end ‖ peer_pubkey`. Both stores page ended periods in that order and
-resume strictly after a `(period_end, peer_pubkey)` cursor.
+resume strictly after a `(period_end, peer_pubkey)` cursor. LMDB stores new
+peering-payment values at row format version 2 and still reads version-1 rows
+written before settlement history existed. An older binary that accepts only
+version 1 refuses a version-2 value before `save` can rewrite the row without
+`settled_invoice_ids`, so rolling back the binary cannot silently empty the
+history.
 
 The ledger transition contract is:
 
@@ -170,7 +175,10 @@ The ledger transition contract is:
   an older invoice A after a newer invoice B settled (A → B → A) — does not
   extend the period again. An already-confirmed invoice keeps its first
   `confirmed_at`/`amount_paid` and a peering settlement never credits a user
-  balance.
+  balance. On a row written before history existed, only the latest summary id
+  was recorded; an invoice older than that displaced summary cannot be
+  recognized as a replay, so the full replay guarantee covers ids recorded in
+  `settled_invoice_ids` and the legacy summary id.
 - **Underpaid:** a payment below `term_amount_msats` returns `Underpaid`, records
   `last_error` as `underpaid: received <paid> of <term> msats`, and does not
   activate access or set a paid period.

@@ -217,19 +217,26 @@ fn a_peering_payment_key_is_the_pubkey_then_the_direction_byte() {
     expected_buy.push(1);
     assert_eq!(buy.key(), expected_buy);
 
-    // Settlement history is persisted in the row but stays out of the format-3 canonical
-    // projection: both the empty-history row and one with applied invoices produce the same
-    // frozen bytes, so adding the field cannot move older format-3 manifest checksums.
+    // Format 4 serialises the whole peering-payment row, so settlement history enters the
+    // canonical bytes and a target that loses it cannot match the manifest checksum.
+    let frozen = canonical(&row);
+    let empty_rendered =
+        String::from_utf8(frozen.clone()).expect("the canonical projection is utf-8");
+    assert!(empty_rendered.starts_with("{\"PeeringPayment\":{"));
+    assert!(
+        empty_rendered.contains("\"settled_invoice_ids\":[]"),
+        "an empty history is part of the format-4 projection: {empty_rendered}"
+    );
+
     let with_history = MigrationRow::PeeringPayment(PeeringPayment {
         settled_invoice_ids: vec!["invoice-a".to_owned(), "invoice-b".to_owned()],
         ..payment
     });
-    let frozen = canonical(&row);
-    assert_eq!(canonical(&with_history), frozen);
-    let rendered = String::from_utf8(frozen).expect("the canonical projection is utf-8");
-    assert!(rendered.starts_with("{\"PeeringPayment\":{"));
+    let history_bytes = canonical(&with_history);
+    assert_ne!(history_bytes, frozen);
+    let rendered = String::from_utf8(history_bytes).expect("the canonical projection is utf-8");
     assert!(
-        !rendered.contains("settled_invoice_ids"),
-        "settlement history must not enter the frozen format-3 projection: {rendered}"
+        rendered.contains("\"settled_invoice_ids\":[\"invoice-a\",\"invoice-b\"]"),
+        "settlement history must enter the format-4 projection: {rendered}"
     );
 }

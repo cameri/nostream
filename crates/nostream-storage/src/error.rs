@@ -147,6 +147,18 @@ pub enum StorageError {
     #[error("database migration failed: {0}")]
     Migration(#[from] sqlx::migrate::MigrateError),
 
+    /// The Postgres source carries a schema older than this build reads. The copy checks the
+    /// additive settlement-history column before moving any row, so an un-migrated source is
+    /// refused rather than failing after earlier tables were already checkpointed.
+    #[cfg(feature = "postgres")]
+    #[error(
+        "the source schema is older than this copy requires: {missing} is missing. Apply the \
+         embedded Postgres migrations through \
+         20261220120000_add_peering_payment_settlement_history.sql to the source while the relay \
+         is stopped, then re-run the copy"
+    )]
+    OutdatedSource { missing: &'static str },
+
     /// A caller violated a repository precondition.
     #[error("invalid argument: {message}")]
     InvalidArgument { message: &'static str },
@@ -319,6 +331,21 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "database operation failed: no rows returned by a query that expected to return at least one row"
+        );
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn an_outdated_source_names_the_missing_column_and_upgrade() {
+        let error = StorageError::OutdatedSource {
+            missing: "peering_payments.settled_invoice_ids",
+        };
+        assert_eq!(
+            error.to_string(),
+            "the source schema is older than this copy requires: \
+             peering_payments.settled_invoice_ids is missing. Apply the embedded Postgres \
+             migrations through 20261220120000_add_peering_payment_settlement_history.sql to \
+             the source while the relay is stopped, then re-run the copy"
         );
     }
 

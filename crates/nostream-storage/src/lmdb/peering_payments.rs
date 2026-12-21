@@ -60,7 +60,7 @@ fn load(
     else {
         return Ok(None);
     };
-    rows::decode("peering_payments", value).map(Some)
+    rows::decode_peering_payment(value).map(Some)
 }
 
 /// `findByPeer`: the seller-side payment row for one peer.
@@ -102,7 +102,7 @@ pub(crate) fn ensure_row(
         updated_at: now,
         settled_invoice_ids: Vec::new(),
     };
-    let value = rows::encode("peering_payments", &payment)?;
+    let value = rows::encode_peering_payment(&payment)?;
     databases.peering_payments.put(txn, &key, &value)?;
     Ok(())
 }
@@ -119,7 +119,7 @@ pub(crate) fn write_migrated(
     let previous = databases
         .peering_payments
         .get(txn, &key)?
-        .map(|value| rows::decode("peering_payments", value))
+        .map(rows::decode_peering_payment)
         .transpose()?;
     if let Some(previous) = previous
         && in_sweep(&previous)
@@ -129,7 +129,7 @@ pub(crate) fn write_migrated(
             .peering_payments_by_status_period_end
             .delete(txn, &sweep_key(period_end, &previous.peer_pubkey))?;
     }
-    let value = rows::encode("peering_payments", payment)?;
+    let value = rows::encode_peering_payment(payment)?;
     databases.peering_payments.put(txn, &key, &value)?;
     if in_sweep(payment)
         && let Some(period_end) = payment.period_end
@@ -156,7 +156,7 @@ pub(crate) fn save(
             message: "peering payment row does not exist",
         });
     };
-    let previous: PeeringPayment = rows::decode("peering_payments", value)?;
+    let previous: PeeringPayment = rows::decode_peering_payment(value)?;
     let stored = PeeringPayment {
         peer_pubkey: previous.peer_pubkey,
         direction: previous.direction,
@@ -175,7 +175,7 @@ pub(crate) fn save(
         updated_at: encoding::micros(now),
         settled_invoice_ids: payment.settled_invoice_ids.clone(),
     };
-    let value = rows::encode("peering_payments", &stored)?;
+    let value = rows::encode_peering_payment(&stored)?;
     databases.peering_payments.put(txn, &key, &value)?;
 
     if in_sweep(&previous)
@@ -252,7 +252,7 @@ pub(crate) fn list(
         if key.get(32) != Some(&SELL) {
             continue;
         }
-        payments.push(rows::decode("peering_payments", value)?);
+        payments.push(rows::decode_peering_payment(value)?);
     }
     Ok(payments)
 }
@@ -302,7 +302,7 @@ fn page_ending_by(
         else {
             continue;
         };
-        let payment: PeeringPayment = rows::decode("peering_payments", value)?;
+        let payment: PeeringPayment = rows::decode_peering_payment(value)?;
         if !in_sweep(&payment) {
             continue;
         }

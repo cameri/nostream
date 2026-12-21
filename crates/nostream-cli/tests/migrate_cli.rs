@@ -217,7 +217,10 @@ fn peering_payment(seed: u8) -> PeeringPayment {
         last_error: None,
         created_at: at(i64::from(seed)),
         updated_at: at(230),
-        settled_invoice_ids: Vec::new(),
+        settled_invoice_ids: vec![
+            format!("earlier-invoice-{seed}"),
+            format!("settled-invoice-{seed}"),
+        ],
     }
 }
 
@@ -290,6 +293,8 @@ struct StubSource {
     short_at: Option<(MigratedTable, usize)>,
     /// A table whose count answers `Err`, if any.
     fail_count: Option<MigratedTable>,
+    /// Whether `check_schema` refuses this source, as an older Postgres schema does.
+    schema_error: Option<&'static str>,
     calls: Mutex<Vec<(MigratedTable, Option<Vec<u8>>)>>,
     counts: Mutex<Vec<MigratedTable>>,
 }
@@ -301,6 +306,7 @@ impl StubSource {
             fail_at: None,
             short_at: None,
             fail_count: None,
+            schema_error: None,
             calls: Mutex::new(Vec::new()),
             counts: Mutex::new(Vec::new()),
         }
@@ -327,6 +333,13 @@ impl StubSource {
         }
     }
 
+    fn outdated_schema(rows: Vec<MigrationRow>, missing: &'static str) -> Self {
+        Self {
+            schema_error: Some(missing),
+            ..Self::new(rows)
+        }
+    }
+
     fn calls(&self) -> Vec<(MigratedTable, Option<Vec<u8>>)> {
         self.calls
             .lock()
@@ -343,6 +356,15 @@ impl StubSource {
 }
 
 impl MigrationSource for StubSource {
+    fn check_schema<'a>(&'a self) -> StorageFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(missing) = self.schema_error {
+                return Err(StorageError::OutdatedSource { missing });
+            }
+            Ok(())
+        })
+    }
+
     fn count_rows<'a>(&'a self, table: MigratedTable) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             self.counts
@@ -470,7 +492,7 @@ fn manifest_bytes(directory: &std::path::Path) -> Vec<u8> {
 /// `source_rows`, the zero checksum, `after: ""`, and `complete` as the caller asks.
 fn write_manifest_fixture(directory: &std::path::Path, complete: bool) {
     let manifest = json!({
-        "format": 3,
+        "format": 4,
         "not_migrated": MigratedTable::NOT_MIGRATED,
         "tables": MigratedTable::ALL
             .iter()
@@ -568,7 +590,7 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
     assert_eq!(output.exit_code, 0);
 
     let written = manifest(directory.path());
-    assert_eq!(written["format"], 3);
+    assert_eq!(written["format"], 4);
     assert_eq!(
         written["not_migrated"],
         json!(["event_tags", "user_subscriptions"])
@@ -678,6 +700,15 @@ async fn a_clean_run_copies_every_table_and_a_second_run_writes_nothing() {
             .expect("the seller payment is stored"),
         peering_payment(1)
     );
+    let peering_values = database_entries(&target, "peering_payments");
+    assert_eq!(peering_values.len(), 3, "three payment rows were copied");
+    for (_, value) in &peering_values {
+        assert_eq!(
+            value.first(),
+            Some(&2),
+            "the copy writes peering rows at the format version older writers refuse"
+        );
+    }
     assert_eq!(
         PeeringPaymentRepository::find_due_for_renewal(&target, at(400), 10, None)
             .await
@@ -1566,7 +1597,7 @@ async fn a_crash_between_the_first_batch_and_the_manifest_write_resumes_to_the_c
 
     let fresh = manifest_bytes(crashed.path());
     let fresh: Value = serde_json::from_slice(&fresh).expect("the fresh manifest is json");
-    assert_eq!(fresh["format"], 3);
+    assert_eq!(fresh["format"], 4);
     assert_eq!(
         fresh["not_migrated"],
         json!(["event_tags", "user_subscriptions"])
@@ -2052,7 +2083,7 @@ async fn a_manifest_of_another_format_is_refused_before_anything_is_written() {
     let message = error.to_string();
     assert!(message.contains("migration-manifest.json"), "{message}");
     assert!(message.contains("format 1"), "{message}");
-    assert!(message.contains("reads and writes 3"), "{message}");
+    assert!(message.contains("reads and writes 4"), "{message}");
     assert_eq!(source.calls().len(), 0, "nothing was read");
     assert_eq!(
         target
@@ -2117,7 +2148,7 @@ async fn an_old_manifest_without_a_source_count_is_refused_by_format() {
     let message = error.to_string();
     assert!(message.contains("migration-manifest.json"), "{message}");
     assert!(message.contains("format 1"), "{message}");
-    assert!(message.contains("reads and writes 3"), "{message}");
+    assert!(message.contains("reads and writes 4"), "{message}");
     assert!(
         !message.contains("source_rows"),
         "the refusal names the format, not a missing field: {message}"
@@ -2143,7 +2174,163 @@ async fn an_old_manifest_without_a_source_count_is_refused_by_format() {
     );
     let message = error.to_string();
     assert!(message.contains("format 1"), "{message}");
-    assert!(message.contains("reads and writes 3"), "{message}");
+    assert!(message.contains("reads and writes 4"), "{message}");
+}
+
+#[tokio::test]
+async fn a_format_3_manifest_from_a_pre_history_copy_is_refused() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let manifest = directory.path().join("migration-manifest.json");
+    std::fs::write(
+        &manifest,
+        br#"{"format":3,"not_migrated":["event_tags","user_subscriptions"],"tables":{}}"#,
+    )
+    .expect("the fixture manifest is written");
+    let options = options(directory.path(), 1_000);
+    let error = migrate::migrate_with(
+        &StubSource::new(source_rows()),
+        &target,
+        &options.target,
+        &options,
+        &mut Vec::new(),
+    )
+    .await
+    .expect_err("a format-3 copy predates settlement-history verification");
+    let message = error.to_string();
+    assert!(message.contains("format 3"), "{message}");
+    assert!(message.contains("reads and writes 4"), "{message}");
+    assert!(message.contains("fresh --target"), "{message}");
+}
+
+#[tokio::test]
+async fn an_older_source_schema_is_refused_before_any_row_or_manifest_is_written() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let usage = target
+        .map_usage()
+        .await
+        .expect("the usage reads")
+        .used_bytes;
+    let options = options(directory.path(), 1_000);
+    let source = StubSource::outdated_schema(source_rows(), "peering_payments.settled_invoice_ids");
+    let error = migrate::migrate_with(&source, &target, &options.target, &options, &mut Vec::new())
+        .await
+        .expect_err("a pre-settlement-history source is refused");
+    assert!(
+        matches!(error, nostream_cli::CliError::Migrate(_)),
+        "a fresh target is not told to resume a manifest that was never written"
+    );
+    let message = error.to_string();
+    assert!(message.contains("source schema is older"), "{message}");
+    assert!(message.contains("settled_invoice_ids"), "{message}");
+    assert!(
+        message.contains("embedded Postgres migrations"),
+        "{message}"
+    );
+    assert_eq!(source.calls().len(), 0, "nothing was read");
+    assert_eq!(source.counts().len(), 0, "nothing was counted");
+    assert_eq!(
+        target
+            .map_usage()
+            .await
+            .expect("the usage reads")
+            .used_bytes,
+        usage,
+        "nothing was written"
+    );
+    assert!(
+        !directory.path().join("migration-manifest.json").exists(),
+        "no checkpoint was written"
+    );
+}
+
+#[tokio::test]
+async fn an_outdated_source_on_a_resumable_target_keeps_the_resume_hint_and_manifest() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let options = options(directory.path(), 2);
+    let partial = migrate::migrate_with(
+        &StubSource::failing_at(source_rows(), 1),
+        &target,
+        &options.target,
+        &options,
+        &mut Vec::new(),
+    )
+    .await
+    .expect_err("the first run stops mid-copy");
+    assert!(matches!(
+        partial,
+        nostream_cli::CliError::MigrateResumable(_)
+    ));
+    let before = manifest_bytes(directory.path());
+
+    let source = StubSource::outdated_schema(source_rows(), "peering_payments.settled_invoice_ids");
+    let error = migrate::migrate_with(&source, &target, &options.target, &options, &mut Vec::new())
+        .await
+        .expect_err("the outdated source is refused before resuming");
+    assert!(
+        matches!(error, nostream_cli::CliError::MigrateResumable(_)),
+        "an existing checkpoint keeps the resume instruction"
+    );
+    let message = error.to_string();
+    assert!(message.contains("settled_invoice_ids"), "{message}");
+    assert_eq!(
+        manifest_bytes(directory.path()),
+        before,
+        "the manifest records no progress for the refused run"
+    );
+    assert_eq!(source.calls().len(), 0, "nothing was read");
+    assert_eq!(source.counts().len(), 0, "nothing was counted");
+}
+
+#[tokio::test]
+async fn a_manifest_checksum_covers_settlement_history() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let target = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens");
+    let options = options(directory.path(), 1_000);
+    migrate::migrate_with(
+        &StubSource::new(source_rows()),
+        &target,
+        &options.target,
+        &options,
+        &mut Vec::new(),
+    )
+    .await
+    .expect("the copy succeeds");
+
+    let copied = peering_payment(1);
+    assert_eq!(
+        copied.settled_invoice_ids,
+        vec!["earlier-invoice-1", "settled-invoice-1"]
+    );
+    let tampered = MigrationRow::PeeringPayment(PeeringPayment {
+        settled_invoice_ids: Vec::new(),
+        ..copied
+    });
+    target
+        .write_batch(&[tampered])
+        .await
+        .expect("the target row loses its history");
+
+    let mut out = Vec::new();
+    let output = migrate::verify_with(&target, &options.target, &options, &mut out)
+        .await
+        .expect("verify returns its failure output");
+    assert_eq!(output.exit_code, 1);
+    let text = output_text(out);
+    assert!(
+        text.contains("[peering_payments] checksum mismatch"),
+        "losing settlement history must fail verification: {text}"
+    );
 }
 
 #[tokio::test]
@@ -2170,7 +2357,7 @@ async fn a_format_2_manifest_is_refused_after_the_peering_payments_table_joined(
     .expect_err("format 2 is refused");
     let message = error.to_string();
     assert!(message.contains("format 2"), "{message}");
-    assert!(message.contains("reads and writes 3"), "{message}");
+    assert!(message.contains("reads and writes 4"), "{message}");
     assert!(message.contains("fresh --target"), "{message}");
 }
 
@@ -2281,7 +2468,7 @@ async fn the_format_refusal_names_the_next_move() {
         .expect("the fixture manifest is written");
     let options = options(directory.path(), 1_000);
     let expected = format!(
-        "{}: manifest format 1 is not supported; this tool reads and writes 3; restart on a \
+        "{}: manifest format 1 is not supported; this tool reads and writes 4; restart on a \
          fresh --target",
         manifest.display()
     );
@@ -2320,7 +2507,7 @@ async fn a_manifest_that_does_not_name_the_ten_tables_is_refused() {
     );
     let manifest = directory.path().join("migration-manifest.json");
 
-    std::fs::write(&manifest, br#"{"format":3,"not_migrated":[],"tables":{}}"#)
+    std::fs::write(&manifest, br#"{"format":4,"not_migrated":[],"tables":{}}"#)
         .expect("the fixture manifest is written");
     let source = StubSource::new(source_rows());
     let error = migrate::migrate_with(
@@ -2356,7 +2543,7 @@ async fn a_manifest_that_does_not_name_the_ten_tables_is_refused() {
             json!({"rows": 0, "checksum": "0".repeat(64), "after": "", "complete": false}),
         );
     }
-    let fixture = json!({"format": 3, "not_migrated": ["event_tags"], "tables": tables});
+    let fixture = json!({"format": 4, "not_migrated": ["event_tags"], "tables": tables});
     std::fs::write(
         &manifest,
         serde_json::to_vec(&fixture).expect("the fixture serialises"),
@@ -2392,7 +2579,7 @@ async fn a_manifest_that_does_not_name_the_ten_tables_is_refused() {
         json!({"rows": 0, "checksum": "0".repeat(64), "after": "", "complete": false}),
     );
     let fixture =
-        json!({"format": 3, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
+        json!({"format": 4, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
     std::fs::write(
         &manifest,
         serde_json::to_vec(&fixture).expect("the fixture serialises"),
@@ -2933,7 +3120,7 @@ async fn a_manifest_that_counts_rows_over_a_store_without_them_is_refused() {
         tables.insert(table.name().to_owned(), entry);
     }
     let fixture =
-        json!({"format": 3, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
+        json!({"format": 4, "not_migrated": MigratedTable::NOT_MIGRATED, "tables": tables});
     std::fs::write(
         directory.path().join("migration-manifest.json"),
         serde_json::to_vec(&fixture).expect("the fixture serialises"),

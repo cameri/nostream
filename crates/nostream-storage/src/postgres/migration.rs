@@ -7,8 +7,10 @@
 //! expired event is unreachable through it, and no trait read enumerates a table at all.
 //!
 //! Nothing here writes. The migration issues no `INSERT`, `UPDATE`, `DELETE` or DDL against the
-//! source, and never runs the embedded migrator: a source that has not been migrated fails with
-//! the driver's own error (`docs/rewrite/decisions/0013-pg-to-lmdb-migration.md`, D12).
+//! source, and never runs the embedded migrator: before the first row is read it makes one
+//! read-only compatibility query for the additive peering settlement-history column, refusing an
+//! older schema with the upgrade prerequisite rather than failing after earlier tables were
+//! checkpointed (`docs/rewrite/decisions/0013-pg-to-lmdb-migration.md`, D12).
 
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -30,6 +32,28 @@ COALESCE(is_vanished, false) AS is_vanished, COALESCE(balance, 0) AS balance, cr
 updated_at, tos_accepted_at";
 
 impl MigrationSource for PostgresBackend {
+    fn check_schema<'a>(&'a self) -> StorageFuture<'a, ()> {
+        Box::pin(async move {
+            let row = sqlx::query(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM information_schema.columns \
+                     WHERE table_schema = ANY (current_schemas(false)) \
+                       AND table_name = 'peering_payments' \
+                       AND column_name = 'settled_invoice_ids' \
+                 )",
+            )
+            .fetch_one(self.master())
+            .await?;
+            if row.try_get::<bool, _>(0)? {
+                Ok(())
+            } else {
+                Err(StorageError::OutdatedSource {
+                    missing: "peering_payments.settled_invoice_ids",
+                })
+            }
+        })
+    }
+
     fn count_rows<'a>(&'a self, table: MigratedTable) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let row = EventQuery {

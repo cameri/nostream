@@ -97,17 +97,18 @@ serialises without `purpose`, `term_amount_msats` and `term_period_seconds`, whi
 byte-for-byte the row written before those columns existed; a subscription or peering invoice,
 or an admission invoice that carries terms, serialises the new fields. The columns were added
 without a manifest-format bump because an existing format-2 manifest still verified at the
-time; format 3 keeps the same canonical bytes for those rows so the later bump did not move
+time; format 4 keeps the same canonical bytes for those rows so the later bumps did not move
 them (D7). Freezing the projection rather than adding `skip_serializing_if` to the fields keeps
 that property when a later field is added: it joins the frozen struct only if the canonical
 format is deliberately versioned.
 
-The peering-payment projection is frozen the same way at its format-3 shape without
-`settled_invoice_ids`. The settlement history column added by #1542 is carried in the row and
-persisted by the copy target, but it is excluded from the canonical bytes so a format-3
-checksum computed before that column existed still verifies, and adding the field does not
-make format-3 bytes vary by row data or build (D4/D7). A future schema field that must enter
-the checksum takes a new manifest format rather than extending the frozen projection.
+The peering-payment projection is **not** frozen without settlement history. Format 4
+serialises the whole peering-payment row, including `settled_invoice_ids`, so the checksum
+covers the settlement history added by #1542. Keeping history out of a frozen format-3
+projection let a target lose `settled_invoice_ids` and still verify; a format-3 manifest from
+a copy whose source already held history is refused by its format rather than verified, so
+handing off such a copy requires a fresh copy under format 4. A future schema field that must
+enter the checksum takes another manifest format rather than extending a frozen projection.
 
 The checksum is the 256-bit sum of per-row `SHA-256(len32 ‖ key ‖ canonical)`, added
 modulo 2^256. Three properties made that shape the choice: the sum does not depend on the
@@ -266,21 +267,26 @@ other failure, which is written to stderr as `Migration failed: {message}`. That
 needs a `CliError` variant of its own — reusing `Import` would report `Import failed:` for a
 migration — so `CliError::Migrate` exists and `main` prints it with its own prefix.
 
-The help text states the one precondition nothing can check (see below) and names the source:
-Postgres from `DB_URI`, else the `DB_*` parts.
+The help text states the relay-stopped precondition and names the source: Postgres from
+`DB_URI`, else the `DB_*` parts. The additive source-schema check happens before any row is
+read or checkpoint is written (D12).
 
 ## The manifest (D7)
 
-The manifest is `<target>/migration-manifest.json`: `format: 3`, `not_migrated` with the two
+The manifest is `<target>/migration-manifest.json`: `format: 4`, `not_migrated` with the two
 table names, and one entry per table carrying `rows`, `source_rows`, `checksum`, `after` and
 `complete`. `source_rows` is the source's own `count(*)`, taken once before the table's first
-page. Format 3 adds the `peering_payments` entry to the ten tables; a format-2 manifest has
+page. Format 3 added the `peering_payments` entry to the ten tables; a format-2 manifest has
 only the old nine entries and is refused by its format rather than treated as missing a table.
-The reader refuses any other format, so a manifest of the previous shape is refused rather
-than verified under the weaker claim that had no source count or no ledger. The consequence is
-recorded because it is not free: a copy interrupted under the previous build cannot advance a
-format-1 or format-2 manifest, and a store that holds rows and carries no manifest is refused
-too, so such a run restarts on a fresh `--target`.
+Format 4 keeps the ten entries and includes peering settlement history in `checksum`; a
+format-3 manifest was computed without `settled_invoice_ids` and may come from a copy made by
+the pre-history CLI, so it is refused by its format rather than verified under the weaker
+claim. The reader refuses any other format, so a manifest of the previous shape is refused
+rather than verified under the weaker claim that had no source count, no ledger or no
+settlement history. The consequence is recorded because it is not free: a copy interrupted
+under the previous build cannot advance a format-1, format-2 or format-3 manifest, and a store
+that holds rows and carries no manifest is refused too, so such a run restarts on a fresh
+`--target`.
 
 It carries no timestamp, no rate and no path. That is what makes two runs over the same
 source produce byte-identical manifests, and what lets an interrupted-then-resumed run be
@@ -345,9 +351,14 @@ colliding with them.
 ## The source is read-only (D12)
 
 The migration issues no `INSERT`, `UPDATE`, `DELETE` or DDL against Postgres, does not run
-the embedded migrator, and runs no statement but the ten paged reads and one `count(*)` per
-table. Its schema contract is the migrations' own, so a source that has not been migrated
-fails with the driver's error rather than being repaired in place.
+the embedded migrator, and runs only the ten paged reads, one `count(*)` per table, and one
+read-only `information_schema.columns` compatibility query before the first row is read. That
+query checks the additive `peering_payments.settled_invoice_ids` column, so a source that
+predates the settlement-history migration is refused with `StorageError::OutdatedSource`
+before any target row or checkpoint is written; the refusal names the embedded-migration
+upgrade prerequisite and the relay-stopped precondition. Its schema contract is otherwise the
+migrations' own, so further schema drift fails with the driver's error rather than being
+repaired in place.
 
 A read that repaired its source would be a second writer on a live relay's database and
 would make a failed run something an operator has to undo.

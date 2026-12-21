@@ -119,6 +119,17 @@ Rows are versioned: one format byte (`ROW_FORMAT_VERSION = 1`), then `serde_json
 per database rather than per table. ADR 0003 trigger 6 asked for a version marker before a
 second backend persisted `EventRecord`, and this is it.
 
+`peering_payments` rows written now use format version 2
+(`PEERING_PAYMENT_ROW_FORMAT_VERSION = 2`) and the decoder still accepts version 1. The field
+`settled_invoice_ids` was added after the first peering rows were written; under version 1 a
+merge-base binary could decode the JSON without retaining that field and `save` a replacement
+that dropped the history, so returning to the current binary would treat a replayed older
+invoice as new. Version 2 makes the older binary's format-1-only decoder refuse the value
+before it can save over it. Old version-1 rows remain readable and decode with empty history.
+Rows written before the upgrade only carry `last_settled_invoice_id`, so an older invoice
+already displaced from that summary before the upgrade cannot be recovered from the store;
+the replay guarantee covers history recorded after upgrade (and the legacy summary id).
+
 ## An event value is a 55-byte header, then JSON
 
 `events` holds `1 + 54 = 55` bytes of header, then `serde_json` of `EventRecord` (D5):

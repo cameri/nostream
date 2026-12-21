@@ -33,7 +33,7 @@ use crate::error::CliError;
 const MANIFEST_FILE: &str = "migration-manifest.json";
 
 /// The manifest format this tool writes.
-const MANIFEST_FORMAT: u32 = 3;
+const MANIFEST_FORMAT: u32 = 4;
 
 /// The options one run carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +203,19 @@ pub async fn migrate_with(
 ) -> Result<CommandOutput, CliError> {
     refuse_zero_batch(options)?;
     let existing = read_manifest(root, &options.target)?;
+
+    // The source schema is checked before the first row is read or the manifest is written:
+    // an older Postgres source fails with the upgrade prerequisite rather than after earlier
+    // tables were already checkpointed. A run whose manifest records progress remains
+    // resumable once the source is upgraded; a fresh target is not told to resume anything.
+    if let Err(error) = source.check_schema().await {
+        let failure = CliError::Migrate(error.to_string());
+        return Err(match &existing {
+            Some(manifest) if manifest.records_progress() => as_resumable(failure),
+            _ => failure,
+        });
+    }
+
     let mut manifest = existing.clone().unwrap_or_else(Manifest::fresh);
 
     // A store that already holds rows and carries no manifest is not this tool's. Copying over
@@ -2040,6 +2053,10 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     impl MigrationSource for EmptySource {
+        fn check_schema<'a>(&'a self) -> StorageFuture<'a, ()> {
+            Box::pin(async move { Ok(()) })
+        }
+
         fn count_rows<'a>(&'a self, _table: MigratedTable) -> StorageFuture<'a, u64> {
             Box::pin(async move { Ok(0) })
         }
