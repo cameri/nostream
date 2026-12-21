@@ -465,6 +465,49 @@ fn a_denied_item_is_imported_by_its_parent_glob_or_named_through_its_module() {
 }
 
 #[test]
+fn an_ancestor_glob_resolves_a_qualified_call_to_the_denied_path() {
+    let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ancestor_glob.rs");
+
+    // `use std::*;` brings `fs` into scope; `fs::write` names `std::fs::write` and fails
+    // on the line of the call, not on the glob import line (#1581, ADR 0035 D52).
+    for (code, line) in [
+        ("use std::*;\nfn f() { fs::write(p, b); }", 2),
+        ("use std as s;\nuse s::*;\nfn f() { fs::write(p, b); }", 3),
+        (
+            "mod m {\n    use std::*;\n    fn f() { fs::write(p, b); }\n}",
+            3,
+        ),
+    ] {
+        std::fs::write(&source, code).expect("write the scratch source");
+        let Err(Failure::Check(message)) = run_with_source("internal_group", &source) else {
+            panic!("expected a denied write through the ancestor glob in {code}");
+        };
+        assert!(
+            message.contains("forbidden path \"std::fs::write\""),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("ancestor_glob.rs:{line}:")),
+            "{message}"
+        );
+        assert!(message.contains("write through the store"), "{message}");
+    }
+
+    for code in [
+        // The glob alone imports the denied item no more than `use std::fs::*` does.
+        "use std::*;",
+        // A sibling path reached through the same glob is not the denied path.
+        "use std::*; fn f() { fs::read(p); }",
+        // A nested module does not inherit its parent module's imports, glob included.
+        "use std::*;\nmod inner { fn f() { fs::write(p, b); } }",
+    ] {
+        std::fs::write(&source, code).expect("write the scratch source");
+        run_with_source("internal_group", &source)
+            .unwrap_or_else(|error| panic!("{code}: {error}"));
+    }
+}
+
+#[test]
 fn the_resolved_crate_decides_whether_an_import_names_a_module() {
     let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("aliased_env.rs");
     let directory = fixture("internal_group");
