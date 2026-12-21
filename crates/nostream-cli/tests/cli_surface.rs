@@ -2422,6 +2422,8 @@ fn ac38_the_two_compressed_shapes() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let bytes = fs::read(&gz).expect("the export writes");
     assert_eq!(&bytes[..2], &[0x1f, 0x8b], "the gzip magic");
+    let gzip_rows = std::io::read_to_string(flate2::read::GzDecoder::new(&bytes[..]))
+        .expect("the gzip export decompresses");
     let printed = stdout(&output);
     assert!(printed.contains("using gzip compression"), "{printed}");
     assert!(printed.contains("Size: "), "{printed}");
@@ -2439,7 +2441,7 @@ fn ac38_the_two_compressed_shapes() {
             "--data-dir",
             &data,
         ],
-        &[("NOSTR_CONFIG_DIR", &config)],
+        &[("NOSTR_CONFIG_DIR", &config), ("NOSTREAM_XZ_THREADS", "2")],
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let bytes = fs::read(&xz).expect("the export writes");
@@ -2448,6 +2450,13 @@ fn ac38_the_two_compressed_shapes() {
         &[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00],
         "the xz magic"
     );
+    let xz_rows = std::io::read_to_string(xz2::read::XzDecoder::new(&bytes[..]))
+        .expect("the xz export decompresses");
+    assert_eq!(xz_rows, gzip_rows);
+    assert_eq!(bytes[7], xz2::stream::Check::Crc64 as u8, "the xz check");
+    // After the 12-byte stream header, liblzma's threaded encoder sets both size bits
+    // in the first block's flags, even on hosts limited to one worker.
+    assert_eq!(bytes[13] & 0xc0, 0xc0, "both block sizes are present");
     assert!(stdout(&output).contains("using xz compression"));
 
     let output = run_env(
