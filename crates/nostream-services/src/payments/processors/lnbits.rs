@@ -4,13 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nostream_config::settings::{PaymentsProcessors, Processor};
+use nostream_core::secret::derive_from_secret;
 use nostream_storage::repositories::{Invoice, InvoiceStatus, InvoiceUnit};
 
 use crate::error::ServicesError;
 use crate::http::{HttpClient, join_url, parse_json, post_json};
 use crate::payments::{
-    Env, InvoiceUpdate, PaymentProcessor, ProcessorFuture, ProcessorInvoice, derive_from_secret,
-    from_seconds_or_iso, hmac_sha256, now, parse_unit, text_field,
+    Env, InvoiceUpdate, PaymentProcessor, ProcessorFuture, ProcessorInvoice, from_seconds_or_iso,
+    hmac_sha256, now, parse_unit, text_field,
 };
 
 /// The timeout a processor request takes when it names none (axios' own default).
@@ -70,7 +71,8 @@ impl LnbitsProcessor {
         let secret = self.secret.as_deref().ok_or_else(|| {
             ServicesError::Payment("SECRET environment variable not set".to_owned())
         })?;
-        let derived = derive_from_secret(secret, "lnbits-callback-hmac-key")?;
+        let derived = derive_from_secret(secret, "lnbits-callback-hmac-key")
+            .map_err(|error| ServicesError::Configuration(format!("HMAC key: {error}")))?;
         let hmac = hex::encode(hmac_sha256(&derived, expires_ms.to_string().as_bytes())?);
         let separator = if self.callback_base_url.contains('?') {
             '&'
