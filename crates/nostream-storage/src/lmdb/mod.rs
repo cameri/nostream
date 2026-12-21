@@ -1903,7 +1903,7 @@ mod tests {
         EventRepository::upsert_many(&backend, &records[..1])
             .await
             .expect("the first row is stored");
-        let before = database_keys(&backend);
+        let before = database_keys(&backend).await.expect("the original keys");
         assert_eq!(
             before["events_by_created_at"].len(),
             1,
@@ -1918,7 +1918,9 @@ mod tests {
         assert!(matches!(error, StorageError::DuplicateEvent), "{error:?}");
 
         assert_eq!(
-            database_keys(&backend),
+            database_keys(&backend)
+                .await
+                .expect("the keys after rollback"),
             before,
             "no database kept anything the failed write put"
         );

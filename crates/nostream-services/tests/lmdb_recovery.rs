@@ -133,8 +133,8 @@ async fn a_store_survives_its_writer_being_killed_mid_write() {
         .await
         .expect("the committed batch");
     assert_eq!(
-        database_keys(&backend),
-        database_keys(&reference),
+        database_keys(&backend).await.expect("the recovered keys"),
+        database_keys(&reference).await.expect("the reference keys"),
         "no database kept anything of the write the kill interrupted"
     );
 

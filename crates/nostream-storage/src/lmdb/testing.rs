@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
-use heed::Database;
 use heed::types::Bytes;
 use nostream_core::{Event, EventId, Kind, Pubkey, Signature};
 
@@ -34,38 +33,29 @@ pub fn clean_rows(total: usize) -> Vec<EventRecord> {
 
 /// The unnamed database lists every index. Compare keys because replacing an index entry
 /// can leave the count unchanged. Separately seeded events have different `first_seen` values.
-#[allow(clippy::expect_used)]
-pub fn database_keys(backend: &LmdbBackend) -> HashMap<String, Vec<Vec<u8>>> {
-    let transaction = backend.env.read_txn().expect("a read transaction");
-    let unnamed: Database<Bytes, Bytes> = backend
-        .env
-        .open_database(&transaction, None)
-        .expect("the unnamed database opens")
-        .expect("the unnamed database is there");
-    let names: Vec<String> = unnamed
-        .iter(&transaction)
-        .expect("its keys are read")
-        .map(|entry| {
-            let (name, _) = entry.expect("a name");
-            String::from_utf8(name.to_vec()).expect("a utf-8 name")
+pub async fn database_keys(
+    backend: &LmdbBackend,
+) -> Result<HashMap<String, Vec<Vec<u8>>>, StorageError> {
+    let env = backend.env.clone();
+    backend
+        .read(move |txn, _| {
+            let open = |name: Option<&str>| {
+                env.open_database::<Bytes, Bytes>(txn, name)?
+                    .ok_or(heed::Error::Mdb(heed::MdbError::NotFound))
+            };
+            let mut databases = HashMap::new();
+            for entry in open(None)?.iter(txn)? {
+                let (name, _) = entry?;
+                let name = str::from_utf8(name).map_err(|_| StorageError::NotUtf8)?;
+                let keys = open(Some(name))?
+                    .iter(txn)?
+                    .map(|entry| entry.map(|(key, _)| key.to_vec()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                databases.insert(name.to_owned(), keys);
+            }
+            Ok(databases)
         })
-        .collect();
-    names
-        .into_iter()
-        .map(|name| {
-            let database: Database<Bytes, Bytes> = backend
-                .env
-                .open_database(&transaction, Some(&name))
-                .expect("the database opens")
-                .expect("the database is there");
-            let keys = database
-                .iter(&transaction)
-                .expect("the database is readable")
-                .map(|entry| entry.expect("a key").0.to_vec())
-                .collect();
-            (name, keys)
-        })
-        .collect()
+        .await
 }
 
 /// Run the test's callback after the batch has been written but before the transaction commits.
