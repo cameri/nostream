@@ -211,9 +211,25 @@ fn a_peering_payment_key_is_the_pubkey_then_the_direction_byte() {
 
     let buy = MigrationRow::PeeringPayment(PeeringPayment {
         direction: PeeringPaymentDirection::Buy,
-        ..payment
+        ..payment.clone()
     });
     let mut expected_buy = vec![7; 32];
     expected_buy.push(1);
     assert_eq!(buy.key(), expected_buy);
+
+    // Settlement history is persisted in the row but stays out of the format-3 canonical
+    // projection: both the empty-history row and one with applied invoices produce the same
+    // frozen bytes, so adding the field cannot move older format-3 manifest checksums.
+    let with_history = MigrationRow::PeeringPayment(PeeringPayment {
+        settled_invoice_ids: vec!["invoice-a".to_owned(), "invoice-b".to_owned()],
+        ..payment
+    });
+    let frozen = canonical(&row);
+    assert_eq!(canonical(&with_history), frozen);
+    let rendered = String::from_utf8(frozen).expect("the canonical projection is utf-8");
+    assert!(rendered.starts_with("{\"PeeringPayment\":{"));
+    assert!(
+        !rendered.contains("settled_invoice_ids"),
+        "settlement history must not enter the frozen format-3 projection: {rendered}"
+    );
 }

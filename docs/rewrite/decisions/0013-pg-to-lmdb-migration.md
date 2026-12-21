@@ -102,6 +102,13 @@ them (D7). Freezing the projection rather than adding `skip_serializing_if` to t
 that property when a later field is added: it joins the frozen struct only if the canonical
 format is deliberately versioned.
 
+The peering-payment projection is frozen the same way at its format-3 shape without
+`settled_invoice_ids`. The settlement history column added by #1542 is carried in the row and
+persisted by the copy target, but it is excluded from the canonical bytes so a format-3
+checksum computed before that column existed still verifies, and adding the field does not
+make format-3 bytes vary by row data or build (D4/D7). A future schema field that must enter
+the checksum takes a new manifest format rather than extending the frozen projection.
+
 The checksum is the 256-bit sum of per-row `SHA-256(len32 ‖ key ‖ canonical)`, added
 modulo 2^256. Three properties made that shape the choice: the sum does not depend on the
 order rows are read in, it needs constant memory over a table of any size, and it composes

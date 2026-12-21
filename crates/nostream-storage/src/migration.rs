@@ -25,7 +25,8 @@ use chrono::{DateTime, Utc};
 use crate::error::StorageError;
 use crate::repositories::{
     DeliveryLogEntry, DvmJob, EventRecord, InviteCode, Invoice, InvoicePurpose, InvoiceStatus,
-    InvoiceUnit, Nip05Verification, OutboxMessage, PeeringPayment, Report, StorageFuture, User,
+    InvoiceUnit, Nip05Verification, OutboxMessage, PeeringPayment, PeeringPaymentDirection,
+    PeeringPaymentStatus, Report, StorageFuture, User,
 };
 
 /// One table the migration moves, in the order the copy walks them.
@@ -132,12 +133,17 @@ pub enum MigrationRow {
     User(MigratedUser),
 }
 
-/// The pre-peering invoice projection: the fields the canonical projection serialised before
-/// the peering columns existed. It is kept so an admission invoice with no terms keeps the same
-/// canonical bytes after the manifest format moved to 3 for `peering_payments`.
+/// The frozen canonical projections: invoices before the peering columns existed, and
+/// peering payments before settlement history joined the row.
+///
+/// Format 3 keeps these bytes for rows that predate the added fields, and for every peering
+/// payment because the table was already part of format 3. Freezing the projection keeps the
+/// canonical format fixed per row schema rather than letting `skip_serializing_if` vary the
+/// bytes by data/build; a new schema epoch is versioned by the manifest format deliberately.
 #[derive(serde::Serialize)]
 enum LegacyMigrationRow<'a> {
     Invoice(LegacyInvoice<'a>),
+    PeeringPayment(LegacyPeeringPayment<'a>),
 }
 
 #[derive(serde::Serialize)]
@@ -155,6 +161,28 @@ struct LegacyInvoice<'a> {
     updated_at: DateTime<Utc>,
     created_at: DateTime<Utc>,
     verify_url: &'a Option<String>,
+}
+
+/// The format-3 peering-payment projection: every field the row serialised before
+/// `settled_invoice_ids` was added. The settlement history is still carried in the row and
+/// persisted by the target, but the canonical checksum stays on this frozen shape.
+#[derive(serde::Serialize)]
+struct LegacyPeeringPayment<'a> {
+    peer_pubkey: &'a nostream_core::Pubkey,
+    direction: PeeringPaymentDirection,
+    status: PeeringPaymentStatus,
+    current_invoice_id: &'a Option<String>,
+    renewal_invoice_id: &'a Option<String>,
+    period_start: Option<DateTime<Utc>>,
+    period_end: Option<DateTime<Utc>>,
+    term_amount_msats: Option<i64>,
+    term_period_seconds: Option<i32>,
+    last_settled_invoice_id: &'a Option<String>,
+    last_settled_at: Option<DateTime<Utc>>,
+    last_checked_at: Option<DateTime<Utc>>,
+    last_error: &'a Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 }
 
 impl MigrationRow {
@@ -203,7 +231,9 @@ impl MigrationRow {
     ///
     /// An invoice's projection is also frozen at the pre-peering shape: one that is admission and
     /// carries no terms serialises without the peering columns, so its canonical bytes did not
-    /// move when the manifest format advanced (ADR 0013 D4/D7).
+    /// move when the manifest format advanced (ADR 0013 D4/D7). A peering payment projects to
+    /// its format-3 shape without `settled_invoice_ids`, so adding settlement history did not
+    /// move format-3 canonical bytes either.
     pub fn canonical(&self) -> Result<Vec<u8>, StorageError> {
         let row = self.normalised();
         let bytes = match &row {
@@ -229,6 +259,25 @@ impl MigrationRow {
                     updated_at: invoice.updated_at,
                     created_at: invoice.created_at,
                     verify_url: &invoice.verify_url,
+                }))
+            }
+            Self::PeeringPayment(payment) => {
+                serde_json::to_vec(&LegacyMigrationRow::PeeringPayment(LegacyPeeringPayment {
+                    peer_pubkey: &payment.peer_pubkey,
+                    direction: payment.direction,
+                    status: payment.status,
+                    current_invoice_id: &payment.current_invoice_id,
+                    renewal_invoice_id: &payment.renewal_invoice_id,
+                    period_start: payment.period_start,
+                    period_end: payment.period_end,
+                    term_amount_msats: payment.term_amount_msats,
+                    term_period_seconds: payment.term_period_seconds,
+                    last_settled_invoice_id: &payment.last_settled_invoice_id,
+                    last_settled_at: payment.last_settled_at,
+                    last_checked_at: payment.last_checked_at,
+                    last_error: &payment.last_error,
+                    created_at: payment.created_at,
+                    updated_at: payment.updated_at,
                 }))
             }
             _ => serde_json::to_vec(&row),
