@@ -147,6 +147,19 @@ where
     })
 }
 
+/// The SQLSTATE PostgreSQL reports when a serializable transaction's snapshot lost a
+/// concurrent update and the whole transaction must be retried.
+const SERIALIZATION_FAILURE: &str = "40001";
+
+/// Whether `error` is a PostgreSQL serialization failure (SQLSTATE 40001).
+pub(crate) fn is_serialization_failure(error: &StorageError) -> bool {
+    matches!(
+        error,
+        StorageError::Database(sqlx::Error::Database(database))
+            if database.code().as_deref() == Some(SERIALIZATION_FAILURE)
+    )
+}
+
 /// Applies one paid peering invoice to the seller row inside the caller's transaction.
 ///
 /// The row is locked `FOR UPDATE` and the transition runs through

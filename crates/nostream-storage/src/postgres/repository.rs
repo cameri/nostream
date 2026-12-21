@@ -243,22 +243,45 @@ impl PeeringPaymentRepository for PostgresBackend {
         settled_at: chrono::DateTime<chrono::Utc>,
     ) -> StorageFuture<'a, PeeringSettlementOutcome> {
         Box::pin(async move {
-            let mut transaction = self
-                .master
-                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
-                .await?;
-            let outcome = peering_payments::settle_invoice(
-                &mut transaction,
-                peer_pubkey,
-                invoice_id,
-                amount_paid_msats,
-                term_amount_msats,
-                term_period_seconds,
-                settled_at,
-            )
-            .await?;
-            transaction.commit().await?;
-            Ok(outcome)
+            // A concurrent settlement of the same invoice can commit between this transaction's
+            // snapshot and its `FOR UPDATE` lock, which PostgreSQL reports as SQLSTATE 40001.
+            // Retry the whole serializable transaction so the next attempt reads the committed
+            // settlement and returns `Duplicate` instead of failing the callback.
+            const ATTEMPTS: usize = 3;
+            let mut attempt = 1;
+            loop {
+                let result: Result<PeeringSettlementOutcome, StorageError> = async {
+                    let mut transaction = self
+                        .master
+                        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                        .await?;
+                    let outcome = peering_payments::settle_invoice(
+                        &mut transaction,
+                        peer_pubkey,
+                        invoice_id,
+                        amount_paid_msats,
+                        term_amount_msats,
+                        term_period_seconds,
+                        settled_at,
+                    )
+                    .await?;
+                    transaction.commit().await?;
+                    Ok(outcome)
+                }
+                .await;
+
+                match result {
+                    Ok(outcome) => return Ok(outcome),
+                    Err(error)
+                        if attempt < ATTEMPTS
+                            && peering_payments::is_serialization_failure(&error) =>
+                    {
+                        attempt += 1;
+                        tokio::task::yield_now().await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
         })
     }
 

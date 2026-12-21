@@ -200,11 +200,14 @@ one relationship, `find_by_peer` returns the same row; `find_due_for_renewal`
 and `find_period_ended` return cursor-paged rows ordered by `(period_end,
 peer_pubkey)`.
 
-Postgres and LMDB return the same rows, ordering and state transitions. On LMDB
-the operator read and ledger writes work without an external database; the
-writer itself is initialized through the store open, and `lock_by_peer` remains
-unimplemented because LMDB has no transaction spanning separate calls (see
-`docs/rewrite/decisions/0011-lmdb-backend.md`).
+Postgres and LMDB return the same rows, ordering and state transitions. On
+Postgres `settle_invoice` runs in a serializable transaction with a locked seller
+row and retries SQLSTATE 40001 a bounded number of times, so two overlapping
+settlements of the same invoice resolve to one `Applied` and one `Duplicate`
+rather than failing a callback. On LMDB the operator read and ledger writes work
+without an external database; the writer itself is initialized through the store
+open, and `lock_by_peer` remains unimplemented because LMDB has no transaction
+spanning separate calls (see `docs/rewrite/decisions/0011-lmdb-backend.md`).
 
 ### Migration compatibility
 
