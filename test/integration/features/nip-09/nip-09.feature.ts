@@ -21,25 +21,41 @@ When(/^(\w+) sends a delete event for their last event$/, async function (name: 
   this.parameters.events[name].push(event)
 })
 
+const deletionRequestIds = (events: Event[]) =>
+  events
+    .filter((event) => event.kind === 5)
+    .map((event) => event.id)
+    .sort()
+
 Then(
   /(\w+) receives (\d+) delete events? from (\w+) and EOSE$/,
   async function (name: string, count: string, author: string) {
     const ws = this.parameters.clients[name] as WebSocket
     const subscription = this.parameters.subscriptions[name][this.parameters.subscriptions[name].length - 1]
-    const [event] = await waitForEventCount(ws, subscription.name, Number(count), true)
+    const events = await waitForEventCount(ws, subscription.name, Number(count), true)
 
-    expect(event.kind).to.equal(5)
-    expect(event.pubkey).to.equal(this.parameters.identities[author].pubkey)
+    for (const event of events) {
+      expect(event.kind).to.equal(5)
+      expect(event.pubkey).to.equal(this.parameters.identities[author].pubkey)
+    }
+    expect(events.map((event) => event.id).sort()).to.deep.equal(
+      deletionRequestIds(this.parameters.events[author] as Event[]),
+    )
   },
 )
 
 Then(/(\w+) receives (\d+) delete events? from (\w+)$/, async function (name: string, count: string, author: string) {
   const ws = this.parameters.clients[name] as WebSocket
   const subscription = this.parameters.subscriptions[name][this.parameters.subscriptions[name].length - 1]
-  const [event] = await waitForEventCount(ws, subscription.name, Number(count), false)
+  const events = await waitForEventCount(ws, subscription.name, Number(count), false)
 
-  expect(event.kind).to.equal(5)
-  expect(event.pubkey).to.equal(this.parameters.identities[author].pubkey)
+  for (const event of events) {
+    expect(event.kind).to.equal(5)
+    expect(event.pubkey).to.equal(this.parameters.identities[author].pubkey)
+  }
+  expect(events.map((event) => event.id).sort()).to.deep.equal(
+    deletionRequestIds(this.parameters.events[author] as Event[]),
+  )
 })
 
 When(/^(\w+) drafts a text_note event with content "([^"]+)"$/, async function (name: string, content: string) {
