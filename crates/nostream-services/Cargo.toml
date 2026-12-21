@@ -41,6 +41,8 @@ tracing-subscriber.workspace = true
 # The integration tests link the crate as a dependency, so the `testing` module is visible
 # to them only when their build enables the feature (ADR 0034, D45).
 nostream-services = { path = ".", features = ["testing"] }
+# The writer recovery test pauses an LMDB batch before it commits.
+nostream-storage = { workspace = true, features = ["testing"] }
 
 [features]
 # The test-support doubles, off by default and on for the tests that name them. The

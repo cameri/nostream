@@ -16,6 +16,8 @@ mod notifications;
 mod peering_payments;
 mod rows;
 mod search;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod users;
 
 pub use search::{
@@ -1526,6 +1528,7 @@ pub(crate) mod rendezvous {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use super::testing::{clean_rows, database_keys};
     use super::*;
 
     /// #1206 puts a second process on one store (the relay and its `--mcp-stdio` sidecar), so the
@@ -1770,28 +1773,6 @@ mod tests {
         transaction.abort();
     }
 
-    /// `total` unsigned kind-1 rows (distinct ids, one second apart), which is all the clean-up
-    /// walk reads: kind, `created_at` and the id the key carries.
-    fn clean_rows(total: usize) -> Vec<EventRecord> {
-        use nostream_core::{Event, Signature};
-
-        (0..total)
-            .map(|step| {
-                let mut id = [0u8; 32];
-                id[..8].copy_from_slice(&(step as u64).to_be_bytes());
-                EventRecord::from_event(&Event {
-                    id: EventId::from_byte_array(id),
-                    pubkey: Pubkey::from_byte_array([7; 32]),
-                    created_at: 1_700_000_000 + step as i64,
-                    kind: Kind(1),
-                    tags: Vec::new(),
-                    content: format!("row {step}"),
-                    sig: Signature::from_byte_array([0; 64]),
-                })
-            })
-            .collect()
-    }
-
     /// Rewrites one row's stored value: its first `keep` bytes, then `tail`. What the read paths
     /// decode is the header at `1..1 + EVENT_HEADER_LEN` and the body after it, so `keep` alone
     /// decides which of the two fails.
@@ -1950,6 +1931,50 @@ mod tests {
             stored_rows(&backend),
             (total - batch) as u64,
             "the rows the unreadable batch holds are still there"
+        );
+    }
+
+    /// The rollback path (#1215). `write` commits only when its work answers `Ok`; an error
+    /// drops the transaction, which aborts it. This batch fails on its third record, after the
+    /// first two and their index entries were put inside that transaction, and none of it may
+    /// be left in any database.
+    #[tokio::test]
+    async fn a_write_that_fails_part_way_leaves_nothing_behind() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let backend = LmdbBackend::open(directory.path())
+            .await
+            .expect("the store opens");
+        let records = clean_rows(3);
+        EventRepository::upsert_many(&backend, &records[..1])
+            .await
+            .expect("the first row is stored");
+        let before = database_keys(&backend).await.expect("the original keys");
+        assert_eq!(
+            before["events_by_created_at"].len(),
+            1,
+            "the row is indexed"
+        );
+
+        // Two fresh rows, then the stored id again, which a regular kind refuses.
+        let batch = [records[1].clone(), records[2].clone(), records[0].clone()];
+        let error = EventRepository::upsert_many(&backend, &batch)
+            .await
+            .expect_err("the stored id is refused");
+        assert!(matches!(error, StorageError::DuplicateEvent), "{error:?}");
+
+        assert_eq!(
+            database_keys(&backend)
+                .await
+                .expect("the keys after rollback"),
+            before,
+            "no database kept anything the failed write put"
+        );
+        assert_eq!(
+            EventRepository::upsert_many(&backend, &records[1..])
+                .await
+                .expect("the two fresh rows are free to write"),
+            2,
+            "the writer was released and neither id was left behind"
         );
     }
 }
