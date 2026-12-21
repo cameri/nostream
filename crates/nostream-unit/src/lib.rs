@@ -850,6 +850,9 @@ struct Scope {
     associated_items: bool,
     /// Possible import indices across configurations. A local type has no indices.
     bindings: BTreeMap<String, Vec<usize>>,
+    /// Glob imports (`use path::*`) in this scope, which resolve an unbound first
+    /// segment through their module path.
+    globs: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -947,9 +950,47 @@ impl Paths {
                     let next = [&item.import.path[..], suffix].concat();
                     pending.push((Cow::Owned(next), item.scope, chain));
                 }
+            } else if let Some(scope) = scope
+                && !matches!(
+                    path.first().map(String::as_str),
+                    Some("crate" | "self" | "super")
+                )
+            {
+                // An unbound first segment can name an immediate child of a visible
+                // glob's module: `use std::*;` makes `fs::write` name `std::fs::write`
+                // (ADR 0035 D52, #1581). A named binding shadows the glob and takes
+                // the branch above instead.
+                for glob_index in self.visible_globs(scope) {
+                    if seen.contains(&glob_index) {
+                        continue;
+                    }
+                    let mut chain = seen.clone();
+                    chain.push(glob_index);
+                    let item = &self.imports[glob_index];
+                    let mut next = item.import.path.clone();
+                    next.extend(path.iter().cloned());
+                    pending.push((Cow::Owned(next), item.scope, chain));
+                }
             }
         }
         false
+    }
+
+    /// The glob imports visible from `scope`: its own and those of enclosing blocks up to
+    /// the enclosing module. A nested module does not inherit its parent module's imports.
+    fn visible_globs(&self, mut scope: usize) -> Vec<usize> {
+        let mut globs = Vec::new();
+        loop {
+            globs.extend(self.scopes[scope].globs.iter().copied());
+            if self.scopes[scope].module {
+                break;
+            }
+            match self.scopes[scope].parent {
+                Some(parent) => scope = parent,
+                None => break,
+            }
+        }
+        globs
     }
 
     /// Only classify a library export after resolving its root. For example,
@@ -1045,6 +1086,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                 && index <= statement.end
             {
                 for item in imports::expand(&statement.body) {
+                    let glob = item.binding.is_none();
                     if let Some(name) = &item.binding
                         && name != "_"
                     {
@@ -1053,6 +1095,9 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                             .entry(name.clone())
                             .or_default()
                             .push(found.imports.len());
+                    }
+                    if glob {
+                        found.scopes[scope].globs.push(found.imports.len());
                     }
                     found.imports.push(ScopedImport {
                         import: Import {
@@ -1063,7 +1108,7 @@ fn scan_paths(sources: &[SourceFile]) -> Paths {
                             path: item.path,
                         },
                         scope: (!item.absolute).then_some(scope),
-                        glob: item.binding.is_none(),
+                        glob,
                     });
                 }
                 index = statement.end.saturating_add(1);
