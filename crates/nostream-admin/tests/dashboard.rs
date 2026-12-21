@@ -179,3 +179,112 @@ async fn every_notification_target_card_label_binds_to_an_input_id() {
         "typeSelect has an accessible label text"
     );
 }
+
+/// The hex value of one `--name: #rrggbb;` token inside the console-theme palette block.
+fn palette_token(stylesheet: &str, name: &str) -> [u8; 3] {
+    let start = stylesheet
+        .find(".admin-dashboard.console-theme,")
+        .expect("the console-theme palette block");
+    let block_end = stylesheet[start..].find('}').expect("palette block end") + start;
+    let block = &stylesheet[start..block_end];
+    let needle = format!("--{name}: #");
+    let at = block.find(&needle).expect("palette token") + needle.len();
+    let hex = &block[at..at + 6];
+    [
+        u8::from_str_radix(&hex[0..2], 16).expect("red"),
+        u8::from_str_radix(&hex[2..4], 16).expect("green"),
+        u8::from_str_radix(&hex[4..6], 16).expect("blue"),
+    ]
+}
+
+/// Resolve a `property: value;` declaration in a rule block, or `None` when absent.
+fn declaration<'a>(block: &'a str, property: &str) -> Option<&'a str> {
+    block.lines().find_map(|line| {
+        let line = line.trim().strip_suffix(';')?;
+        let (name, value) = line.split_once(':')?;
+        (name.trim() == property).then(|| value.trim())
+    })
+}
+
+/// A CSS color from `var(--token)` (palette hex) or a literal `#rrggbb`.
+fn color(stylesheet: &str, value: &str) -> [u8; 3] {
+    if let Some(token) = value
+        .strip_prefix("var(--")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        palette_token(stylesheet, token)
+    } else if let Some(hex) = value.strip_prefix('#') {
+        let hex: String = match hex.len() {
+            3 => hex.chars().flat_map(|digit| [digit, digit]).collect(),
+            6 => hex.to_owned(),
+            _ => panic!("unsupported hex color value {value:?}"),
+        };
+        [
+            u8::from_str_radix(&hex[0..2], 16).expect("red"),
+            u8::from_str_radix(&hex[2..4], 16).expect("green"),
+            u8::from_str_radix(&hex[4..6], 16).expect("blue"),
+        ]
+    } else {
+        panic!("unsupported color value {value:?}");
+    }
+}
+
+/// WCAG 2.1 relative luminance of an sRGB color.
+fn luminance(rgb: [u8; 3]) -> f64 {
+    let channel = |byte: u8| {
+        let value = f64::from(byte) / 255.0;
+        if value <= 0.03928 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
+}
+
+/// WCAG 2.1 contrast ratio between two colors.
+fn contrast(left: [u8; 3], right: [u8; 3]) -> f64 {
+    let (a, b) = (luminance(left), luminance(right));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn primary_button_labels_clear_wcag_aa_against_their_fill() {
+    let stylesheet =
+        std::fs::read_to_string(common::resources_root().join("admin/assets/dashboard.css"))
+            .expect("the console stylesheet");
+
+    for (selector, fill_value, minimum) in [
+        (
+            ".admin-dashboard.console-theme #login-button,\n.admin-dashboard.console-theme .btn-settings-apply:not(:disabled),\n.admin-dashboard.console-theme #notifications-save-button {",
+            "var(--pink)",
+            4.5,
+        ),
+        (
+            ".admin-dashboard.console-theme #login-button:hover,\n.admin-dashboard.console-theme .btn-settings-apply:not(:disabled):hover,\n.admin-dashboard.console-theme #notifications-save-button:hover {",
+            "var(--pink-hi)",
+            4.5,
+        ),
+    ] {
+        // Find the rule block by its whole selector list; a runtime rule keeps the labels as
+        // readable as the stylesheet's.
+        let open = stylesheet.find(selector).expect("the primary button rule") + selector.len();
+        let close = stylesheet[open..].find('}').expect("rule close") + open;
+        let block = &stylesheet[open..close];
+        let background = color(&stylesheet, declaration(block, "background").expect("fill"));
+        let foreground = color(
+            &stylesheet,
+            declaration(block, "color").expect("label color"),
+        );
+        assert_eq!(
+            background,
+            color(&stylesheet, fill_value),
+            "the rule paints {fill_value}"
+        );
+        let ratio = contrast(foreground, background);
+        assert!(
+            ratio >= minimum,
+            "primary button contrast is {ratio:.2}:1, below WCAG AA {minimum}:1 for {selector}"
+        );
+    }
+}

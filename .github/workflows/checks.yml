@@ -57,6 +57,7 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'resources/default-settings.yaml'
+              - 'resources/admin/**'
               - 'scripts/rust.sh'
               - 'fuzz/**'
               - '.github/workflows/checks.yml'
@@ -68,6 +69,7 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'resources/default-settings.yaml'
+              - 'resources/admin/**'
               - 'scripts/rust.sh'
               - '.github/workflows/checks.yml'
 
