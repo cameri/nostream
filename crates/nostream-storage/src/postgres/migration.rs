@@ -34,12 +34,17 @@ updated_at, tos_accepted_at";
 impl MigrationSource for PostgresBackend {
     fn check_schema<'a>(&'a self) -> StorageFuture<'a, ()> {
         Box::pin(async move {
+            // Resolve the unqualified table exactly as the copy statements will,
+            // through the connection's search_path, then inspect that relation's
+            // attributes. Checking every schema in search_path could accept a column
+            // on public.peering_payments while the copy resolves an older table first.
             let row = sqlx::query(
                 "SELECT EXISTS ( \
-                     SELECT 1 FROM information_schema.columns \
-                     WHERE table_schema = ANY (current_schemas(false)) \
-                       AND table_name = 'peering_payments' \
-                       AND column_name = 'settled_invoice_ids' \
+                     SELECT 1 FROM pg_attribute \
+                     WHERE attrelid = to_regclass('peering_payments') \
+                       AND attname = 'settled_invoice_ids' \
+                       AND attnum > 0 \
+                       AND NOT attisdropped \
                  )",
             )
             .fetch_one(self.master())

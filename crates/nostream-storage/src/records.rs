@@ -245,8 +245,10 @@ column_enum!(PeeringPaymentStatus {
 /// since. A payment below `term_amount_msats` records `last_error` and returns
 /// [`PeeringSettlementOutcome::Underpaid`]. A full payment activates the relationship from
 /// its running `period_end` (or `settled_at` when no period is running) for
-/// `term_period_seconds`. The backends persist the returned row in the same transaction as
-/// the read; this function only computes the transition.
+/// `term_period_seconds`, clears only an open invoice pointer that names the settled
+/// invoice, and preserves any pointer to a different outstanding invoice; a preserved
+/// renewal pointer keeps the row `renewal_pending`. The backends persist the returned row in
+/// the same transaction as the read; this function only computes the transition.
 pub fn settle_peering_payment(
     payment: &PeeringPayment,
     invoice_id: &str,
@@ -307,10 +309,29 @@ pub fn settle_peering_payment(
         settled_invoice_ids.push(invoice_id.to_owned());
     }
 
+    // Only the pointer naming the invoice this settlement applied is completed work; a
+    // pointer to another invoice is still outstanding and must stay on the row. A preserved
+    // renewal pointer keeps the relationship in `renewal_pending`, its open-renewal state.
+    let current_invoice_id = payment
+        .current_invoice_id
+        .as_ref()
+        .filter(|id| id.as_str() != invoice_id)
+        .cloned();
+    let renewal_invoice_id = payment
+        .renewal_invoice_id
+        .as_ref()
+        .filter(|id| id.as_str() != invoice_id)
+        .cloned();
+    let status = if renewal_invoice_id.is_some() {
+        PeeringPaymentStatus::RenewalPending
+    } else {
+        PeeringPaymentStatus::Active
+    };
+
     Ok(PeeringSettlementOutcome::Applied(PeeringPayment {
-        status: PeeringPaymentStatus::Active,
-        current_invoice_id: None,
-        renewal_invoice_id: None,
+        status,
+        current_invoice_id,
+        renewal_invoice_id,
         period_start: Some(period_start),
         period_end: Some(period_end),
         term_amount_msats: Some(term_amount_msats),

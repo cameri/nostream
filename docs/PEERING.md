@@ -145,12 +145,13 @@ Postgres indexes `(status, period_end)`. LMDB keeps the same seller sweep in the
 `peering_payments_by_status_period_end` database, holding only `sell` rows in
 `active` or `renewal_pending` with a non-null `period_end`, keyed by
 `period_end ‖ peer_pubkey`. Both stores page ended periods in that order and
-resume strictly after a `(period_end, peer_pubkey)` cursor. LMDB stores new
-peering-payment values at row format version 2 and still reads version-1 rows
-written before settlement history existed. An older binary that accepts only
-version 1 refuses a version-2 value before `save` can rewrite the row without
-`settled_invoice_ids`, so rolling back the binary cannot silently empty the
-history.
+resume strictly after a `(period_end, peer_pubkey)` cursor. LMDB stores
+peering-payment values with settlement history at row format version 2 and rows
+with empty history at version 1; its decoder reads both versions, including
+version-1 rows written before settlement history existed. An older binary that
+accepts only version 1 can still read empty-history rows, but refuses a
+version-2 value before `save` can rewrite the row without `settled_invoice_ids`,
+so rolling back the binary cannot silently empty the history.
 
 The ledger transition contract is:
 
@@ -159,15 +160,16 @@ The ledger transition contract is:
   `invoiced`; issuing a renewal before the current period ends records
   `renewal_invoice_id` and `renewal_pending` without moving `period_end` yet.
 - **Settled:** `PeeringPaymentRepository::settle_invoice` atomically applies a
-  paid invoice to the seller row: it activates the relationship with
-  `status = active`, clears the open invoice pointers, records
-  `last_settled_invoice_id` and `last_settled_at`, appends the invoice id to
-  `settled_invoice_ids`, and sets `period_start`/`period_end`. A still-running
-  period extends from its existing `period_end`; a lapsed or first period starts
-  at the settlement time. A new period ends at
-  `period_start + term_period_seconds`. `last_settled_invoice_id` is summary
-  metadata for the latest settlement; `settled_invoice_ids` is the complete
-  deduplication record.
+  paid invoice to the seller row: it records `last_settled_invoice_id` and
+  `last_settled_at`, appends the invoice id to `settled_invoice_ids`, sets
+  `period_start`/`period_end`, clears only an open invoice pointer that names
+  the settled invoice, and preserves any pointer naming a different outstanding
+  invoice. The row becomes `active`, or stays `renewal_pending` when a different
+  renewal invoice pointer remains. A still-running period extends from its
+  existing `period_end`; a lapsed or first period starts at the settlement time.
+  A new period ends at `period_start + term_period_seconds`.
+  `last_settled_invoice_id` is summary metadata for the latest settlement;
+  `settled_invoice_ids` is the complete deduplication record.
 - **Idempotent replay:** `settle_invoice` checks `settled_invoice_ids` (and the
   summary `last_settled_invoice_id` for rows written before history existed)
   before extending the period, returning `Duplicate` with the row unchanged when
@@ -209,13 +211,18 @@ and `find_period_ended` return cursor-paged rows ordered by `(period_end,
 peer_pubkey)`.
 
 Postgres and LMDB return the same rows, ordering and state transitions. On
-Postgres `settle_invoice` runs in a serializable transaction with a locked seller
-row and retries SQLSTATE 40001 a bounded number of times, so two overlapping
-settlements of the same invoice resolve to one `Applied` and one `Duplicate`
-rather than failing a callback. On LMDB the operator read and ledger writes work
-without an external database; the writer itself is initialized through the store
-open, and `lock_by_peer` remains unimplemented because LMDB has no transaction
-spanning separate calls (see `docs/rewrite/decisions/0011-lmdb-backend.md`).
+Postgres the backend-managed `PostgresBackend::settle_invoice` runs in a
+serializable transaction with a locked seller row and retries SQLSTATE 40001 a
+bounded number of times (three attempts), so two overlapping settlements of the
+same invoice resolve to one `Applied` and one `Duplicate` rather than failing a
+callback; if all attempts fail a serialization conflict, it returns the error and
+the caller must retry. The caller-managed `PostgresTransaction::settle_invoice`
+does not retry at all: a serialization conflict returns an error and the caller
+must retry the whole caller-managed transaction. On LMDB the operator read and
+ledger writes work without an external database; the writer itself is initialized
+through the store open, and `lock_by_peer` remains unimplemented because LMDB has
+no transaction spanning separate calls (see
+`docs/rewrite/decisions/0011-lmdb-backend.md`).
 
 ### Migration compatibility
 

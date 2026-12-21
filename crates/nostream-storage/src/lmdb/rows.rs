@@ -96,13 +96,19 @@ where
     })
 }
 
-/// Encodes a `peering_payments` row at the version that makes older writers refuse it.
+/// Encodes a `peering_payments` row.
+///
+/// A row carrying settlement history uses format version 2 so an older writer refuses it
+/// before saving a replacement without history. A row with empty history keeps version 1:
+/// there is no history to lose if an older writer rewrites it, and older readers can still
+/// inspect it.
 pub(crate) fn encode_peering_payment(payment: &PeeringPayment) -> Result<Vec<u8>, StorageError> {
-    encode_versioned(
-        "peering_payments",
-        PEERING_PAYMENT_ROW_FORMAT_VERSION,
-        payment,
-    )
+    let version = if payment.settled_invoice_ids.is_empty() {
+        ROW_FORMAT_VERSION
+    } else {
+        PEERING_PAYMENT_ROW_FORMAT_VERSION
+    };
+    encode_versioned("peering_payments", version, payment)
 }
 
 /// Decodes a `peering_payments` row, reading the version-1 rows written before settlement
@@ -294,6 +300,21 @@ mod tests {
             }
             other => panic!("expected InvalidRow, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_empty_history_peering_payment_stays_version_1_for_older_readers() {
+        let row = payment(Vec::new());
+        let value = encode_peering_payment(&row).expect("an encoded peering payment");
+        assert_eq!(
+            value[0], ROW_FORMAT_VERSION,
+            "a row with no history does not need version 2"
+        );
+        assert_eq!(
+            decode::<PeeringPayment>("peering_payments", &value)
+                .expect("the version-1 decoder reads an empty-history row"),
+            row
+        );
     }
 
     #[test]

@@ -395,6 +395,69 @@ async fn check_schema_refuses_a_pre_settlement_history_database_until_it_is_migr
     source.master().close().await;
 }
 
+/// `check_schema` must inspect the relation the unqualified copy statement resolves through
+/// `search_path`, not any schema listed in `search_path` that happens to carry the column.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; the Rust Checks job sets it"]
+async fn check_schema_inspects_the_search_path_resolved_relation() {
+    let source = scratch().await;
+    source
+        .master()
+        .execute("CREATE SCHEMA old_schema")
+        .await
+        .expect("the shadowing schema is created");
+    source
+        .master()
+        .execute(
+            "CREATE TABLE old_schema.peering_payments ( \
+                 peer_pubkey bytea NOT NULL, direction text NOT NULL)",
+        )
+        .await
+        .expect("the older peering_payments table is created");
+    source
+        .master()
+        .execute(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {DATABASE} SET search_path TO old_schema, public"
+        )))
+        .await
+        .expect("the database search_path puts old_schema first");
+    source.master().close().await;
+
+    let source = PostgresBackend::connect(&with_database(&admin_url(), DATABASE))
+        .await
+        .expect("the scratch database reconnects");
+    let error = MigrationSource::check_schema(&source)
+        .await
+        .expect_err("old_schema.peering_payments lacks the column even though public has it");
+    match error {
+        StorageError::OutdatedSource { missing } => assert_eq!(
+            missing, "peering_payments.settled_invoice_ids",
+            "the refusal names the missing column"
+        ),
+        other => panic!("expected an outdated-source refusal, got {other:?}"),
+    }
+
+    // Removing the shadowing table resolves the unqualified name to public.peering_payments,
+    // which has the column and must be accepted.
+    source
+        .master()
+        .execute("DROP TABLE old_schema.peering_payments")
+        .await
+        .expect("the shadowing table drops");
+    MigrationSource::check_schema(&source)
+        .await
+        .expect("the resolved public table has the column");
+    source
+        .master()
+        .execute(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {DATABASE} RESET search_path"
+        )))
+        .await
+        .expect("the database search_path resets");
+
+    source.master().close().await;
+}
+
 /// The manifest's `source_rows` is this number, so the source's own count must match the
 /// `count(*)` the copy is compared against — one statement per table, asked through the seam.
 #[tokio::test]

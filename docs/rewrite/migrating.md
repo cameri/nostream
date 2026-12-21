@@ -352,11 +352,15 @@ The LMDB store is left where it is; it is a second copy and deleting it is not p
 rollback. What the Rust daemon then serves is the Postgres store as the rewrite reads it, which
 is the parity the storage targets measure — not the TypeScript relay's reading of it.
 
-**Rolling the binary back over a retained LMDB store.** Peering-payment LMDB values written by
-this build use row format version 2 (readable as version 1 by this build for rows that predate
-settlement history). An older binary accepts only version 1 and refuses a version-2 value
-before its `save` can rewrite the row without `settled_invoice_ids`, so binary rollback cannot
-silently drop settlement history and let a later head treat an older paid invoice as new. Rows
+**Rolling the binary back over a retained LMDB store.** Peering-payment LMDB values carrying
+settlement history use row format version 2; rows with empty history stay version 1, and this
+build reads both. An older binary accepts only version 1: it can still inspect empty-history
+rows, but refuses a version-2 value before its `save` can rewrite the row without
+`settled_invoice_ids`, so binary rollback cannot silently drop settlement history and let a
+later head treat an older paid invoice as new. Its seller-ledger `list` returns an error at the
+first version-2 row rather than skipping it, so use a current build for inspection/recovery
+when any history row exists instead of treating the older binary as a read-only fallback
+(#1609 tracks a dedicated compatible read-only inspector). Rows
 written before settlement history existed carry only `last_settled_invoice_id`; an invoice
 older than that displaced summary cannot be recovered from the store, so the replay guarantee
 covers history recorded after upgrade (and the legacy summary id). See ADR 0011 and `docs/PEERING.md`.

@@ -964,8 +964,10 @@ pub trait PeeringPaymentRepository: Send + Sync {
     /// the row unchanged, so a redelivered callback cannot extend the period twice even after
     /// a newer invoice has settled. Otherwise a still-running period extends from
     /// its existing `period_end` and a lapsed or first period starts at `settled_at`, ending at
-    /// `period_start + term_period_seconds`; the row becomes `active`, clears the open invoice
-    /// pointers, records the settlement and clears `last_error`. A payment below
+    /// `period_start + term_period_seconds`; the row becomes `active` (or stays
+    /// `renewal_pending` when an outstanding renewal pointer remains), clears only the open
+    /// invoice pointer naming the settled invoice, preserves pointers to other outstanding
+    /// invoices, records the settlement and clears `last_error`. A payment below
     /// `term_amount_msats` records `last_error` and returns
     /// [`PeeringSettlementOutcome::Underpaid`] without activating access.
     fn settle_invoice<'a>(
