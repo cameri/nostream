@@ -158,6 +158,12 @@ For #1538, the same scan already catches a grouped import inside a one-line bloc
 `std::fs::write` now rejects `use std::fs::*;` at the import, even without a call.
 `use std::*;` alone does not import `write`. With `use std::fs;` or `use std::fs as disk;`,
 the check reports the line naming `fs::write` or `disk::write` and permits `fs::read`.
+For #1581, a visible ancestor glob also resolves an unbound first segment of a qualified
+path: `use std::*;` makes `fs::write(p, b)` name `std::fs::write`, so that call fails on the
+call's own line while `use std::*;` alone and `fs::read(p)` stay permitted. The glob reaches
+blocks nested in its scope, not nested modules (which do not inherit their parent module's
+imports), and a named binding shadows the glob; a glob whose module path is itself an alias
+or another glob is followed to the candidate that names the denied path.
 Bindings apply throughout their block. A closer import, local type or module hides an
 outer import. Type parameters apply throughout the item, including its signature and
 `where` clause. An associated type such as `Self::Disk` leaves a bare `Disk` in scope.
@@ -173,8 +179,10 @@ that import no type or module. Renaming that macro to `disk` leaves `disk::write
 visible, while `use std as core;` makes `core::env` refer to the module. Other imports
 are assumed to bind a name in the type namespace unless known otherwise. An unrelated
 macro or function imported under the same name can therefore hide a module from the
-scan. Each file is its own root. The scan does not resolve re-exports across files or
-infer names from ancestor globs.
+scan. Each file is its own root. The scan does not resolve re-exports across files. Two
+ancestor-glob limits remain: a qualified path explicitly rooted at `self`, `super` or
+`crate` is not resolved through a visible glob, and a cfg branch where a shadowing named
+binding is inactive is not explored once a named binding exists in the scope.
 Capability checks still compare the expanded import itself, so an
 enumerated declaration can reject a bare crate import before the deny check runs.
 
