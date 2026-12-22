@@ -237,6 +237,28 @@ impl fmt::Display for FilterIssue {
     }
 }
 
+/// A failed filter-schema pass: the issues zod recorded, and whether an `invalid_type`
+/// finding aborted the schema (which a `z.union` branch reports as `Invalid input`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FilterFailure {
+    pub(crate) aborted: bool,
+    pub(crate) issues: Vec<FilterIssue>,
+}
+
+impl FilterFailure {
+    fn record(&mut self, path: &str, message: impl Into<String>) {
+        self.issues.push(FilterIssue {
+            path: path.to_owned(),
+            message: message.into(),
+        });
+    }
+
+    fn abort(&mut self, path: &str, message: impl Into<String>) {
+        self.aborted = true;
+        self.record(path, message);
+    }
+}
+
 /// Validates a raw filter document and builds the `Filter` (`filterSchema`,
 /// `src/schemas/filter-schema.ts:12-44`).
 ///
@@ -249,62 +271,83 @@ impl fmt::Display for FilterIssue {
 /// integer up to `u64::MAX` is carried exactly; the refused cell is an integer above
 /// `u64::MAX` or a float at or above `2^64`. Recorded in ADR 0002.
 pub fn validate_filter(value: &Value) -> Result<Filter, Vec<FilterIssue>> {
+    validate_filter_issues(value).map_err(|failure| failure.issues)
+}
+
+/// [`validate_filter`] keeping whether the schema aborted on an `invalid_type` finding, so
+/// the wire decoder can answer `Invalid input` as the capture's union does.
+pub(crate) fn validate_filter_issues(value: &Value) -> Result<Filter, FilterFailure> {
     let Some(object) = value.as_object() else {
-        return Err(vec![FilterIssue {
-            path: String::new(),
-            message: invalid_type("object", value),
-        }]);
+        return Err(FilterFailure {
+            aborted: true,
+            issues: vec![FilterIssue {
+                path: String::new(),
+                message: invalid_type("object", value),
+            }],
+        });
     };
 
-    let mut issues: Vec<FilterIssue> = Vec::new();
+    let mut failure = FilterFailure {
+        aborted: false,
+        issues: Vec::new(),
+    };
     let mut filter = Filter::default();
 
+    // Shape fields in the schema's declaration order (`filter-schema.ts:9-18`).
+    for key in KNOWN_FILTER_KEYS {
+        let Some(field) = object.get(key) else {
+            continue;
+        };
+
+        match key {
+            "ids" => filter.ids = validate_prefixes("ids", field, &mut failure),
+            "authors" => filter.authors = validate_prefixes("authors", field, &mut failure),
+            "kinds" => filter.kinds = validate_kinds("kinds", field, &mut failure),
+            "since" => filter.since = validate_timestamp("since", field, &mut failure),
+            "until" => filter.until = validate_timestamp("until", field, &mut failure),
+            "limit" => filter.limit = validate_limit("limit", field, &mut failure),
+            "search" => filter.search = validate_search("search", field, &mut failure),
+            _ => {}
+        }
+    }
+
+    // The catchall over keys the shape does not name, in document order.
     for (key, field) in object {
-        match key.as_str() {
-            "ids" => filter.ids = validate_prefixes("ids", field, &mut issues),
-            "authors" => filter.authors = validate_prefixes("authors", field, &mut issues),
-            "kinds" => filter.kinds = validate_kinds("kinds", field, &mut issues),
-            "since" => filter.since = validate_timestamp("since", field, &mut issues),
-            "until" => filter.until = validate_timestamp("until", field, &mut issues),
-            "limit" => filter.limit = validate_limit("limit", field, &mut issues),
-            "search" => filter.search = validate_search("search", field, &mut issues),
-            _ => {
-                if let Some(criteria) = validate_string_array(key, field, &mut issues) {
-                    filter.tags.insert(key.clone(), criteria);
+        if KNOWN_FILTER_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+
+        if let Some(criteria) = validate_string_array(key, field, &mut failure) {
+            filter.tags.insert(key.clone(), criteria);
+        }
+    }
+
+    // `superRefine`: unknown keys, then the NIP-12 geohash rule. Zod skips it when the
+    // object's parse aborted.
+    if !failure.aborted {
+        for (key, field) in object {
+            if !KNOWN_FILTER_KEYS.contains(&key.as_str()) && !is_generic_tag_query(key) {
+                failure.record(key, format!("Unknown key: {key}"));
+            }
+
+            if key == "#g"
+                && let Value::Array(criteria) = field
+            {
+                for (index, criterion) in criteria.iter().enumerate() {
+                    if let Value::String(text) = criterion
+                        && !is_geohash_filter_value(text)
+                    {
+                        failure.record(&format!("#g[{index}]"), "Invalid geohash filter");
+                    }
                 }
             }
         }
     }
 
-    // `superRefine`: unknown keys, then the NIP-12 geohash rule.
-    for (key, field) in object {
-        if !KNOWN_FILTER_KEYS.contains(&key.as_str()) && !is_generic_tag_query(key) {
-            issues.push(FilterIssue {
-                path: key.clone(),
-                message: format!("Unknown key: {key}"),
-            });
-        }
-
-        if key == "#g"
-            && let Value::Array(criteria) = field
-        {
-            for (index, criterion) in criteria.iter().enumerate() {
-                if let Value::String(text) = criterion
-                    && !is_geohash_filter_value(text)
-                {
-                    issues.push(FilterIssue {
-                        path: format!("#g[{index}]"),
-                        message: "Invalid geohash filter".to_owned(),
-                    });
-                }
-            }
-        }
-    }
-
-    if issues.is_empty() {
+    if failure.issues.is_empty() {
         Ok(filter)
     } else {
-        Err(issues)
+        Err(failure)
     }
 }
 
@@ -352,21 +395,10 @@ fn invalid_type(expected: &str, value: &Value) -> String {
     format!("Expected {expected}, received {received}")
 }
 
-fn issue(path: &str, message: impl Into<String>, issues: &mut Vec<FilterIssue>) {
-    issues.push(FilterIssue {
-        path: path.to_owned(),
-        message: message.into(),
-    });
-}
-
 /// `z.array(prefixSchema)`: lowercase hex prefixes of 4..=64 characters.
-fn validate_prefixes(
-    path: &str,
-    value: &Value,
-    issues: &mut Vec<FilterIssue>,
-) -> Option<Vec<String>> {
+fn validate_prefixes(path: &str, value: &Value, issues: &mut FilterFailure) -> Option<Vec<String>> {
     let Value::Array(items) = value else {
-        issue(path, invalid_type("array", value), issues);
+        issues.abort(path, invalid_type("array", value));
         return None;
     };
 
@@ -375,7 +407,7 @@ fn validate_prefixes(
     for (index, item) in items.iter().enumerate() {
         let element = format!("{path}[{index}]");
         let Value::String(text) = item else {
-            issue(&element, invalid_type("string", item), issues);
+            issues.abort(&element, invalid_type("string", item));
             continue;
         };
 
@@ -386,7 +418,7 @@ fn validate_prefixes(
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
         {
-            issue(&element, "Invalid", issues);
+            issues.record(&element, "Invalid");
             valid = false;
         }
 
@@ -395,20 +427,12 @@ fn validate_prefixes(
         let length = text.encode_utf16().count();
 
         if length < 4 {
-            issue(
-                &element,
-                "String must contain at least 4 character(s)",
-                issues,
-            );
+            issues.record(&element, "String must contain at least 4 character(s)");
             valid = false;
         }
 
         if length > 64 {
-            issue(
-                &element,
-                "String must contain at most 64 character(s)",
-                issues,
-            );
+            issues.record(&element, "String must contain at most 64 character(s)");
             valid = false;
         }
 
@@ -421,9 +445,9 @@ fn validate_prefixes(
 }
 
 /// `z.array(kindSchema)`: integers `>= 0`.
-fn validate_kinds(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> Option<Vec<Kind>> {
+fn validate_kinds(path: &str, value: &Value, issues: &mut FilterFailure) -> Option<Vec<Kind>> {
     let Value::Array(items) = value else {
-        issue(path, invalid_type("array", value), issues);
+        issues.abort(path, invalid_type("array", value));
         return None;
     };
 
@@ -432,23 +456,19 @@ fn validate_kinds(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> O
     for (index, item) in items.iter().enumerate() {
         let element = format!("{path}[{index}]");
         let Some(number) = item.as_f64() else {
-            issue(&element, invalid_type("number", item), issues);
+            issues.abort(&element, invalid_type("number", item));
             continue;
         };
 
         let mut valid = true;
 
         if number.fract() != 0.0 {
-            issue(&element, "Expected integer, received float", issues);
+            issues.record(&element, "Expected integer, received float");
             valid = false;
         }
 
         if number < 0.0 {
-            issue(
-                &element,
-                "Number must be greater than or equal to 0",
-                issues,
-            );
+            issues.record(&element, "Number must be greater than or equal to 0");
             valid = false;
         }
 
@@ -463,7 +483,7 @@ fn validate_kinds(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> O
         match item.as_u64() {
             Some(kind) => kinds.push(Kind(kind)),
             None if number >= U64_RANGE_END => {
-                issue(&element, KIND_DOES_NOT_FIT, issues);
+                issues.record(&element, KIND_DOES_NOT_FIT);
             }
             None => kinds.push(Kind(number as u64)),
         }
@@ -474,21 +494,21 @@ fn validate_kinds(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> O
 
 /// `createdAtSchema`: integers `>= 0` below `10^10` (`src/schemas/base-schema.ts:25-30`), the
 /// window `validation::CREATED_AT_LIMIT` holds for this check and the decoder's `created_at`.
-fn validate_timestamp(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> Option<i64> {
+fn validate_timestamp(path: &str, value: &Value, issues: &mut FilterFailure) -> Option<i64> {
     let Some(number) = value.as_f64() else {
-        issue(path, invalid_type("number", value), issues);
+        issues.abort(path, invalid_type("number", value));
         return None;
     };
 
     let mut valid = true;
 
     if number.fract() != 0.0 {
-        issue(path, "Expected integer, received float", issues);
+        issues.record(path, "Expected integer, received float");
         valid = false;
     }
 
     if number < 0.0 {
-        issue(path, "Number must be greater than or equal to 0", issues);
+        issues.record(path, "Number must be greater than or equal to 0");
         valid = false;
     }
 
@@ -496,7 +516,7 @@ fn validate_timestamp(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) 
     let in_range = safe_integer && (0.0..CREATED_AT_LIMIT as f64).contains(&number);
 
     if !in_range {
-        issue(path, "Invalid timestamp", issues);
+        issues.record(path, "Invalid timestamp");
         valid = false;
     }
 
@@ -505,21 +525,21 @@ fn validate_timestamp(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) 
 
 /// `z.number().int().min(0)` for `limit`, whose representability refusal is ADR 0002's
 /// (`docs/rewrite/decisions/0002-core-crypto-and-negentropy.md:125-136`).
-fn validate_limit(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> Option<u64> {
+fn validate_limit(path: &str, value: &Value, issues: &mut FilterFailure) -> Option<u64> {
     let Some(number) = value.as_f64() else {
-        issue(path, invalid_type("number", value), issues);
+        issues.abort(path, invalid_type("number", value));
         return None;
     };
 
     let mut valid = true;
 
     if number.fract() != 0.0 {
-        issue(path, "Expected integer, received float", issues);
+        issues.record(path, "Expected integer, received float");
         valid = false;
     }
 
     if number < 0.0 {
-        issue(path, "Number must be greater than or equal to 0", issues);
+        issues.record(path, "Number must be greater than or equal to 0");
         valid = false;
     }
 
@@ -532,7 +552,7 @@ fn validate_limit(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> O
     match value.as_u64() {
         Some(limit) => Some(limit),
         None if number >= U64_RANGE_END => {
-            issue(path, "limit does not fit in 64 bits", issues);
+            issues.record(path, "limit does not fit in 64 bits");
             None
         }
         None => Some(number as u64),
@@ -540,9 +560,9 @@ fn validate_limit(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> O
 }
 
 /// `z.string().min(1).max(1024)` for the NIP-50 query.
-fn validate_search(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> Option<String> {
+fn validate_search(path: &str, value: &Value, issues: &mut FilterFailure) -> Option<String> {
     let Value::String(text) = value else {
-        issue(path, invalid_type("string", value), issues);
+        issues.abort(path, invalid_type("string", value));
         return None;
     };
 
@@ -550,16 +570,12 @@ fn validate_search(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> 
     let mut valid = true;
 
     if length < 1 {
-        issue(path, "String must contain at least 1 character(s)", issues);
+        issues.record(path, "String must contain at least 1 character(s)");
         valid = false;
     }
 
     if length > 1024 {
-        issue(
-            path,
-            "String must contain at most 1024 character(s)",
-            issues,
-        );
+        issues.record(path, "String must contain at most 1024 character(s)");
         valid = false;
     }
 
@@ -570,10 +586,10 @@ fn validate_search(path: &str, value: &Value, issues: &mut Vec<FilterIssue>) -> 
 fn validate_string_array(
     path: &str,
     value: &Value,
-    issues: &mut Vec<FilterIssue>,
+    issues: &mut FilterFailure,
 ) -> Option<Vec<String>> {
     let Value::Array(items) = value else {
-        issue(path, invalid_type("array", value), issues);
+        issues.abort(path, invalid_type("array", value));
         return None;
     };
 
@@ -582,16 +598,12 @@ fn validate_string_array(
     for (index, item) in items.iter().enumerate() {
         let element = format!("{path}[{index}]");
         let Value::String(text) = item else {
-            issue(&element, invalid_type("string", item), issues);
+            issues.abort(&element, invalid_type("string", item));
             continue;
         };
 
         if text.encode_utf16().count() > 1024 {
-            issue(
-                &element,
-                "String must contain at most 1024 character(s)",
-                issues,
-            );
+            issues.record(&element, "String must contain at most 1024 character(s)");
             continue;
         }
 
