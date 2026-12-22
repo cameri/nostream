@@ -31,7 +31,7 @@ and the value is empty, as every other index database's is
 contiguous byte range in id order, seekable as `term ‖ 0x00 .. term ‖ 0x00 ‖ 0xff×32`, and the
 order the range is walked in is stable.
 
-The index is maintained by `write_event` and `hard_delete` (`lmdb/events.rs:248`, `:298`), the only
+The index is maintained by `write_event` and `hard_delete` in `lmdb/events/write.rs`, the only
 two functions that add or remove an `events` row, so `create`, `upsert`/`upsert_many` (which
 hard-deletes the superseded row and writes the new one in one transaction) and
 `delete_expired_and_retained` all reach it; a soft delete rewrites the value and leaves the terms,
