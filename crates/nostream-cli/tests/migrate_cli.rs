@@ -3822,3 +3822,30 @@ fn a_0755_store_child_under_a_0755_target_is_refused_before_contacting_the_sourc
         "{no_manifest_stdout:?}"
     );
 }
+
+#[test]
+#[ignore = "connects to RFC 5737 TEST-NET-1 black-holed host (192.0.2.1) for ~10s; run with --ignored"]
+fn the_migration_connect_cap_bounds_a_black_holed_host() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let started = std::time::Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["migrate", "pg-to-lmdb", "--target"])
+        .arg(directory.path())
+        .env_clear()
+        .env("DB_URI", "postgres://192.0.2.1:5432/nostream")
+        .env("DB_ACQUIRE_CONNECTION_TIMEOUT", "60000")
+        .output()
+        .expect("the binary runs");
+    let elapsed = started.elapsed();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        elapsed < Duration::from_secs(25),
+        "connect cap must fail in under 25s rather than waiting 60s, took {elapsed:?}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("did not answer within the connect budget"),
+        "expected connect budget timeout on stderr, got: {stderr}"
+    );
+}
