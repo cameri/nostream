@@ -97,7 +97,9 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli) {
+    let outcome = run(cli);
+    telemetry::flush();
+    match outcome {
         Ok(code) => code,
         Err(DaemonError::InvalidSettings { count }) => {
             eprintln!("settings invalid: {count} issues");
