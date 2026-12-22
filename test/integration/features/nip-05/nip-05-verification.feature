@@ -33,14 +33,14 @@ Feature: NIP-05 verification over TLS
     And a CONNECT proxy that accepts every tunnel is set as HTTPS_PROXY
     When the relay verifies "alice@nip05.test" for the pubkey the name points at
     Then the NIP-05 outcome is "verified"
-    And the proxy was asked for a tunnel to "11.0.0.5:443" only
+    And the proxy was asked for a tunnel to "nip05.test" by its address only
 
   Scenario Outline: pin reports an error when the proxy <behaviour>
     Given nip05.proxy is "pin"
     And a CONNECT proxy that <behaviour> is set as HTTPS_PROXY
     When the relay verifies "alice@nip05.test" for the pubkey the name points at
     Then the NIP-05 outcome is "error"
-    And the proxy was asked for a tunnel to "11.0.0.5:443" only
+    And the proxy was asked for a tunnel to "nip05.test" by its address only
 
     Examples:
       | behaviour                    |

@@ -1,5 +1,6 @@
 import { After, Given, Then, When } from '@cucumber/cucumber'
 import chai from 'chai'
+import { lookup } from 'dns/promises'
 import { Settings } from '../../../../src/@types/settings'
 import { Nip05VerificationOutcome, verifyNip05Identifier } from '../../../../src/utils/nip05'
 import { SettingsStatic } from '../../../../src/utils/settings'
@@ -111,6 +112,8 @@ Then('the proxy was not asked for any tunnel', () => {
   expect(proxy?.targets).to.deep.equal([])
 })
 
-Then('the proxy was asked for a tunnel to {string} only', (target: string) => {
-  expect(proxy?.targets).to.deep.equal([target])
+// The address Docker gave the host, read here so the scenarios do not depend on the subnet's numbering.
+Then('the proxy was asked for a tunnel to {string} by its address only', async (host: string) => {
+  const { address } = await lookup(host, { family: 4 })
+  expect(proxy?.targets).to.deep.equal([`${address}:443`])
 })
