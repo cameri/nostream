@@ -137,10 +137,17 @@ largest accepted `f64` is `2^64 - 2048` (`18446744073709549568`). `1e19` and
 
 Length bounds count **UTF-16 code units**, as zod's `.min()`/`.max()` do through
 `String.prototype.length`: `text.encode_utf16().count()`, not `chars().count()`. An astral
-character is two units, so 600 emoji are 1200 units and are rejected by both paths. The
-`Unknown key` second pass also runs over every key, including one whose value already failed
-the catchall type check, where zod's `superRefine` only sees parsed keys: the Rust output can
-be a superset of zod's on a document that is invalid either way, never on a valid one.
+character is two units, so 600 emoji are 1200 units and are rejected by both paths.
+
+The filter schema's `superRefine` runs only when the object parse did not abort, as it does
+in zod: an `invalid_type` finding in a shape field or the catchall skips the `Unknown key`
+and geohash passes, so `validate_filter({"unknown":1})` reports the single
+`unknown: Expected array, received number` issue zod reports. Issue counts now match zod's
+on documents both reject, apart from the `u64` representability refusals above (which can
+add one issue to a document zod rejects for another reason); a JSON `__proto__` key is also
+an ordinary extra key here, while zod drops it from the parsed object before `superRefine`.
+Ordering across multiple catchall keys follows `serde_json::Map`'s key order, not document
+order.
 
 A `REQ` or `COUNT` subscription id is counted in UTF-16 code units too, at both of its bounds:
 the frame schema's 256 (`src/schemas/message-schema.ts:11`, `:34`) and `maxSubscriptionIdLength`
@@ -224,9 +231,9 @@ envelope with the subscription id — `nostream-relay`'s Phase 2.
 - **If a signing path must preserve a caller-supplied author** — NIP-26 delegation, or a relay
   signing for another author — add a second function. `sign_event` overwrites `pubkey` by
   design, and weakening it would restore the silently invalid event round 2 removed.
-- **If a surface treats Rust issue counts as normative**, revisit the `Unknown key` superset
-  above: `validate_filter` can report one issue more than zod on a document that is invalid
-  either way, so a count-for-count comparison of that surface is not the right oracle.
+- **If a surface treats Rust issue counts as normative**, the old `Unknown key` superset is
+  gone (an abort skips `superRefine` in both); compare against the remaining `u64`
+  representability refusals and the `__proto__` key noted above.
 - **If NIP-40 retention is ever measured against the capture** on non-decimal `expiration`
   tag values, `expiration::js_number` is the seam that already covers `0x`/`0o`/`0b`,
   trimmed and exponential forms; extend it there rather than in the tag walk.
