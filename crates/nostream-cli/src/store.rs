@@ -8,6 +8,7 @@
 //! `DB_URI` winning when both are set (`src/database/client.ts`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use nostream_config::Settings;
@@ -15,7 +16,7 @@ use nostream_core::EventStoreBackend;
 use nostream_storage::repositories::{
     EventRepository, InviteCodeRepository, InvoiceRepository, UserRepository,
 };
-use nostream_storage::{LmdbBackend, Repositories, StorageError, backend};
+use nostream_storage::{Repositories, StorageError, backend};
 
 use crate::env_file::Environment;
 use crate::error::CliError;
@@ -83,30 +84,18 @@ pub async fn open(
     data_dir: Option<&Path>,
     env: &Environment,
 ) -> Result<Opened, CliError> {
-    match selected_backend(settings) {
-        EventStoreBackend::Lmdb => {
-            let Some(root) = data_dir else {
-                return Err(CliError::command(
-                    "the lmdb backend needs --data-dir <path>",
-                ));
-            };
-            let store = LmdbBackend::open(root)
-                .await
-                .map_err(|error| storage_error(&error))?;
-            Ok(Opened(Repositories::over(store)))
-        }
-        EventStoreBackend::Postgres => {
-            if !postgres_configured(env) {
-                return Err(CliError::command(
-                    "PostgreSQL is not configured (set DB_URI or DB_HOST)",
-                ));
-            }
-            let store = nostream_storage::PostgresBackend::from_lookup(&|key: &str| env.get(key))
-                .await
-                .map_err(|error| storage_error(&error))?;
-            Ok(Opened(Repositories::over(store)))
-        }
+    let backend = selected_backend(settings);
+    if matches!(backend, EventStoreBackend::Postgres) && !postgres_configured(env) {
+        return Err(CliError::command(
+            "PostgreSQL is not configured (set DB_URI or DB_HOST)",
+        ));
     }
+
+    let settings = Arc::new(settings.clone());
+    Repositories::open(backend, &settings, data_dir, &|key: &str| env.get(key))
+        .await
+        .map(Opened)
+        .map_err(|error| storage_error(&error))
 }
 
 /// Opens the store, but gives up after `budget` — the shape `info` needs, where an unreachable
@@ -162,5 +151,79 @@ mod tests {
             ("DB_PORT", "5432"),
             ("DB_USER", "postgres"),
         ])));
+    }
+
+    #[tokio::test]
+    async fn the_opener_applies_the_nip50_gate() {
+        use nostream_core::{Event, EventId, Filter, Kind, Pubkey, Signature};
+        use nostream_storage::repositories::{EventRecord, collect_records};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let config_dir = root.path().join("config");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        std::fs::write(
+            config_dir.join("settings.yaml"),
+            "eventStore:\n  backend: lmdb\nnip50:\n  enabled: true\n",
+        )
+        .expect("write settings");
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let paths = crate::config::resolve_paths(&repo_root, Some(&config_dir), &environment(&[]));
+        let settings = crate::config::effective_settings(&paths).expect("load settings");
+
+        let data_dir = root.path().join("data");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+
+        let opened = open(&settings, Some(&data_dir), &environment(&[]))
+            .await
+            .expect("the store opens");
+
+        let mut matching = Event {
+            id: EventId::from_byte_array([0; 32]),
+            pubkey: Pubkey::from_byte_array([0; 32]),
+            created_at: 1_700_000_000,
+            kind: Kind(1),
+            tags: Vec::new(),
+            content: "lightning invoice settled".to_owned(),
+            sig: Signature::from_byte_array([0; 64]),
+        };
+        nostream_core::crypto::sign_event(&[1; 32], &mut matching).expect("sign matching");
+
+        let mut other = Event {
+            id: EventId::from_byte_array([0; 32]),
+            pubkey: Pubkey::from_byte_array([0; 32]),
+            created_at: 1_700_000_001,
+            kind: Kind(1),
+            tags: Vec::new(),
+            content: "ordinary note without target word".to_owned(),
+            sig: Signature::from_byte_array([0; 64]),
+        };
+        nostream_core::crypto::sign_event(&[2; 32], &mut other).expect("sign other");
+
+        opened
+            .events()
+            .create(&EventRecord::from_event(&matching))
+            .await
+            .expect("store matching");
+        opened
+            .events()
+            .create(&EventRecord::from_event(&other))
+            .await
+            .expect("store other");
+
+        let filters = [Filter {
+            search: Some("lightning".to_owned()),
+            ..Filter::default()
+        }];
+        let stream = opened
+            .events()
+            .find_by_filters(&filters)
+            .await
+            .expect("search stream opens");
+        let found = collect_records(stream)
+            .await
+            .expect("search query succeeds");
+
+        assert_eq!(found.len(), 1, "only the NIP-50 match must be returned");
+        assert_eq!(found[0].event.id, matching.id);
     }
 }
