@@ -48,6 +48,33 @@ fn frame_document(event: &Event) -> String {
     serde_json::to_string(event).unwrap()
 }
 
+/// The `event()` document with one field replaced, or removed when `value` is `None`.
+fn event_with(field: &str, value: Option<serde_json::Value>) -> String {
+    let mut document = serde_json::to_value(event()).unwrap();
+
+    match value {
+        Some(value) => document[field] = value,
+        None => {
+            document.as_object_mut().unwrap().remove(field);
+        }
+    }
+
+    document.to_string()
+}
+
+/// The validation detail `decode` reports for one frame.
+fn captured_detail(frame: &str) -> String {
+    let error = decode(frame).unwrap_err();
+
+    assert!(
+        matches!(&error, WireError::Validation(_)),
+        "{frame}: {error:?}"
+    );
+    let detail = error.detail().to_owned();
+    assert_eq!(error.notice(), format!("invalid: {detail}"), "{frame}");
+    detail
+}
+
 /// The `event()` payload with `created_at` respelled. `serde_json` writes `1700000000.0` for
 /// the value but never `1.7e9`, and the measured row is the spelling, so the number is
 /// substituted as raw JSON text.
@@ -282,40 +309,191 @@ fn decode_accepts_the_five_client_kinds() {
 
 #[test]
 fn decode_reports_the_capture_notice_strings() {
-    for (frame, detail) in [
-        (r#"["NEG-OPEN","sub1",{}]"#, "Invalid input"),
-        (r#"["FOO"]"#, "Invalid input"),
-        (r#"{"kind":1}"#, "Invalid input"),
+    let event_frame = |field: &str, value: Option<serde_json::Value>| {
+        format!(r#"["EVENT",{}]"#, event_with(field, value))
+    };
+
+    let rows = [
+        (r#"["NEG-OPEN","sub1",{}]"#.to_owned(), "Invalid input"),
+        (r#"["FOO"]"#.to_owned(), "Invalid input"),
+        (r#"{"kind":1}"#.to_owned(), "Invalid input"),
         (
-            r#"["REQ","s1"]"#,
+            r#"["REQ","s1"]"#.to_owned(),
             "REQ message must contain at least one filter",
         ),
         (
-            r#"["COUNT","c1"]"#,
+            r#"["REQ",""]"#.to_owned(),
+            "String must contain at least 1 character(s)",
+        ),
+        (
+            r#"["REQ","",{"kinds":[1]}]"#.to_owned(),
+            "String must contain at least 1 character(s)",
+        ),
+        (
+            r#"["COUNT","c1"]"#.to_owned(),
             "COUNT message must contain at least one filter",
         ),
         (
-            r#"["REQ","s1",{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]}]"#,
+            r#"["REQ","s1",{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]}]"#.to_owned(),
             "REQ message must contain at most 12 elements",
         ),
         (
-            r#"["COUNT","c1",{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]}]"#,
+            r#"["COUNT","c1",{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]},{"kinds":[1]}]"#.to_owned(),
             "COUNT message must contain at most 12 elements",
         ),
         (
-            r#"["REQ","s1",{"unknown":1}]"#,
-            "Expected array, received number",
+            r#"["REQ","s1",{"limit":-1}]"#.to_owned(),
+            "Number must be greater than or equal to 0",
         ),
-        (r#"["REQ","s1",{"unknown":["x"]}]"#, "Unknown key: unknown"),
         (
-            r#"["REQ","s1",{"kinds":[[1,2]]}]"#,
-            "Expected number, received array",
+            r#"["REQ","s1",{"unknown":["x"]}]"#.to_owned(),
+            "Unknown key: unknown",
         ),
-    ] {
-        let error = decode(frame).unwrap_err();
+        (
+            r#"["CLOSE","","junk"]"#.to_owned(),
+            "Array must contain at most 2 element(s)",
+        ),
+        (
+            format!(r#"["EVENT",{},"junk"]"#, event_kind_spelled_as("1.5")),
+            "Array must contain at most 2 element(s)",
+        ),
+        // Aborted union branches: any invalid_type finding answers Invalid input.
+        (
+            r#"["REQ","s1",{"unknown":1}]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["REQ","s1",{"kinds":[[1,2]]}]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["REQ","s1",{"ids":5}]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["REQ","s1",{"limit":"x"}]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["REQ","s1",{"search":1}]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r##"["REQ","s1",{"#e":5}]"##.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r##"["REQ","s1",{"#e":[5]}]"##.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["REQ","s1",{"kinds":[1]},"junk"]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["REQ","s1",null]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["REQ",42,{"kinds":[1]}]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["COUNT","c1",5]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["CLOSE",42]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["CLOSE",42,"junk"]"#.to_owned(),
+            "Invalid input",
+        ),
+        (
+            r#"["CLOSE","c1","junk"]"#.to_owned(),
+            "Array must contain at most 2 element(s)",
+        ),
+        (r#"["EVENT",5]"#.to_owned(), "Invalid input"),
+        (
+            event_frame("created_at", Some(json!("1700000000"))),
+            "Invalid input",
+        ),
+        (
+            event_frame("created_at", Some(json!(null))),
+            "Invalid input",
+        ),
+        (
+            event_frame("content", Some(json!(5))),
+            "Invalid input",
+        ),
+        (event_frame("sig", None), "Invalid input"),
+        (
+            event_frame("tags", Some(json!({}))),
+            "Invalid input",
+        ),
+        (event_frame("id", None), "Invalid input"),
+        (event_frame("pubkey", None), "Invalid input"),
+        (event_frame("created_at", None), "Invalid input"),
+        (event_frame("kind", None), "Invalid input"),
+        (event_frame("tags", None), "Invalid input"),
+        (event_frame("content", None), "Invalid input"),
+        (
+            event_frame("tags", Some(json!(["x"]))),
+            "Invalid input",
+        ),
+        (
+            event_frame("tags", Some(json!([["e", 5]]))),
+            "Invalid input",
+        ),
+        (
+            event_frame("tags", Some(json!([[]]))),
+            "Invalid input",
+        ),
+        (
+            format!(
+                r#"["EVENT",{},"junk"]"#,
+                event_with("content", Some(json!(5)))
+            ),
+            "Invalid input",
+        ),
+        // Recorded constraints keep the schema's own message.
+        (
+            event_frame("id", Some(json!("F".repeat(64)))),
+            "Invalid",
+        ),
+        (
+            event_frame("id", Some(json!("f".repeat(63)))),
+            "String must contain exactly 64 character(s)",
+        ),
+        (
+            event_frame("created_at", Some(json!(-1))),
+            "Number must be greater than or equal to 0",
+        ),
+        (
+            event_frame("kind", Some(json!(1.5))),
+            "Expected integer, received float",
+        ),
+        (
+            event_frame("extra", Some(json!(true))),
+            "Unrecognized key(s) in object: 'extra'",
+        ),
+        (
+            event_frame("tags", Some(json!([["", "x"]]))),
+            "String must contain at least 1 character(s)",
+        ),
+        (
+            event_frame("tags", Some(json!([["g", "abc"]]))),
+            "Invalid geohash",
+        ),
+        (
+            event_frame("kind", Some(json!(7))),
+            "Reaction event (kind 7) must have at least one e or a tag",
+        ),
+    ];
 
-        assert_eq!(error, WireError::Validation(detail.to_owned()), "{frame}");
-        assert_eq!(error.notice(), format!("invalid: {detail}"));
+    for (frame, detail) in rows {
+        assert_eq!(captured_detail(&frame), detail, "{frame}");
     }
 }
 
@@ -649,8 +827,9 @@ fn decode_refuses_an_over_long_fixed_arity_frame() {
         );
     }
 
-    // The lower bound is already right on all three verbs, and an element check still
-    // answers before the length check, which is what the capture's aborted union does.
+    // The lower bound is already right on all three verbs; an element that aborts answers
+    // `Invalid input` before the length check, while a recorded element constraint comes
+    // after the tuple's `too_big` issue.
     for (frame, detail) in [
         (r#"["EVENT"]"#, "Invalid input"),
         (r#"["CLOSE"]"#, "Invalid input"),
@@ -668,10 +847,7 @@ fn decode_refuses_an_over_long_fixed_arity_frame() {
             r#"["COUNT","c1"]"#,
             "COUNT message must contain at least one filter",
         ),
-        (
-            r#"["REQ","s1",{"kinds":[1]},"junk"]"#,
-            "Expected object, received string",
-        ),
+        (r#"["REQ","s1",{"kinds":[1]},"junk"]"#, "Invalid input"),
     ] {
         assert_eq!(
             decode(frame).unwrap_err(),
