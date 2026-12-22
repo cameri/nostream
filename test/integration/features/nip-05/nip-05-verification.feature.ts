@@ -3,7 +3,7 @@ import chai from 'chai'
 import { Settings } from '../../../../src/@types/settings'
 import { Nip05VerificationOutcome, verifyNip05Identifier } from '../../../../src/utils/nip05'
 import { SettingsStatic } from '../../../../src/utils/settings'
-import { ConnectProxy } from '../support/connect-proxy'
+import { ConnectProxy, ConnectProxyBehaviour } from '../support/connect-proxy'
 
 const { expect } = chai
 
@@ -76,10 +76,23 @@ Given('HTTPS_PROXY is not set', () => {
   clearProxyVariables()
 })
 
-Given('a CONNECT proxy that accepts every tunnel is set as HTTPS_PROXY', async () => {
+const BEHAVIOURS: Record<string, ConnectProxyBehaviour> = {
+  'accepts every tunnel': 'accept',
+  'answers 403 Forbidden': 'forbidden',
+  'answers 502 Bad Gateway': 'bad-gateway',
+  'closes the connection': 'close',
+}
+
+Given('a CONNECT proxy that {} is set as HTTPS_PROXY', async (behaviour: string) => {
+  expect(BEHAVIOURS, behaviour).to.have.property(behaviour)
   clearProxyVariables()
-  proxy = await ConnectProxy.start('accept')
+  proxy = await ConnectProxy.start(BEHAVIOURS[behaviour])
   process.env.HTTPS_PROXY = proxy.url
+})
+
+Given('HTTPS_PROXY points at a port nothing listens on', async () => {
+  clearProxyVariables()
+  process.env.HTTPS_PROXY = await ConnectProxy.unreachableUrl()
 })
 
 When('the relay verifies {string} for the pubkey the name points at', async (identifier: string) => {
@@ -96,4 +109,8 @@ Then('the NIP-05 outcome is {string}', (status: string) => {
 
 Then('the proxy was not asked for any tunnel', () => {
   expect(proxy?.targets).to.deep.equal([])
+})
+
+Then('the proxy was asked for a tunnel to {string} only', (target: string) => {
+  expect(proxy?.targets).to.deep.equal([target])
 })
