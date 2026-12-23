@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use nostream_core::{Clock, SystemClock};
 use nostream_services::process::{CapturedResult, SpawnFailure};
 
 use crate::bootstrap::project_path;
@@ -48,10 +49,7 @@ pub async fn run_compose(
 /// The name carries the process id and the millisecond clock, exactly as the capture's does, so
 /// two starts in one second cannot share a file.
 pub fn create_port_override(port: u16) -> Result<PathBuf, CliError> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis())
-        .unwrap_or(0);
+    let millis = SystemClock.now_ms();
     let file = std::env::temp_dir().join(format!(
         "nostream-port-override-{}-{millis}.yml",
         std::process::id()

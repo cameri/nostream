@@ -765,14 +765,12 @@ impl AdminState {
         Ok(entry)
     }
 
-    /// The clock's current time in whole seconds (`Math.floor(Date.now() / 1000)`).
+    /// The clock's current instant, at the millisecond resolution `Clock` exposes.
     pub fn now_utc(&self) -> chrono::DateTime<chrono::Utc> {
-        let now_ms = self.clock.now_ms();
-        chrono::DateTime::<chrono::Utc>::from_timestamp(
-            i64::try_from(now_ms / 1000).unwrap_or(i64::MAX),
-            u32::try_from((now_ms % 1000) * 1_000_000).unwrap_or(0),
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX),
         )
-        .unwrap_or_else(chrono::Utc::now)
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
     }
 
     /// Writes the user settings document, copying the previous file into the backups
@@ -1183,6 +1181,42 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use nostream_core::clock::TestClock;
+    use nostream_services::ReqwestClient;
+
+    #[test]
+    fn now_utc_is_clock_derived_and_deterministic_out_of_range() {
+        let client = Arc::new(ReqwestClient::new().expect("an HTTP client"));
+        let http: Arc<dyn HttpClient> = client.clone();
+        let fetch: Arc<dyn Nip05Fetch> = client;
+        let config = |clock: Arc<dyn Clock>| AdminStateConfig {
+            paths: SettingsPaths::from_config_dir(Path::new("."), Path::new(".")),
+            resources_root: PathBuf::from("."),
+            secret: None,
+            stores: Arc::new(nostream_services::unavailable::stores()),
+            http: Arc::clone(&http),
+            fetch: Arc::clone(&fetch),
+            limiter: None,
+            login_verifier: None,
+            clock,
+            grafana: GrafanaSettings::default(),
+            metrics_interval: Duration::from_secs(1),
+            worker_type: "worker".to_owned(),
+            worker_index: None,
+            worker_count_override: None,
+            password_override: None,
+            metrics: None,
+        };
+
+        let state = AdminState::new(config(Arc::new(TestClock::new(1_700_000_000_123))));
+        assert_eq!(
+            state.now_utc(),
+            chrono::DateTime::from_timestamp_millis(1_700_000_000_123).expect("a date")
+        );
+
+        let out_of_range = AdminState::new(config(Arc::new(TestClock::new(u64::MAX))));
+        assert_eq!(out_of_range.now_utc(), chrono::DateTime::UNIX_EPOCH);
+    }
 
     #[test]
     fn a_failed_count_still_separates_a_regular_file() {

@@ -15,8 +15,7 @@
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use chrono::Utc;
-use nostream_core::Kind;
+use nostream_core::{Clock, Kind, SystemClock};
 use nostream_storage::repositories::EventCleanCriteria;
 
 use crate::app::Context;
@@ -260,7 +259,7 @@ async fn clean(context: &Context, options: &CleanDbOptions) -> Result<CommandOut
         &context.env,
     ))
     .map_err(|error| CliError::command(error.to_string()))?;
-    let criteria = options.criteria(Utc::now().timestamp());
+    let criteria = options.criteria(SystemClock.now_secs());
     let opened = store::open(&settings, options.data_dir.as_deref(), &context.env)
         .await
         .map_err(|error| CliError::command(error.to_string()))?;

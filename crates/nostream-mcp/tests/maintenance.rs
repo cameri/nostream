@@ -9,9 +9,9 @@
 //! | `maintenance_last_run_is_null_before_a_run_and_the_record_after_one` | `{"run": null}` on a fresh process, and the run's own object after one |
 //! | `a_read_only_document_reads_the_record_and_is_refused_the_run` | a `Requires::Read` document reads the record, is denied the run, and the denial purges nothing |
 //!
-//! The store's purge reads `Utc::now().timestamp()` (`crates/nostream-storage/src/lmdb/mod.rs`),
-//! not the harness clock, so the rows are seeded relative to wall time while the record's stamp
-//! is the fixture clock's `NOW_MS`.
+//! The store's purge reads the backend clock (`crates/nostream-storage/src/lmdb/mod.rs`); this
+//! harness leaves the default `SystemClock` in place, not the fixture clock, so the rows are
+//! seeded relative to wall time while the record's stamp is the fixture clock's `NOW_MS`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

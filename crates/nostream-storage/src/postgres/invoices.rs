@@ -33,11 +33,14 @@ where
 
 /// `upsert`: inserts the row, or updates only `status` and `updated_at` — the capture's
 /// merge list, which never carries `amount_paid` or `confirmed_at`.
-pub(crate) async fn upsert<'e, E>(executor: E, invoice: &Invoice) -> Result<u64, StorageError>
+pub(crate) async fn upsert<'e, E>(
+    executor: E,
+    invoice: &Invoice,
+    now: DateTime<Utc>,
+) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let id_slot = args.push(Arg::Text(invoice.id.clone()));
     let pubkey_slot = args.push(Arg::Bytes(invoice.pubkey.as_bytes().to_vec()));
@@ -87,6 +90,7 @@ pub(crate) async fn update_status<'e, E>(
     executor: E,
     id: &str,
     status: InvoiceStatus,
+    now: DateTime<Utc>,
 ) -> Result<Option<Invoice>, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
@@ -94,7 +98,7 @@ where
     let mut args = Args::default();
     let id_slot = args.push(Arg::Text(id.to_owned()));
     let status_slot = args.push(Arg::Text(status.as_str().to_owned()));
-    let updated_slot = args.push(Arg::Timestamp(Utc::now()));
+    let updated_slot = args.push(Arg::Timestamp(now));
     let sql = format!(
         "UPDATE invoices SET status = {status_slot}, updated_at = {updated_slot} \
          WHERE id = {id_slot} RETURNING {INVOICE_COLUMNS}"
