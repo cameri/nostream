@@ -20,16 +20,11 @@ use super::metadata::{DVM_COLUMNS, INVITE_COLUMNS, NIP05_COLUMNS, REPORT_COLUMNS
 use super::notifications::{DELIVERY_LOG_COLUMNS, OUTBOX_COLUMNS};
 use super::peering_payments::PEERING_PAYMENT_COLUMNS;
 use super::sql::EVENT_COLUMNS;
+use super::users::USER_COLUMNS;
 use super::{Arg, Args, EventQuery, PostgresBackend, rows};
 use crate::error::StorageError;
 use crate::migration::{MigratedTable, MigratedUser, MigrationRow, MigrationSource};
 use crate::repositories::StorageFuture;
-
-/// `users` columns: [`super::users::find_by_pubkey`]'s list plus `tos_accepted_at`, which the
-/// seam's [`crate::repositories::User`] omits and a migration still has to carry.
-const USER_COLUMNS: &str = "pubkey, COALESCE(is_admitted, false) AS is_admitted, \
-COALESCE(is_vanished, false) AS is_vanished, COALESCE(balance, 0) AS balance, created_at, \
-updated_at, tos_accepted_at";
 
 impl MigrationSource for PostgresBackend {
     fn check_schema<'a>(&'a self) -> StorageFuture<'a, ()> {
@@ -201,9 +196,16 @@ fn statement(
         _ => key.to_string(),
     };
 
+    // `User` omits `tos_accepted_at`; migration still carries it.
+    let extra_columns = if table == MigratedTable::Users {
+        ", tos_accepted_at"
+    } else {
+        ""
+    };
+
     Ok((
         format!(
-            "SELECT {columns} FROM {table_name} {filter} ORDER BY {order_by} LIMIT {limit_slot}"
+            "SELECT {columns}{extra_columns} FROM {table_name} {filter} ORDER BY {order_by} LIMIT {limit_slot}"
         ),
         args,
     ))
@@ -413,5 +415,23 @@ mod tests {
             -3
         );
         assert!(int32_key(MigratedTable::Reports, &[0x80]).is_err());
+    }
+
+    #[test]
+    fn users_statement_extends_shared_user_columns_with_tos_accepted_at() {
+        let users_sql = sql(MigratedTable::Users, None);
+        let expected = format!("SELECT {USER_COLUMNS}, tos_accepted_at FROM users ");
+        assert!(users_sql.starts_with(&expected), "{users_sql}");
+
+        for table in MigratedTable::ALL {
+            if table != MigratedTable::Users {
+                let text = sql(table, None);
+                assert!(
+                    !text.contains("tos_accepted_at"),
+                    "{} must not carry users' extra column: {text}",
+                    table.name()
+                );
+            }
+        }
     }
 }
