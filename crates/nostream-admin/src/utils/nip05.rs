@@ -172,12 +172,7 @@ pub async fn reverify(
 ) -> Result<Nip05Verification, AdminError> {
     let outcome = verify(state.fetch(), &record.nip05, &record.pubkey.to_string()).await;
 
-    let now_ms = state.clock().now_ms();
-    let now = DateTime::<Utc>::from_timestamp(
-        i64::try_from(now_ms / 1000).unwrap_or(i64::MAX),
-        u32::try_from((now_ms % 1000) * 1_000_000).unwrap_or(0),
-    )
-    .unwrap_or_else(Utc::now);
+    let now = state.now_utc();
 
     let mut updated = record.clone();
     updated.last_checked_at = now;

@@ -23,6 +23,7 @@ target_id, target_type, status, attempt_number, error_snippet, created_at";
 pub(crate) async fn append<'e, E>(
     executor: E,
     entry: &NewDeliveryLogEntry,
+    now: DateTime<Utc>,
 ) -> Result<(), StorageError>
 where
     E: Executor<'e, Database = Postgres>,
@@ -41,7 +42,7 @@ where
         Some(snippet) => args.push(Arg::Text(snippet.clone())),
         None => args.push(Arg::NullText),
     };
-    let created_slot = args.push(Arg::Timestamp(Utc::now()));
+    let created_slot = args.push(Arg::Timestamp(now));
     let sql = format!(
         "INSERT INTO notification_delivery_log (outbox_id, event_type, target_id, target_type, \
          status, attempt_number, error_snippet, created_at) VALUES ({outbox_slot}::uuid, \
@@ -141,11 +142,11 @@ pub(crate) async fn enqueue<'e, E>(
     executor: E,
     event_type: &str,
     payload: &OutboxPayload,
+    now: DateTime<Utc>,
 ) -> Result<OutboxMessage, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let event_type_slot = args.push(Arg::Text(event_type.to_owned()));
     let payload_slot = args.push(Arg::Text(payload.to_string()));
@@ -172,9 +173,10 @@ where
 pub(crate) async fn claim_batch(
     pool: &PgPool,
     limit: u64,
+    now: DateTime<Utc>,
 ) -> Result<Vec<OutboxMessage>, StorageError> {
     let mut transaction = pool.begin().await?;
-    let claimed = claim_batch_in(&mut transaction, limit).await?;
+    let claimed = claim_batch_in(&mut transaction, limit, now).await?;
     transaction.commit().await?;
     Ok(claimed)
 }
@@ -183,8 +185,8 @@ pub(crate) async fn claim_batch(
 pub(crate) async fn claim_batch_in(
     connection: &mut sqlx::PgConnection,
     limit: u64,
+    now: DateTime<Utc>,
 ) -> Result<Vec<OutboxMessage>, StorageError> {
-    let now = Utc::now();
     let stale = now - Duration::milliseconds(NOTIFICATION_OUTBOX_PROCESSING_LEASE_MS);
 
     let mut args = Args::default();
@@ -236,11 +238,14 @@ pub(crate) async fn claim_batch_in(
 }
 
 /// `markDelivered`: delivered, timestamped, error cleared.
-pub(crate) async fn mark_delivered<'e, E>(executor: E, id: &str) -> Result<(), StorageError>
+pub(crate) async fn mark_delivered<'e, E>(
+    executor: E,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<(), StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let delivered_slot = args.push(Arg::Text(OutboxStatus::Delivered.as_str().to_owned()));
     let now_slot = args.push(Arg::Timestamp(now));
@@ -266,11 +271,11 @@ pub(crate) async fn mark_failed<'e, E>(
     attempt_count: i32,
     max_attempts: i32,
     base_delay_ms: i64,
+    now: DateTime<Utc>,
 ) -> Result<(), StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let is_dead = attempt_count >= max_attempts;
     let backoff = backoff_ms(base_delay_ms, attempt_count);
     let available_at = if is_dead {

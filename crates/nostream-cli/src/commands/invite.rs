@@ -13,9 +13,9 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use nostream_core::EventStoreBackend;
 use nostream_core::nip43::{generate_invite_code, resolve_invite_limits};
 use nostream_core::relay_key::RelayKeySource;
+use nostream_core::{Clock, EventStoreBackend, SystemClock};
 use nostream_storage::repositories::{CreateInviteCodeOptions, FieldUpdate, InviteCode};
 
 use crate::app::Context;
@@ -155,7 +155,10 @@ async fn create(
         context.env.get("SECRET"),
     )
     .try_public_key(&settings.info.relay_url);
-    let now = Utc::now();
+    let now = DateTime::<Utc>::from_timestamp_millis(
+        i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX),
+    )
+    .unwrap_or(DateTime::UNIX_EPOCH);
     let nip43 = settings.nip43.as_ref();
     let limits = resolve_invite_limits(
         nip43.and_then(|nip43| nip43.default_max_uses),

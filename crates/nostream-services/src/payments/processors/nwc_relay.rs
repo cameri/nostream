@@ -11,6 +11,7 @@ use std::sync::Arc;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
+use nostream_core::clock::{Clock, SystemClock};
 use nostream_core::crypto::{compute_event_id, sign_event, verify_event_signature};
 use nostream_core::event::{Event, EventId, Kind, Pubkey, Signature};
 use nostream_core::nip04;
@@ -123,7 +124,7 @@ impl Nip47Transport for NwcRelayTransport {
             let mut event = Event {
                 id: EventId::from_byte_array([0; 32]),
                 pubkey: self.wallet,
-                created_at: chrono::Utc::now().timestamp(),
+                created_at: SystemClock.now_secs(),
                 kind: NWC_REQUEST_KIND,
                 tags: vec![vec!["p".to_owned(), self.wallet.to_string()]],
                 content,
