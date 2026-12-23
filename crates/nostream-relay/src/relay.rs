@@ -10,7 +10,8 @@
 //! the per-socket handler set. Accepted events fan out to this process's connections through
 //! one broadcast channel (cross-worker fan-out stays a stub).
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -21,11 +22,15 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use nostream_config::settings::Settings;
+use nostream_core::PublishedEvent;
 use nostream_core::adaptive_pow::AdaptivePowState;
 use nostream_core::clock::Clock;
 use nostream_core::lifecycle::ShutdownState;
-use nostream_core::messages::{EncodedEventBody, RelayMessage};
-use nostream_core::{Event, messages};
+use nostream_core::messages;
+use nostream_core::messages::RelayMessage;
+use nostream_core::relay_key::RelayKeySource;
+use nostream_core::wot::WotGraph;
+use nostream_storage::nip43_membership::MembershipCache;
 
 use crate::connection::{AcceptedTransport, Connection, ConnectionContext};
 use crate::connection_cap::ConnectionCap;
@@ -34,11 +39,8 @@ use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
 use crate::limits::{MessageClass, RateLimits};
 use crate::metrics::RelayMetrics;
-use crate::nip43_membership::MembershipCache;
-use crate::relay_key::RelayKeySource;
 use crate::sink::{FrameBudget, FrameSink, Refusal};
 use crate::transport;
-use crate::wot::WotGraph;
 
 /// The knobs a [`Relay`] is built with. Most are not settings: a constant the capture fixes in
 /// code (`liveness`, the NIP-56 refresh) or a policy the port adds with no counterpart there
@@ -76,14 +78,17 @@ pub struct RelayConfig {
 
 impl Default for RelayConfig {
     /// The capture's own constants, and no environment read: `WS_DRAIN_TIMEOUT_MS` is
-    /// resolved by [`transport::drain_timeout`], which the composition root calls (ADR 0004);
-    /// the queue bound and the write timeout are the port's additions (ADR 0005). The two
-    /// bounds are the shipped default an operator's setting overrides, not the only value.
+    /// resolved by `nostream_core::lifecycle::drain_timeout`, which the composition root calls
+    /// (ADR 0004); the queue bound and the write timeout are the port's additions (ADR 0005).
+    /// The two bounds are the shipped default an operator's setting overrides, not the only
+    /// value.
     fn default() -> Self {
         Self {
             liveness_interval: Duration::from_millis(120_000),
             hidden_refresh_interval: DEFAULT_REFRESH_INTERVAL,
-            drain_timeout: Duration::from_millis(transport::DEFAULT_WS_DRAIN_TIMEOUT_MS),
+            drain_timeout: Duration::from_millis(
+                nostream_core::lifecycle::DEFAULT_WS_DRAIN_TIMEOUT_MS,
+            ),
             // 8 MiB: above any single outbound frame, and a few hundred times below the
             // 405 MiB an unbounded queue reached in the measurement that motivated it. The
             // value is `nostream-config`'s one definition — the cap ceiling derives from it
@@ -140,38 +145,6 @@ impl RelayConfig {
     }
 }
 
-/// One publish, as the hub carries it: the handler's shared event, and its body encoded on
-/// first use.
-///
-/// The body is lazy because most accepted events match no subscription, and an eager encode
-/// would charge every one of them a serialization it does not pay today (ADR 0034, D49).
-#[derive(Debug)]
-pub struct PublishedEvent {
-    event: Arc<Event>,
-    body: OnceLock<EncodedEventBody>,
-}
-
-impl PublishedEvent {
-    /// Wraps the event a producer already holds as one shared value.
-    pub fn new(event: Arc<Event>) -> Self {
-        Self {
-            event,
-            body: OnceLock::new(),
-        }
-    }
-
-    /// The shared event a receiver matches subscriptions against.
-    pub fn event(&self) -> &Event {
-        &self.event
-    }
-
-    /// The event's body, encoded once however many connections and subscriptions read it.
-    pub fn body(&self) -> &EncodedEventBody {
-        self.body
-            .get_or_init(|| EncodedEventBody::encode(&self.event))
-    }
-}
-
 /// The relay's shared state: one value handed to every connection task.
 pub struct Relay {
     settings: Arc<Settings>,
@@ -187,8 +160,40 @@ pub struct Relay {
     pow: Arc<Mutex<AdaptivePowState>>,
     frame_budget: Arc<FrameBudget>,
     connection_cap: Arc<ConnectionCap>,
+    connections: Mutex<HashMap<usize, Arc<Connection>>>,
     metrics: Arc<RelayMetrics>,
     config: RelayConfig,
+}
+
+/// Removes a connection from [`Relay::connections`] when its socket task ends, however it
+/// ends — normal close, drain, or an aborted task.
+struct ConnectionRegistration {
+    relay: Arc<Relay>,
+    key: usize,
+}
+
+impl ConnectionRegistration {
+    /// Publishes `connection` and returns the guard that unpublishes it on drop.
+    fn publish(relay: Arc<Relay>, connection: &Arc<Connection>) -> Self {
+        let key = Arc::as_ptr(connection) as usize;
+        relay
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, Arc::clone(connection));
+
+        Self { relay, key }
+    }
+}
+
+impl Drop for ConnectionRegistration {
+    fn drop(&mut self) {
+        self.relay
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.key);
+    }
 }
 
 impl std::fmt::Debug for Relay {
@@ -209,7 +214,7 @@ impl Relay {
     /// `SystemRandom` or resolves `WS_DRAIN_TIMEOUT_MS` from the environment is one whose
     /// composition root asked for it: `RelayConfig::default()` is the port's own defaults — the
     /// capture's constants plus the policies ADR 0005 and ADR 0008 add — and the environment
-    /// read is [`transport::drain_timeout`] at the call site.
+    /// read is `nostream_core::lifecycle::drain_timeout` at the call site.
     pub fn new(
         settings: Settings,
         stores: Arc<Stores>,
@@ -238,6 +243,7 @@ impl Relay {
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
             frame_budget,
             connection_cap,
+            connections: Mutex::new(HashMap::new()),
             metrics: Arc::new(RelayMetrics::default()),
             config,
         })
@@ -270,6 +276,18 @@ impl Relay {
         &self.connection_cap
     }
 
+    /// The per-socket state of every live connection. The socket tests read it to observe a
+    /// connection from outside its task, like [`Relay::hidden_content`] and
+    /// [`Relay::frame_budget`]; nothing else in the workspace calls this.
+    pub fn connections(&self) -> Vec<Arc<Connection>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
     /// The process-wide counters the scrape endpoint renders.
     pub fn metrics(&self) -> &Arc<RelayMetrics> {
         &self.metrics
@@ -288,7 +306,7 @@ impl Relay {
             Arc::clone(&self.limits),
             Arc::clone(&self.hidden),
             Arc::clone(&self.keys),
-            Arc::clone(&self.membership_cache),
+            self.membership_cache.clone(),
             self.hub.clone(),
             Arc::clone(&self.pow),
             Arc::clone(&self.metrics),
@@ -484,6 +502,10 @@ impl Relay {
                 return;
             }
         };
+
+        // Published after the accept succeeds and before the loop can write the queued NIP-42
+        // challenge; the guard removes it on every exit from here on, including task abort.
+        let _registration = ConnectionRegistration::publish(Arc::clone(&self), &connection);
 
         // The one counter that moves after the frame it answers: the NIP-42 challenge is
         // queued inside `Connection::accept`, and a socket the cap, the attempt limiter or the

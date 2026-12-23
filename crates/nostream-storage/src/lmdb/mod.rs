@@ -30,11 +30,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use heed::types::Bytes;
 use heed::{Database, Env, RoTxn, RwTxn};
 use nostream_config::Settings;
-use nostream_core::{EventId, Filter, Kind, Pubkey};
+use nostream_core::{Clock, EventId, Filter, Kind, Pubkey, SystemClock};
 
 use crate::backend::LmdbEnv;
 use crate::error::StorageError;
@@ -363,6 +363,7 @@ pub struct LmdbBackend {
     env: Env,
     databases: Databases,
     settings: Option<Arc<Settings>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl LmdbBackend {
@@ -429,6 +430,7 @@ impl LmdbBackend {
             env: environment.env().clone(),
             databases,
             settings: None,
+            clock: Arc::new(SystemClock),
         })
     }
 
@@ -475,6 +477,7 @@ impl LmdbBackend {
             env: environment.env().clone(),
             databases,
             settings: None,
+            clock: Arc::new(SystemClock),
         })
     }
 
@@ -499,6 +502,20 @@ impl LmdbBackend {
     pub fn with_settings(mut self, settings: Arc<Settings>) -> Self {
         self.settings = Some(settings);
         self
+    }
+
+    /// Supplies the clock every repository call reads time from; the default is `SystemClock`.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    fn now(&self) -> DateTime<Utc> {
+        encoding::micros(crate::backend::clock_now(self.clock.as_ref()))
+    }
+
+    fn now_secs(&self) -> i64 {
+        self.clock.now_secs()
     }
 
     /// The environment handle, for an operator's tooling.
@@ -585,7 +602,7 @@ impl EventRepository for LmdbBackend {
     fn create<'a>(&'a self, record: &'a EventRecord) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let record = record.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 events::create(txn, databases, std::slice::from_ref(&record), now)
             })
@@ -596,7 +613,7 @@ impl EventRepository for LmdbBackend {
     fn create_many<'a>(&'a self, records: &'a [EventRecord]) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let records = records.to_vec();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| events::create(txn, databases, &records, now))
                 .await
         })
@@ -605,7 +622,7 @@ impl EventRepository for LmdbBackend {
     fn upsert<'a>(&'a self, record: &'a EventRecord) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let record = record.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| events::upsert(txn, databases, &record, now))
                 .await
         })
@@ -614,7 +631,7 @@ impl EventRepository for LmdbBackend {
     fn upsert_many<'a>(&'a self, records: &'a [EventRecord]) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let records = records.to_vec();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| events::upsert_many(txn, databases, &records, now))
                 .await
         })
@@ -627,7 +644,7 @@ impl EventRepository for LmdbBackend {
         Box::pin(async move {
             let filters = filters.to_vec();
             let gates = self.gates();
-            let now = Utc::now().timestamp();
+            let now = self.now_secs();
             let page = self
                 .read(move |txn, databases| events::page(txn, databases, &filters, &gates, now))
                 .await?;
@@ -644,7 +661,7 @@ impl EventRepository for LmdbBackend {
         Box::pin(async move {
             let filters = filters.to_vec();
             let gates = self.gates();
-            let now = Utc::now().timestamp();
+            let now = self.now_secs();
             self.read(move |txn, databases| events::count(txn, databases, &filters, &gates, now))
                 .await
         })
@@ -684,7 +701,7 @@ impl EventRepository for LmdbBackend {
         Box::pin(async move {
             let filter = filter.clone();
             let gates = self.gates();
-            let now = Utc::now().timestamp();
+            let now = self.now_secs();
             let stream: QueryStream<'_, ReconciliationItem> =
                 Box::pin(events::ReconciliationStream::new(
                     self.env.clone(),
@@ -727,7 +744,7 @@ impl EventRepository for LmdbBackend {
         Box::pin(async move {
             let pubkey = *pubkey;
             let ids = ids.to_vec();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 events::delete_by_pubkey_and_ids(txn, databases, &pubkey, &ids, now)
             })
@@ -743,7 +760,7 @@ impl EventRepository for LmdbBackend {
         Box::pin(async move {
             let pubkey = *pubkey;
             let kinds = excluded_kinds.to_vec();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 events::delete_by_pubkey_except_kinds(txn, databases, &pubkey, &kinds, now)
             })
@@ -760,7 +777,7 @@ impl EventRepository for LmdbBackend {
         Box::pin(async move {
             let pubkey = *pubkey;
             let addresses = addresses.to_vec();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 events::delete_by_addresses(txn, databases, &pubkey, &addresses, not_after, now)
             })
@@ -784,7 +801,7 @@ impl EventRepository for LmdbBackend {
     ) -> StorageFuture<'a, EventPurgeCounts> {
         Box::pin(async move {
             let options = options.clone();
-            let now = Utc::now().timestamp();
+            let now = self.now_secs();
             self.write(move |txn, databases| {
                 events::delete_expired_and_retained(txn, databases, &options, now)
             })
@@ -798,7 +815,7 @@ impl EventRepository for LmdbBackend {
         limit: u64,
     ) -> StorageFuture<'a, QueryStream<'a, EventRecord>> {
         Box::pin(async move {
-            let now = Utc::now().timestamp();
+            let now = self.now_secs();
             let records = self
                 .read(move |txn, databases| events::scan_live(txn, databases, after, limit, now))
                 .await?;
@@ -882,7 +899,7 @@ impl InvoiceRepository for LmdbBackend {
     fn upsert<'a>(&'a self, invoice: &'a Invoice) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let invoice = invoice.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| invoices::upsert(txn, databases, &invoice, now))
                 .await
         })
@@ -895,7 +912,7 @@ impl InvoiceRepository for LmdbBackend {
     ) -> StorageFuture<'a, Option<Invoice>> {
         Box::pin(async move {
             let id = id.to_owned();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 invoices::update_status(txn, databases, &id, status, now)
             })
@@ -911,7 +928,7 @@ impl InvoiceRepository for LmdbBackend {
     ) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             let invoice_id = invoice_id.to_owned();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 invoices::confirm_invoice(
                     txn,
@@ -952,7 +969,7 @@ impl PeeringPaymentRepository for LmdbBackend {
     fn ensure_row<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             let pubkey = *pubkey;
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 peering_payments::ensure_row(txn, databases, &pubkey, now)
             })
@@ -976,7 +993,7 @@ impl PeeringPaymentRepository for LmdbBackend {
     fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
         Box::pin(async move {
             let payment = payment.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| peering_payments::save(txn, databases, &payment, now))
                 .await
         })
@@ -1038,7 +1055,7 @@ impl UserRepository for LmdbBackend {
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let user = user.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| users::upsert(txn, databases, &user, now))
                 .await
         })
@@ -1061,7 +1078,7 @@ impl UserRepository for LmdbBackend {
             if let Some(user) = stored {
                 return Ok(user.is_vanished);
             }
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| users::is_vanished(txn, databases, &pubkey, now))
                 .await
         })
@@ -1070,7 +1087,7 @@ impl UserRepository for LmdbBackend {
     fn set_vanished<'a>(&'a self, pubkey: &'a Pubkey, vanished: bool) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let pubkey = *pubkey;
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 users::upsert_vanish_state(txn, databases, &pubkey, vanished, now)
             })
@@ -1085,7 +1102,7 @@ impl UserRepository for LmdbBackend {
     ) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             let pubkey = *pubkey;
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 users::admit_user(txn, databases, &pubkey, admitted_at, now)
             })
@@ -1096,7 +1113,7 @@ impl UserRepository for LmdbBackend {
     fn revoke_admission<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let pubkey = *pubkey;
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| users::revoke_admission(txn, databases, &pubkey, now))
                 .await
         })
@@ -1118,7 +1135,7 @@ impl Nip05VerificationRepository for LmdbBackend {
     fn upsert<'a>(&'a self, verification: &'a Nip05Verification) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let verification = verification.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 metadata::nip05_upsert(txn, databases, &verification, now)
             })
@@ -1133,7 +1150,7 @@ impl Nip05VerificationRepository for LmdbBackend {
         limit: u64,
     ) -> StorageFuture<'a, Vec<Nip05Verification>> {
         Box::pin(async move {
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.read(move |txn, databases| {
                 metadata::nip05_find_pending(
                     txn,
@@ -1175,7 +1192,7 @@ impl InviteCodeRepository for LmdbBackend {
         Box::pin(async move {
             let code = code.to_owned();
             let options = options.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 metadata::invite_create(txn, databases, &code, &options, now)
             })
@@ -1195,7 +1212,7 @@ impl InviteCodeRepository for LmdbBackend {
         Box::pin(async move {
             let code = code.to_owned();
             let pubkey = *pubkey;
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 metadata::invite_claim_code(txn, databases, &code, &pubkey, now)
             })
@@ -1205,7 +1222,7 @@ impl InviteCodeRepository for LmdbBackend {
 
     fn find_active_codes<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<InviteCode>> {
         Box::pin(async move {
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.read(move |txn, databases| {
                 metadata::invite_find_active_codes(txn, databases, limit, now)
             })
@@ -1215,7 +1232,7 @@ impl InviteCodeRepository for LmdbBackend {
 
     fn delete_expired_codes<'a>(&'a self) -> StorageFuture<'a, u64> {
         Box::pin(async move {
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| metadata::invite_delete_expired(txn, databases, now))
                 .await
         })
@@ -1232,7 +1249,7 @@ impl DvmJobRepository for LmdbBackend {
         Box::pin(async move {
             let id = *id;
             let requester = *requester;
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 metadata::dvm_create(txn, databases, &id, &requester, kind, now)
             })
@@ -1251,7 +1268,7 @@ impl DvmJobRepository for LmdbBackend {
     fn assign_worker<'a>(&'a self, id: &'a EventId, worker_index: i32) -> StorageFuture<'a, bool> {
         Box::pin(async move {
             let id = *id;
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 metadata::dvm_assign_worker(txn, databases, &id, worker_index, now)
             })
@@ -1262,7 +1279,7 @@ impl DvmJobRepository for LmdbBackend {
     fn update_status<'a>(&'a self, update: &'a DvmJobUpdate) -> StorageFuture<'a, Option<DvmJob>> {
         Box::pin(async move {
             let update = update.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 metadata::dvm_update_status(txn, databases, &update, now)
             })
@@ -1289,7 +1306,7 @@ impl ReportRepository for LmdbBackend {
     fn create<'a>(&'a self, report: &'a NewReport) -> StorageFuture<'a, Report> {
         Box::pin(async move {
             let report = report.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| metadata::report_create(txn, databases, &report, now))
                 .await
         })
@@ -1298,7 +1315,7 @@ impl ReportRepository for LmdbBackend {
     fn create_many<'a>(&'a self, reports: &'a [NewReport]) -> StorageFuture<'a, Vec<Report>> {
         Box::pin(async move {
             let reports = reports.to_vec();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 let mut created = Vec::with_capacity(reports.len());
                 for report in &reports {
@@ -1350,7 +1367,7 @@ impl NotificationDeliveryLogRepository for LmdbBackend {
     fn append<'a>(&'a self, entry: &'a NewDeliveryLogEntry) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             let entry = entry.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| notifications::append(txn, databases, &entry, now))
                 .await
         })
@@ -1402,7 +1419,7 @@ impl NotificationOutboxRepository for LmdbBackend {
         Box::pin(async move {
             let event_type = event_type.to_owned();
             let payload = payload.clone();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 notifications::enqueue(txn, databases, &event_type, &payload, now)
             })
@@ -1412,7 +1429,7 @@ impl NotificationOutboxRepository for LmdbBackend {
 
     fn claim_batch<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<OutboxMessage>> {
         Box::pin(async move {
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| notifications::claim_batch(txn, databases, limit, now))
                 .await
         })
@@ -1421,7 +1438,7 @@ impl NotificationOutboxRepository for LmdbBackend {
     fn mark_delivered<'a>(&'a self, id: &'a str) -> StorageFuture<'a, ()> {
         Box::pin(async move {
             let id = id.to_owned();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 notifications::mark_delivered(txn, databases, &id, now)
             })
@@ -1440,7 +1457,7 @@ impl NotificationOutboxRepository for LmdbBackend {
         Box::pin(async move {
             let id = id.to_owned();
             let error = error.to_owned();
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 notifications::mark_failed(
                     txn,

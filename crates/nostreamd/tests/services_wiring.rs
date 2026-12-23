@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use nostream_config::settings::{Nip56Settings, Settings, WotSettings};
 use nostream_core::clock::TestClock;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_core::{Event, EventId, Kind, Pubkey, SettingsPubkey, Signature};
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_relay::strategies::EventStrategy;
 use nostream_relay::strategies::report::ReportStrategy;
 use nostream_relay::testing::Fixture;

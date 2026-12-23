@@ -29,7 +29,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::crypto::shared_secret_x;
-use crate::error::CoreError;
+use crate::error::{CoreError, Nip44Error};
 use crate::event::Pubkey;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -111,12 +111,11 @@ pub fn encrypt(
 
     // ChaCha20 with counter 0 and the 12-byte nonce is what OpenSSL's 16-byte IV of four
     // zero bytes plus the nonce produces in the capture (`src/utils/nip44.ts:101-104`).
-    let mut cipher = ChaCha20::new_from_slices(&keys.key, &keys.nonce)
-        .map_err(|error| CoreError::InvalidNip44(format!("invalid key length: {error}")))?;
+    let mut cipher =
+        ChaCha20::new_from_slices(&keys.key, &keys.nonce).map_err(invalid_key_length)?;
     cipher.apply_keystream(&mut ciphertext);
 
-    let mut mac = HmacSha256::new_from_slice(&keys.mac)
-        .map_err(|error| CoreError::InvalidNip44(format!("invalid key length: {error}")))?;
+    let mut mac = HmacSha256::new_from_slice(&keys.mac).map_err(invalid_key_length)?;
     mac.update(nonce);
     mac.update(&ciphertext);
     let tag = mac.finalize().into_bytes();
@@ -133,11 +132,11 @@ pub fn encrypt(
 /// Decrypts a NIP-44 v2 payload (`nip44Decrypt`, `src/utils/nip44.ts:116-150`).
 pub fn decrypt(payload: &str, conversation_key: &[u8; 32]) -> Result<String, CoreError> {
     if payload.is_empty() || payload.starts_with('#') {
-        return Err(invalid("unknown version"));
+        return Err(invalid(Nip44Error::UnknownVersion));
     }
 
-    if let Some(refusal) = payload_length_refusal(payload.len()) {
-        return Err(invalid(refusal));
+    if payload_length_refusal(payload.len()).is_some() {
+        return Err(invalid(Nip44Error::InvalidPayloadSize));
     }
 
     // The same engine `validate_payload` uses: the capture decodes both with Node's lenient
@@ -145,36 +144,37 @@ pub fn decrypt(payload: &str, conversation_key: &[u8; 32]) -> Result<String, Cor
     // verified over the decoded bytes below, so the leniency cannot weaken it.
     let data = LENIENT
         .decode(payload)
-        .map_err(|_| invalid("invalid data size"))?;
+        .map_err(|_| invalid(Nip44Error::InvalidDataSize))?;
 
     if data.len() < MIN_DATA_LENGTH || data.len() > MAX_DATA_LENGTH {
-        return Err(invalid("invalid data size"));
+        return Err(invalid(Nip44Error::InvalidDataSize));
     }
 
     if data[0] != VERSION {
-        return Err(invalid(format!("unknown version {}", data[0])));
+        return Err(invalid(Nip44Error::UnknownVersionNumber {
+            version: data[0],
+        }));
     }
 
     let nonce: [u8; 32] = data[1..33]
         .try_into()
-        .map_err(|_| invalid("invalid data size"))?;
+        .map_err(|_| invalid(Nip44Error::InvalidDataSize))?;
     let mac_offset = data.len() - 32;
     let ciphertext = &data[33..mac_offset];
     let tag = &data[mac_offset..];
 
     let keys = message_keys(conversation_key, &nonce)?;
 
-    let mut verifier = HmacSha256::new_from_slice(&keys.mac)
-        .map_err(|error| CoreError::InvalidNip44(format!("invalid key length: {error}")))?;
+    let mut verifier = HmacSha256::new_from_slice(&keys.mac).map_err(invalid_key_length)?;
     verifier.update(&nonce);
     verifier.update(ciphertext);
     verifier
         .verify_slice(tag)
-        .map_err(|_| invalid("invalid MAC"))?;
+        .map_err(|_| invalid(Nip44Error::InvalidMac))?;
 
     let mut padded = ciphertext.to_vec();
-    let mut cipher = ChaCha20::new_from_slices(&keys.key, &keys.nonce)
-        .map_err(|error| CoreError::InvalidNip44(format!("invalid key length: {error}")))?;
+    let mut cipher =
+        ChaCha20::new_from_slices(&keys.key, &keys.nonce).map_err(invalid_key_length)?;
     cipher.apply_keystream(&mut padded);
 
     unpad(&padded)
@@ -248,7 +248,7 @@ pub fn payload_length_refusal(length: usize) -> Option<String> {
 /// reachable by a test that cannot allocate it.
 fn check_plaintext_length(length: usize) -> Result<(), CoreError> {
     if !(MIN_PLAINTEXT_SIZE..=MAX_PLAINTEXT_SIZE).contains(&length) {
-        return Err(invalid("invalid plaintext length"));
+        return Err(invalid(Nip44Error::InvalidPlaintextLength));
     }
 
     Ok(())
@@ -282,17 +282,17 @@ fn pad(plaintext: &str) -> Result<Vec<u8>, CoreError> {
 fn unpad(padded: &[u8]) -> Result<String, CoreError> {
     let marker = padded
         .get(..SHORT_PREFIX_LENGTH)
-        .ok_or_else(|| invalid("invalid padding"))?;
+        .ok_or_else(|| invalid(Nip44Error::InvalidPadding))?;
     let marker = u16::from_be_bytes([marker[0], marker[1]]);
 
     let (prefix, unpadded_len) = if marker == 0 {
         let extended = padded
             .get(..EXTENDED_PREFIX_LENGTH)
-            .ok_or_else(|| invalid("invalid padding"))?;
+            .ok_or_else(|| invalid(Nip44Error::InvalidPadding))?;
         let length = u32::from_be_bytes(
             extended[SHORT_PREFIX_LENGTH..]
                 .try_into()
-                .map_err(|_| invalid("invalid padding"))?,
+                .map_err(|_| invalid(Nip44Error::InvalidPadding))?,
         );
 
         (EXTENDED_PREFIX_LENGTH, length as usize)
@@ -306,14 +306,14 @@ fn unpad(padded: &[u8]) -> Result<String, CoreError> {
         || (prefix == EXTENDED_PREFIX_LENGTH && unpadded_len < EXTENDED_PREFIX_THRESHOLD)
         || padded.len() != prefix + calc_padded_len(unpadded_len)
     {
-        return Err(invalid("invalid padding"));
+        return Err(invalid(Nip44Error::InvalidPadding));
     }
 
     let unpadded = padded
         .get(prefix..prefix + unpadded_len)
-        .ok_or_else(|| invalid("invalid padding"))?;
+        .ok_or_else(|| invalid(Nip44Error::InvalidPadding))?;
 
-    String::from_utf8(unpadded.to_vec()).map_err(|_| invalid("invalid padding"))
+    String::from_utf8(unpadded.to_vec()).map_err(|_| invalid(Nip44Error::InvalidPadding))
 }
 
 /// `BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/` (`src/utils/nip44.ts:156`).
@@ -326,8 +326,14 @@ fn is_base64(payload: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
 }
 
-fn invalid(message: impl Into<String>) -> CoreError {
-    CoreError::InvalidNip44(message.into())
+fn invalid(error: Nip44Error) -> CoreError {
+    CoreError::InvalidNip44(error)
+}
+
+fn invalid_key_length(error: impl std::error::Error + Send + Sync + 'static) -> CoreError {
+    invalid(Nip44Error::InvalidKeyLength {
+        source: Box::new(error),
+    })
 }
 
 struct MessageKeys {
@@ -340,11 +346,11 @@ struct MessageKeys {
 /// (`getMessageKeys`, `src/utils/nip44.ts:44-61`).
 fn message_keys(conversation_key: &[u8; 32], nonce: &[u8; 32]) -> Result<MessageKeys, CoreError> {
     let hkdf = Hkdf::<Sha256>::from_prk(conversation_key)
-        .map_err(|error| invalid(format!("invalid conversation key: {error}")))?;
+        .map_err(|source| invalid(Nip44Error::InvalidConversationKey { source }))?;
 
     let mut expanded = [0u8; 76];
     hkdf.expand(nonce, &mut expanded)
-        .map_err(|error| invalid(error.to_string()))?;
+        .map_err(|source| invalid(Nip44Error::HkdfExpand { source }))?;
 
     let mut keys = MessageKeys {
         key: [0u8; 32],

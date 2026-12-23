@@ -1,6 +1,6 @@
 //! `nostreamd` — the relay daemon entry point.
 //!
-//! `anyhow` is allowed here (binaries only, spec D10); the library carries the typed errors.
+//! `anyhow` is used at this binary boundary only; the library carries the typed errors.
 
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
@@ -11,10 +11,12 @@ use std::sync::Arc;
 use clap::Parser;
 use nostream_config::SettingsPaths;
 use nostream_core::clock::SystemClock;
-use nostream_core::lifecycle::ShutdownState;
+use nostream_core::lifecycle::{ShutdownState, drain_timeout};
 use nostream_core::nip05::Nip05Fetch;
 use nostream_core::random::SystemRandom;
-use nostream_relay::{Relay, relay::RelayConfig, relay_key::RelayKeySource};
+use nostream_core::relay_key::RelayKeySource;
+use nostream_core::wot::WotGraph;
+use nostream_relay::{Relay, relay::RelayConfig};
 use nostream_services::services::wot_graph_service::WotGraphService;
 use nostream_services::{HttpClient, ReqwestClient, ServiceContext};
 use nostreamd::{DaemonError, settings_gate, telemetry};
@@ -96,22 +98,39 @@ struct Cli {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match run(cli) {
+    match process() {
         Ok(code) => code,
-        Err(DaemonError::InvalidSettings { count }) => {
-            eprintln!("settings invalid: {count} issues");
-            ExitCode::from(2)
-        }
-        Err(DaemonError::NotImplemented { module }) => {
-            eprintln!("not implemented in Phase 1 (job 005): {module}");
-            ExitCode::from(1)
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::from(1)
+        Err(error) => report_error(&error, &mut |line| eprintln!("{line}")),
+    }
+}
+
+/// Emits a process error line and returns the exit code the daemon contract gives it.
+fn report_error(error: &anyhow::Error, emit: &mut impl FnMut(&str)) -> ExitCode {
+    if let Some(daemon_error) = error.downcast_ref::<DaemonError>() {
+        match daemon_error {
+            DaemonError::InvalidSettings { count } => {
+                emit(&format!("settings invalid: {count} issues"));
+                return ExitCode::from(2);
+            }
+            DaemonError::NotImplemented { module } => {
+                emit(&format!("not implemented in Phase 1 (job 005): {module}"));
+                return ExitCode::from(1);
+            }
+            other => {
+                emit(&format!("{other}"));
+                return ExitCode::from(1);
+            }
         }
     }
+    emit(&format!("{error}"));
+    ExitCode::from(1)
+}
+
+fn process() -> anyhow::Result<ExitCode> {
+    let cli = Cli::parse();
+    let outcome = run(cli);
+    telemetry::flush();
+    Ok(outcome?)
 }
 
 fn run(cli: Cli) -> Result<ExitCode, DaemonError> {
@@ -246,7 +265,7 @@ async fn serve(
     // The two bounds are the operator's; `from_settings` is where they are read.
     let mut relay_config = RelayConfig::from_settings(&settings);
     // The one environment read: the drain deadline is the operator's.
-    relay_config.drain_timeout = nostream_relay::transport::drain_timeout();
+    relay_config.drain_timeout = drain_timeout();
 
     // #1206: one opened backend; the relay and the services take their bundles from it.
     let repositories = nostreamd::stores::open(backend, &settings, data_dir.as_deref(), &|key| {
@@ -255,7 +274,7 @@ async fn serve(
     .await?;
     tracing::info!(backend = ?backend, "event store opened");
     let service_stores = Arc::new(nostream_services::ServiceStores::from(&repositories));
-    let wot: Arc<dyn nostream_relay::wot::WotGraph> = Arc::new(WotGraphService::new(
+    let wot: Arc<dyn WotGraph> = Arc::new(WotGraphService::new(
         Arc::clone(&settings),
         Arc::clone(&service_stores.events),
     ));
@@ -445,5 +464,44 @@ async fn wait_for_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn report(error: anyhow::Error) -> (ExitCode, String) {
+        let mut output = String::new();
+        let exit = report_error(&error, &mut |line| {
+            output.push_str(line);
+            output.push('\n');
+        });
+        (exit, output)
+    }
+
+    #[test]
+    fn report_error_keeps_the_daemon_exit_and_message_contract() {
+        let (exit, output) = report(anyhow::Error::new(DaemonError::InvalidSettings {
+            count: 3,
+        }));
+        assert_eq!(exit, ExitCode::from(2));
+        assert_eq!(output, "settings invalid: 3 issues\n");
+
+        let (exit, output) = report(anyhow::Error::new(DaemonError::NotImplemented {
+            module: "m",
+        }));
+        assert_eq!(exit, ExitCode::from(1));
+        assert_eq!(output, "not implemented in Phase 1 (job 005): m\n");
+
+        let (exit, output) = report(anyhow::Error::new(DaemonError::Setup("boom".to_owned())));
+        assert_eq!(exit, ExitCode::from(1));
+        assert_eq!(output, "daemon setup failed: boom\n");
+
+        let (exit, output) = report(anyhow::anyhow!("plain failure"));
+        assert_eq!(exit, ExitCode::from(1));
+        assert_eq!(output, "plain failure\n");
     }
 }

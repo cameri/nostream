@@ -319,3 +319,5 @@ fixed non-secret content, and predating this job. The `migrate` command's refusa
 named only in `.env` is the same kind of exception and is recorded here rather than left in a
 doc comment: migration needs a source *and* a target, so a missing source is refused instead of
 defaulted, unlike every other store command which reads the `.env` layer.
+
+**Amended by #1207**: D7's `RelayKeySource` moved to `nostream_core::relay_key::RelayKeySource`, and `nostream-cli` no longer depends on `nostream-relay`.

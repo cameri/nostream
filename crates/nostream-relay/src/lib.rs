@@ -11,7 +11,6 @@
 //! - `src/controllers/admission/get-admission-check-controller.ts`,
 //!   `src/routes/admissions/index.ts`
 //! - `src/utils/{sliding-window-rate-limiter,ewma-rate-limiter,hidden-content-cache}.ts`
-//! - `src/utils/nip43-membership.ts` (the relay-signed membership list)
 //! - `src/@types/{message-handlers,subscription,clients}.ts`
 //! - `src/factories/{event-strategy-factory,message-handler-factory,
 //!   websocket-adapter-factory,rate-limiter-factory}.ts`
@@ -22,10 +21,12 @@
 //! settings-derived message limit, the close codes, the drain timeout), the per-socket state
 //! machine (`connection.rs`, `relay.rs`: subscriptions, liveness, drain, live dispatch), the
 //! five handlers, the strategy trait with its ordered registry and all fifteen strategies,
-//! the web-of-trust seam those strategies reach for (`wot.rs`), the NIP-42 session and read
+//! the web-of-trust seam from `nostream-core`, the NIP-42 session and read
 //! guards' wiring, the two rate limiters over an in-process store, and the NIP-56
 //! hidden-content mirror. `Relay::hub` exposes the live broadcast sender, so a
 //! service-published event reaches subscriptions exactly as a handler's own broadcast does.
+//! The relay-signed membership-list publisher (`src/utils/nip43-membership.ts`) lives in
+//! `nostream_storage::nip43_membership`; this crate keeps the handler-facing publish helper.
 //! The positional codec, `validation::validate_event`
 //! and `nip42::{authenticate, generate_challenge}` are `nostream-core`'s.
 //!
@@ -57,14 +58,12 @@ pub mod metrics;
 pub mod nip11;
 pub mod nip43_membership;
 pub mod relay;
-pub mod relay_key;
 pub mod sink;
 pub mod strategies;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod transport;
 pub mod unavailable;
-pub mod wot;
 
 pub use error::RelayError;
-pub use relay::{PublishedEvent, Relay, RelayConfig};
+pub use relay::{Relay, RelayConfig};

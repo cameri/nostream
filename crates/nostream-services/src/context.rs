@@ -6,11 +6,11 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 
 use nostream_config::Settings;
+use nostream_core::PublishedEvent;
 use nostream_core::clock::Clock;
 use nostream_core::nip05::Nip05Fetch;
 use nostream_core::random::RandomSource;
-use nostream_relay::PublishedEvent;
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
 
 use crate::http::HttpClient;
 use crate::unavailable::ServiceStores;

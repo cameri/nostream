@@ -7,7 +7,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-use crate::error::AdminError;
+use crate::error::{AdminError, InternalFailure};
 use crate::utils::session::constant_time_eq;
 
 /// The hash prefix (`SCRYPT_PREFIX`).
@@ -22,14 +22,14 @@ pub const KEY_LENGTH: usize = 64;
 /// Node's scrypt cost parameters (`N = 2^14`, `r = 8`, `p = 1`).
 fn params(key_length: usize) -> Result<scrypt::Params, AdminError> {
     scrypt::Params::new(14, 8, 1, key_length)
-        .map_err(|error| AdminError::Internal(format!("scrypt parameters: {error}")))
+        .map_err(|source| AdminError::Internal(InternalFailure::ScryptParameters { source }))
 }
 
 /// `hashAdminPassword`: `scrypt:<salt b64>:<key b64>` for the given salt.
 pub fn hash_admin_password(password: &str, salt: &[u8; SALT_LENGTH]) -> Result<String, AdminError> {
     let mut key = vec![0u8; KEY_LENGTH];
     scrypt::scrypt(password.as_bytes(), salt, &params(KEY_LENGTH)?, &mut key)
-        .map_err(|error| AdminError::Internal(format!("scrypt: {error}")))?;
+        .map_err(|source| AdminError::Internal(InternalFailure::Scrypt { source }))?;
     Ok(format!(
         "{SCRYPT_PREFIX}:{}:{}",
         BASE64.encode(salt),

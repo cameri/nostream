@@ -1,5 +1,6 @@
 //! The relay's error type.
 
+use nostream_core::CoreError;
 use nostream_storage::StorageError;
 use thiserror::Error;
 
@@ -14,6 +15,10 @@ pub enum RelayError {
     /// A repository call failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
+
+    /// A core operation failed.
+    #[error(transparent)]
+    Core(#[from] CoreError),
 
     /// The rate limiter's in-process store could not be read or written.
     #[error("rate limiter store unavailable: {0}")]

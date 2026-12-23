@@ -8,8 +8,8 @@ use crate::error::CoreError;
 
 /// `deriveFromSecret(purpose)`: HMAC-SHA256 over the purpose with the supplied `SECRET`.
 pub fn derive_from_secret(secret: &str, purpose: &str) -> Result<[u8; 32], CoreError> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
-        .map_err(|error| CoreError::InvalidHmacKey(error.to_string()))?;
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(CoreError::InvalidHmacKey)?;
     mac.update(purpose.as_bytes());
     Ok(mac.finalize().into_bytes().into())
 }

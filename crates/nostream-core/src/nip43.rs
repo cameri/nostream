@@ -6,7 +6,7 @@
 //! kind-13534 membership list. Persisting the code is the REQ handler's call into
 //! `InviteCodeRepository`; [`InviteCode`] is the row shape.
 
-use crate::error::CoreError;
+use crate::error::{CoreError, MessageError};
 use crate::event::{Event, Kind, Pubkey};
 
 /// An invite code with its mint parameters.
@@ -50,7 +50,7 @@ pub fn resolve_invite_limits(
 
     if remaining_uses < 1 {
         return Err(CoreError::InvalidMessage(
-            "remainingUses must be a positive integer".to_owned(),
+            MessageError::InviteRemainingUsesNotPositive,
         ));
     }
 
@@ -216,6 +216,20 @@ mod tests {
             content: String::new(),
             sig: crate::event::Signature::from_byte_array([0; 64]),
         }
+    }
+
+    #[test]
+    fn invite_limits_refuse_zero_remaining_uses() {
+        let error = resolve_invite_limits(Some(0), None, 1_700_000_000).unwrap_err();
+
+        assert!(matches!(
+            error,
+            CoreError::InvalidMessage(MessageError::InviteRemainingUsesNotPositive)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "invalid message: remainingUses must be a positive integer"
+        );
     }
 
     #[test]

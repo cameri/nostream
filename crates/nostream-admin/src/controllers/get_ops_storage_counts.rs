@@ -30,15 +30,12 @@ pub async fn handle(
     _session: Session,
     Query(query): Query<CountsQuery>,
 ) -> HandlerResult {
-    let parsed = match parse_query(
+    let parsed = parse_query(
         query.kinds.as_deref(),
         query.since.as_deref(),
         query.until.as_deref(),
         state.clock().now_secs(),
-    ) {
-        Ok(parsed) => parsed,
-        Err(message) => return Ok(error_message(StatusCode::BAD_REQUEST, &message)),
-    };
+    )?;
 
     // The capture issues these with `Promise.all` under one 5,000 ms deadline; the queries are
     // futures, so issuing them together costs a gather and keeps the deadline the test proves.

@@ -1,7 +1,7 @@
 //! `Nip05VerificationRepository`, `InviteCodeRepository`, `DvmJobRepository` and
 //! `ReportRepository` against Postgres. Mirrors the four `src/repositories/*` files.
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use nostream_core::{EventId, Kind, Pubkey};
 use sqlx::postgres::Postgres;
 use sqlx::{Executor, Row};
@@ -52,11 +52,11 @@ where
 pub(crate) async fn nip05_upsert<'e, E>(
     executor: E,
     verification: &Nip05Verification,
+    now: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let pubkey_slot = args.push(Arg::Bytes(verification.pubkey.as_bytes().to_vec()));
     let nip05_slot = args.push(Arg::Text(verification.nip05.clone()));
@@ -94,11 +94,12 @@ pub(crate) async fn nip05_find_pending<'e, E>(
     update_frequency_ms: i64,
     max_failures: i32,
     limit: u64,
+    now: DateTime<Utc>,
 ) -> Result<Vec<Nip05Verification>, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let cutoff = Utc::now() - Duration::milliseconds(update_frequency_ms);
+    let cutoff = now - Duration::milliseconds(update_frequency_ms);
     let mut args = Args::default();
     let cutoff_slot = args.push(Arg::Timestamp(cutoff));
     let failures_slot = args.push(Arg::Int(max_failures));
@@ -161,11 +162,11 @@ pub(crate) async fn invite_create<'e, E>(
     executor: E,
     code: &str,
     options: &CreateInviteCodeOptions,
+    now: DateTime<Utc>,
 ) -> Result<InviteCode, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let code_slot = args.push(Arg::Text(code.to_owned()));
     let created_by_slot = match &options.created_by {
@@ -235,11 +236,11 @@ pub(crate) async fn invite_claim_code<'e, E>(
     executor: E,
     code: &str,
     pubkey: &Pubkey,
+    now: DateTime<Utc>,
 ) -> Result<bool, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let code_slot = args.push(Arg::Text(code.to_owned()));
     let pubkey_slot = args.push(Arg::Bytes(pubkey.as_bytes().to_vec()));
@@ -263,11 +264,11 @@ where
 pub(crate) async fn invite_find_active_codes<'e, E>(
     executor: E,
     limit: u64,
+    now: DateTime<Utc>,
 ) -> Result<Vec<InviteCode>, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let now_slot = args.push(Arg::Timestamp(now));
     let limit_slot = args.push(Arg::BigInt(limit as i64));
@@ -286,12 +287,15 @@ where
 }
 
 /// `InviteCodeRepository::delete_expired_codes`.
-pub(crate) async fn invite_delete_expired<'e, E>(executor: E) -> Result<u64, StorageError>
+pub(crate) async fn invite_delete_expired<'e, E>(
+    executor: E,
+    now: DateTime<Utc>,
+) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
     let mut args = Args::default();
-    let now_slot = args.push(Arg::Timestamp(Utc::now()));
+    let now_slot = args.push(Arg::Timestamp(now));
     let sql = format!(
         "DELETE FROM invite_codes WHERE expires_at IS NOT NULL AND expires_at <= {now_slot}"
     );
@@ -309,11 +313,11 @@ pub(crate) async fn dvm_create<'e, E>(
     id: &EventId,
     requester: &Pubkey,
     kind: Kind,
+    now: DateTime<Utc>,
 ) -> Result<DvmJob, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let id_slot = args.push(Arg::Bytes(id.as_bytes().to_vec()));
     let requester_slot = args.push(Arg::Bytes(requester.as_bytes().to_vec()));
@@ -372,11 +376,11 @@ pub(crate) async fn dvm_assign_worker<'e, E>(
     executor: E,
     id: &EventId,
     worker_index: i32,
+    now: DateTime<Utc>,
 ) -> Result<bool, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let id_slot = args.push(Arg::Bytes(id.as_bytes().to_vec()));
     let worker_slot = args.push(Arg::Int(worker_index));
@@ -402,11 +406,11 @@ where
 pub(crate) async fn dvm_update_status<'e, E>(
     executor: E,
     update: &DvmJobUpdate,
+    now: DateTime<Utc>,
 ) -> Result<Option<DvmJob>, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let mut assignments = Vec::new();
 
@@ -488,11 +492,11 @@ where
 pub(crate) async fn report_create<'e, E>(
     executor: E,
     report: &NewReport,
+    now: DateTime<Utc>,
 ) -> Result<Report, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let event_slot = args.push(Arg::Bytes(report.event_id.as_bytes().to_vec()));
     let reporter_slot = args.push(Arg::Bytes(report.reporter_pubkey.as_bytes().to_vec()));

@@ -12,8 +12,8 @@ use std::io::Write;
 use std::sync::Arc;
 
 use nostream_config::settings::{Settings, WotSettings};
+use nostream_core::wot::WotGraph;
 use nostream_core::{Event, Kind, Pubkey, SettingsPubkey};
-use nostream_relay::wot::WotGraph;
 use nostream_services::services::wot_graph_service::WotGraphService;
 use nostream_services::testing::{self, InMemoryEventRepository};
 use nostream_storage::repositories::EventRepository;

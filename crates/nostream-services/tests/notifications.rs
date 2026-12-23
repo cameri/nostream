@@ -11,7 +11,7 @@ use nostream_config::notifications::{
     AdminNotificationsSettings, OperatorNotificationChannelType, OperatorNotificationEventToggles,
 };
 use nostream_config::settings::AdminSettings;
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_services::services::notification_outbox_service::{
     NOTIFICATION_OUTBOX_BATCH_SIZE, NotificationOutboxService,
 };
@@ -286,7 +286,7 @@ fn runner(
             as Arc<dyn nostream_storage::repositories::NotificationOutboxRepository>,
         notification_delivery_log: Arc::clone(&delivery_log)
             as Arc<dyn nostream_storage::repositories::NotificationDeliveryLogRepository>,
-        reports: nostream_relay::testing::InMemoryReportRepository::new(),
+        reports: testing::InMemoryReportRepository::new(),
     };
     let settings = Arc::new(settings);
     let clock = testing::clock(NOW_MS);

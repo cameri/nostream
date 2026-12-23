@@ -29,6 +29,8 @@ pub mod paths;
 pub mod redaction;
 pub mod settings;
 pub mod store;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod validate;
 pub mod value;
 

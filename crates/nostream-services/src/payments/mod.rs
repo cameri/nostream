@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use nostream_config::settings::{Processor, Settings};
-use nostream_core::Kind;
+use nostream_core::{Clock, Kind, SystemClock};
 use nostream_storage::repositories::{Invoice, InvoiceStatus, InvoiceUnit};
 
 use crate::error::ServicesError;
@@ -133,10 +133,11 @@ pub fn resolve_with_env(
     }
 }
 
-/// `new Date()` in the capture: the processors stamp `createdAt`/`confirmedAt` with the wall
-/// clock, and no acceptance criterion depends on their instant.
+/// `new Date()` in the capture: the processors stamp `createdAt`/`confirmedAt` from the system
+/// clock through the seam, and no acceptance criterion depends on their instant.
 pub(crate) fn now() -> DateTime<Utc> {
-    chrono::Utc::now()
+    DateTime::from_timestamp_millis(i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX))
+        .unwrap_or(DateTime::UNIX_EPOCH)
 }
 
 /// The lowercase invoice unit a provider reports.

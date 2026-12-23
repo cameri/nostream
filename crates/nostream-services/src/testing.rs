@@ -5,9 +5,9 @@
 //! `cfg(test)` covers this crate's own unit tests, and the `testing` feature covers the
 //! integration tests and `nostreamd`'s wiring test, which link the crate as a dependency and
 //! enable the feature from their `[dev-dependencies]`. The feature forwards
-//! `nostream-relay/testing`, which is where the doubles this module reuses live — the same
-//! reason `nostream_relay::testing` exists (ADR 0034, D45). No database, no network and
-//! no Tor daemon is needed by anything here.
+//! `nostream-config/testing` and `nostream-storage/testing`, where the shared doubles and
+//! fixtures this module reuses live (ADR 0034, D45; ADR 0037, D59). No database, no network
+//! and no Tor daemon is needed by anything here.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -21,6 +21,7 @@ use nostream_config::notifications::{
 };
 use nostream_config::settings::Settings;
 use nostream_core::clock::Clock;
+use nostream_core::error::FetchError;
 use nostream_core::nip05::{FetchOutcome, Nip05Fetch};
 use nostream_core::{Event, EventId, Kind, Pubkey, Secret};
 use nostream_storage::repositories::{
@@ -34,15 +35,11 @@ use crate::http::{HttpClient, HttpFuture, HttpResponse};
 use crate::scheduler::WorkerSpec;
 use crate::services::event_import_service::PersistedBatch;
 
-pub use nostream_relay::testing::{
+pub use nostream_config::testing::{nip43_settings, settings, settings_with_ewma};
+pub use nostream_storage::testing::{
     InMemoryDvmJobRepository, InMemoryEventRepository, InMemoryNip05Repository,
-    InMemoryUserRepository, Trace, UpsertFailure,
+    InMemoryReportRepository, InMemoryUserRepository, Trace, UpsertFailure,
 };
-
-/// The relay's test settings document, which the services read the same way.
-pub fn settings() -> Settings {
-    nostream_relay::testing::settings()
-}
 
 /// A settings document with payments enabled and one admission fee.
 pub fn payments_settings(processor: nostream_config::settings::Processor) -> Settings {
@@ -211,11 +208,23 @@ pub struct Nip05Call {
     pub max_redirects: usize,
 }
 
+/// A scripted fetch failure's message, carried as a typed source error.
+#[derive(Debug)]
+struct ScriptedFailure(String);
+
+impl std::fmt::Display for ScriptedFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ScriptedFailure {}
+
 /// A NIP-05 fetch seam with a script and a call log.
 #[derive(Debug, Default)]
 pub struct FakeNip05Fetch {
     calls: Mutex<Vec<Nip05Call>>,
-    script: Mutex<VecDeque<Result<FetchOutcome, String>>>,
+    script: Mutex<VecDeque<Result<FetchOutcome, FetchError>>>,
 }
 
 impl FakeNip05Fetch {
@@ -240,7 +249,9 @@ impl FakeNip05Fetch {
         self.script
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(Err(reason.into()));
+            .push_back(Err(FetchError::Transport {
+                source: Box::new(ScriptedFailure(reason.into())),
+            }));
     }
 
     /// Every call, in order.
@@ -279,10 +290,10 @@ impl Nip05Fetch for FakeNip05Fetch {
                 .pop_front()
             {
                 Some(Ok(outcome)) => Ok(outcome),
-                Some(Err(reason)) => Err(nostream_core::CoreError::Fetch(reason)),
-                None => Err(nostream_core::CoreError::Fetch(
-                    "no scripted response".to_owned(),
-                )),
+                Some(Err(error)) => Err(nostream_core::CoreError::Fetch(error)),
+                None => Err(nostream_core::CoreError::Fetch(FetchError::Transport {
+                    source: Box::new(ScriptedFailure("no scripted response".to_owned())),
+                })),
             }
         })
     }
@@ -1081,7 +1092,7 @@ pub fn context(settings: nostream_config::Settings) -> crate::context::ServiceCo
         settings: Arc::new(settings),
         clock: clock(1_700_000_000_000),
         random: Arc::new(nostream_core::random::SeededRandom::new(7)),
-        keys: Arc::new(nostream_relay::relay_key::RelayKeySource::from_values(
+        keys: Arc::new(nostream_core::relay_key::RelayKeySource::from_values(
             None, None,
         )),
         stores: Arc::new(crate::unavailable::ServiceStores {
@@ -1092,7 +1103,7 @@ pub fn context(settings: nostream_config::Settings) -> crate::context::ServiceCo
             dvm_jobs: InMemoryDvmJobRepository::new(),
             notification_outbox: InMemoryOutboxRepository::new(),
             notification_delivery_log: InMemoryDeliveryLogRepository::new(),
-            reports: nostream_relay::testing::InMemoryReportRepository::new(),
+            reports: InMemoryReportRepository::new(),
         }),
         hub,
         http,
@@ -1126,4 +1137,32 @@ pub fn signed_event(
 /// A pubkey from a byte.
 pub fn pubkey(byte: u8) -> Pubkey {
     Pubkey::from_byte_array([byte; 32])
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use nostream_core::CoreError;
+
+    #[tokio::test]
+    async fn fake_nip05_fail_and_absent_script_are_typed_fetch_errors() {
+        let fetch = FakeNip05Fetch::new();
+
+        let error = fetch.get("https://example.com", 1, 2, 3).await.unwrap_err();
+        assert!(matches!(
+            error,
+            CoreError::Fetch(FetchError::Transport { .. })
+        ));
+        assert_eq!(error.to_string(), "no scripted response");
+
+        fetch.fail("connection reset");
+        let error = fetch.get("https://example.com", 1, 2, 3).await.unwrap_err();
+        assert!(matches!(
+            error,
+            CoreError::Fetch(FetchError::Transport { .. })
+        ));
+        assert_eq!(error.to_string(), "connection reset");
+    }
 }

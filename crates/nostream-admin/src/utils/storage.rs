@@ -2,6 +2,8 @@
 
 use nostream_core::Filter;
 
+use crate::error::{AdminError, InvalidRequest, TimestampField};
+
 /// `ADMIN_OPS_STORAGE_MAX_KINDS`.
 pub const MAX_KINDS: usize = 20;
 
@@ -28,9 +30,9 @@ pub fn parse_query(
     raw_since: Option<&str>,
     raw_until: Option<&str>,
     now_seconds: i64,
-) -> Result<StorageQuery, String> {
+) -> Result<StorageQuery, AdminError> {
     let Some(raw_kinds) = raw_kinds.filter(|kinds| !kinds.trim().is_empty()) else {
-        return Err("kinds query parameter is required (comma-separated event kinds)".to_owned());
+        return Err(invalid_request(InvalidRequest::MissingKinds));
     };
 
     let mut kinds: Vec<u64> = Vec::new();
@@ -39,17 +41,21 @@ pub fn parse_query(
         .map(str::trim)
         .filter(|part| !part.is_empty())
     {
-        let kind = part.parse::<i64>().map_err(|_| kinds_message())?;
+        let kind = part
+            .parse::<i64>()
+            .map_err(|_| invalid_request(InvalidRequest::MalformedKinds))?;
         if !(0..=65_535).contains(&kind) {
-            return Err(kinds_message());
+            return Err(invalid_request(InvalidRequest::MalformedKinds));
         }
         kinds.push(u64::try_from(kind).unwrap_or(0));
     }
     if kinds.is_empty() {
-        return Err(kinds_message());
+        return Err(invalid_request(InvalidRequest::MalformedKinds));
     }
     if kinds.len() > MAX_KINDS {
-        return Err(format!("at most {MAX_KINDS} kinds are allowed per request"));
+        return Err(invalid_request(InvalidRequest::TooManyKinds {
+            max: MAX_KINDS,
+        }));
     }
     let mut unique: Vec<u64> = Vec::new();
     for kind in kinds {
@@ -58,19 +64,19 @@ pub fn parse_query(
         }
     }
 
-    let since = parse_timestamp(raw_since, "since")?;
-    let until = parse_timestamp(raw_until, "until")?;
+    let since = parse_timestamp(raw_since, TimestampField::Since)?;
+    let until = parse_timestamp(raw_until, TimestampField::Until)?;
 
     let effective_until = until.unwrap_or(now_seconds);
     let effective_since = since.unwrap_or(effective_until - DEFAULT_WINDOW_SECONDS);
 
     if effective_since > effective_until {
-        return Err("since must be less than or equal to until".to_owned());
+        return Err(invalid_request(InvalidRequest::SinceAfterUntil));
     }
     if effective_until - effective_since > MAX_WINDOW_SECONDS {
-        return Err(format!(
-            "time window must not exceed {MAX_WINDOW_SECONDS} seconds"
-        ));
+        return Err(invalid_request(InvalidRequest::WindowTooLong {
+            max_seconds: MAX_WINDOW_SECONDS,
+        }));
     }
 
     Ok(StorageQuery {
@@ -80,18 +86,16 @@ pub fn parse_query(
     })
 }
 
-fn kinds_message() -> String {
-    "kinds must be a comma-separated list of integers between 0 and 65535".to_owned()
+fn invalid_request(reason: InvalidRequest) -> AdminError {
+    AdminError::Invalid { reason }
 }
 
-fn parse_timestamp(raw: Option<&str>, label: &str) -> Result<Option<i64>, String> {
+fn parse_timestamp(raw: Option<&str>, field: TimestampField) -> Result<Option<i64>, AdminError> {
     match raw {
         None | Some("") => Ok(None),
         Some(value) => match value.parse::<i64>() {
             Ok(timestamp) if timestamp >= 0 => Ok(Some(timestamp)),
-            _ => Err(format!(
-                "{label} must be a non-negative unix timestamp in seconds"
-            )),
+            _ => Err(invalid_request(InvalidRequest::InvalidTimestamp { field })),
         },
     }
 }
@@ -120,8 +124,19 @@ mod tests {
 
     #[test]
     fn kinds_are_required() {
-        assert!(parse_query(None, None, None, NOW).is_err());
-        assert!(parse_query(Some("  "), None, None, NOW).is_err());
+        for raw in [None, Some("  ")] {
+            let error = parse_query(raw, None, None, NOW).unwrap_err();
+            assert!(matches!(
+                &error,
+                AdminError::Invalid {
+                    reason: InvalidRequest::MissingKinds
+                }
+            ));
+            assert_eq!(
+                error.to_string(),
+                "admin request is invalid: kinds query parameter is required (comma-separated event kinds)"
+            );
+        }
     }
 
     #[test]
@@ -130,13 +145,33 @@ mod tests {
         assert!(parse_query(Some(&twenty.join(",")), None, None, NOW).is_ok());
         let twenty_one: Vec<String> = (0..21).map(|kind| kind.to_string()).collect();
         let error = parse_query(Some(&twenty_one.join(",")), None, None, NOW).unwrap_err();
-        assert_eq!(error, "at most 20 kinds are allowed per request");
+        assert!(matches!(
+            &error,
+            AdminError::Invalid {
+                reason: InvalidRequest::TooManyKinds { max: MAX_KINDS }
+            }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "admin request is invalid: at most 20 kinds are allowed per request"
+        );
     }
 
     #[test]
     fn a_kind_out_of_range_is_refused() {
-        assert!(parse_query(Some("65536"), None, None, NOW).is_err());
-        assert!(parse_query(Some("-1"), None, None, NOW).is_err());
+        for raw in ["65536", "-1"] {
+            let error = parse_query(Some(raw), None, None, NOW).unwrap_err();
+            assert!(matches!(
+                &error,
+                AdminError::Invalid {
+                    reason: InvalidRequest::MalformedKinds
+                }
+            ));
+            assert_eq!(
+                error.to_string(),
+                "admin request is invalid: kinds must be a comma-separated list of integers between 0 and 65535"
+            );
+        }
     }
 
     #[test]
@@ -158,12 +193,64 @@ mod tests {
             NOW,
         )
         .unwrap_err();
-        assert!(error.starts_with("time window must not exceed"));
+        assert!(matches!(
+            &error,
+            AdminError::Invalid {
+                reason: InvalidRequest::WindowTooLong {
+                    max_seconds: MAX_WINDOW_SECONDS
+                }
+            }
+        ));
+        assert!(
+            error
+                .to_string()
+                .starts_with("admin request is invalid: time window must not exceed")
+        );
     }
 
     #[test]
     fn since_after_until_is_refused() {
         let error = parse_query(Some("1"), Some("200"), Some("100"), NOW).unwrap_err();
-        assert_eq!(error, "since must be less than or equal to until");
+        assert!(matches!(
+            &error,
+            AdminError::Invalid {
+                reason: InvalidRequest::SinceAfterUntil
+            }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "admin request is invalid: since must be less than or equal to until"
+        );
+    }
+
+    #[test]
+    fn timestamp_fields_are_named_in_the_typed_refusal() {
+        let since = parse_query(Some("1"), Some("-1"), None, NOW).unwrap_err();
+        assert!(matches!(
+            &since,
+            AdminError::Invalid {
+                reason: InvalidRequest::InvalidTimestamp {
+                    field: TimestampField::Since
+                }
+            }
+        ));
+        assert_eq!(
+            since.to_string(),
+            "admin request is invalid: since must be a non-negative unix timestamp in seconds"
+        );
+
+        let until = parse_query(Some("1"), None, Some("-1"), NOW).unwrap_err();
+        assert!(matches!(
+            &until,
+            AdminError::Invalid {
+                reason: InvalidRequest::InvalidTimestamp {
+                    field: TimestampField::Until
+                }
+            }
+        ));
+        assert_eq!(
+            until.to_string(),
+            "admin request is invalid: until must be a non-negative unix timestamp in seconds"
+        );
     }
 }
