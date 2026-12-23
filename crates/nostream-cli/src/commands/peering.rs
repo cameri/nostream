@@ -73,8 +73,8 @@ async fn ledger(data_dir: &Path, json: bool) -> Result<CommandOutput, CliError> 
 fn format_payment(payment: &PeeringPayment) -> Vec<String> {
     vec![
         format!("peer_pubkey: {}", payment.peer_pubkey),
-        format!("  direction: {}", payment.direction),
-        format!("  status: {}", payment.status),
+        format!("  direction: {}", payment.direction.as_str()),
+        format!("  status: {}", payment.status.as_str()),
         format!(
             "  current_invoice_id: {}",
             option_text(payment.current_invoice_id.as_deref())
