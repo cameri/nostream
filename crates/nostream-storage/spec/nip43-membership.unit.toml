@@ -1,21 +1,21 @@
 # The membership-list surface: the publisher, the payments call site, the daemon's
 # reconcile loop and its worker registration, bound to the tests that pin each rule (ADR 0033).
 #
-# The import scan covers `crates/nostream-relay/src/nip43_membership.rs` only: the publisher
-# declares a `nostream_storage` edge and a `nostream_config` edge, which is where the
-# declaration's two capabilities come from. The call sites in `nostream-services` (the
+# The import scan covers `crates/nostream-storage/src/nip43_membership.rs` only: the publisher
+# imports `nostream_config` for the settings it reads, while its repository access goes through
+# `crate::repositories` inside `nostream-storage`. The call sites in `nostream-services` (the
 # payments service and the reconcile worker) and `nostream-mcp` (the door that writes and
 # does not publish) are pinned by their stories' tests, not by this layer rule — a
 # `unit-check` surface takes one source, and the seam is deliberately one signer.
 [surface]
 name = "nip43-membership"
-crate = "nostream-relay"
+crate = "nostream-storage"
 module = "nip43_membership"
 symbol = "MembershipListPublisher"
 
 [capabilities]
 egress = []
-db = ["nostream_storage::repositories"]
+db = []
 config = ["nostream_config"]
 
 [[story]]
