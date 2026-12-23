@@ -146,11 +146,12 @@ resolver 3:
   own crate's type** — `nostream-config` returns `ConfigError`, and the CLI's library
   modules (`crates/nostream-cli/src/`) return `CliError`. A library never returns another
   crate's error type, so no crate has to depend on `nostream-cli` to name a failure.
-- **`anyhow` appears only in `crates/nostreamd/src/main.rs` and
-  `crates/nostream-cli/src/main.rs`.** The binaries compose, log and exit; they are not
-  part of any library's contract. The check CI's reviewers use — it searches **every**
-  source file, not just the `lib.rs` roots, and skips comment lines that merely name the
-  crate:
+- **`anyhow` is used only by the two binaries, `crates/nostreamd/src/main.rs` and
+  `crates/nostream-cli/src/main.rs`, and the manifests declare it only for those two
+  crates (`Cargo.toml`, `crates/nostream-cli/Cargo.toml`, `crates/nostreamd/Cargo.toml`).**
+  The binaries compose, log and exit; they are not part of any library's contract. The
+  checks CI's reviewers use search **every** source file, not just the `lib.rs` roots, and
+  skip comment lines that merely name the crate:
 
   ```
   grep -rn 'anyhow' crates --include=*.rs \
@@ -158,8 +159,16 @@ resolver 3:
     | grep -vE '^[^:]+:[0-9]+:\s*(//|///|//!)'
   ```
 
-  → no output. Re-proven 2026-10-18 by adding `fn probe() -> anyhow::Result<()>` to
-  `crates/nostream-config/src/load.rs`, which the check printed.
+  and the manifests declare the dependency only beside those two binaries:
+
+  ```
+  grep -rn 'anyhow' crates/*/Cargo.toml \
+    | grep -vE 'crates/nostream-cli/Cargo\.toml|crates/nostreamd/Cargo\.toml'
+  ```
+
+  → both print nothing. Re-proven 2026-10-18 by adding
+  `fn probe() -> anyhow::Result<()>` to `crates/nostream-config/src/load.rs`, which the
+  source check printed.
 - **A subsystem that is not implemented returns
   `Error::NotImplemented { module: "path::to::call" }` — never `todo!()`,
   `unimplemented!()` or `panic!()`.** The daemon's `main` maps that variant to exit code

@@ -103,6 +103,22 @@ given = "a stored document whose only fault is a fractional limits.event.pow.per
 when = "PATCH /admin/moderation/limits blacklists a pubkey"
 then = "it answers 400 with the typed issue, settings.yaml is unchanged and no settings.changed row is queued"
 
+[[story]]
+name = "a_notifications_patch_reports_a_non_mapping_user_document_as_settings_path"
+target = "typed_schema_doors"
+test = "a_notifications_patch_reports_a_non_mapping_user_document_as_settings_path"
+given = "a user settings document that is a scalar rather than a mapping"
+when = "patch_notifications applies an enabled notifications patch"
+then = "the handler reports AdminError::Internal(InternalFailure::SettingsPath) for admin.notifications with the non-object path message"
+
+[[story]]
+name = "a_panicking_settings_closure_is_a_typed_blocking_task_join_error"
+target = "typed_schema_doors"
+test = "a_panicking_settings_closure_is_a_typed_blocking_task_join_error"
+given = "an AdminState and a settings-write closure that panics"
+when = "AdminState::write runs the closure on the blocking pool"
+then = "the returned error is AdminError::Internal(InternalFailure::BlockingTaskJoin)"
+
 [proof]
 command = "cargo test --workspace --all-features"
 expect = "test result: ok."

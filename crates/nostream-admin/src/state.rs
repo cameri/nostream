@@ -25,7 +25,7 @@ use nostream_storage::repositories::EventPurgeCounts;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::{AdminError, EscapedAdminError};
+use crate::error::{AdminError, EscapedAdminError, InternalFailure};
 
 /// The heartbeat TTL every monitored row is judged against (`ADMIN_OPS_HEARTBEAT_TTL_SECONDS`,
 /// `src/utils/admin-ops-store.ts:9`).
@@ -454,8 +454,8 @@ impl AdminState {
             let files = Arc::clone(&state);
             let (payload, out) = tokio::task::spawn_blocking(move || work(&files))
                 .await
-                .map_err(|error| {
-                    AdminError::Internal(format!("a blocking admin task failed: {error}"))
+                .map_err(|source| {
+                    AdminError::Internal(InternalFailure::BlockingTaskJoin { source })
                 })?;
             if let Some(payload) = payload {
                 state.enqueue_settings_changed(payload).await;
@@ -463,7 +463,7 @@ impl AdminState {
             Ok::<T, AdminError>(out)
         })
         .await
-        .map_err(|error| AdminError::Internal(format!("an admin write task failed: {error}")))?
+        .map_err(|source| AdminError::Internal(InternalFailure::WriteTaskJoin { source }))?
     }
 
     /// The admin audit file: `<config>/admin-audit.jsonl` (D9).
@@ -517,8 +517,9 @@ impl AdminState {
                 log_fit_issue(&self.runtime, &issue);
                 // The defaults' finding is rendered verbatim here; the log writers escape
                 // `AdminError` once through `EscapedAdminError` (ADR 0022 D4).
-                fit(&defaults, &defaults)
-                    .map_err(|issue| AdminError::Internal(format!("settings do not fit: {issue}")))
+                fit(&defaults, &defaults).map_err(|issue| {
+                    AdminError::Internal(InternalFailure::SettingsDoNotFit { issue })
+                })
             }
         }
     }

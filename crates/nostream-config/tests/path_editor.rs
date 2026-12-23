@@ -52,10 +52,19 @@ fn parses_typed_json_values() {
     );
     let array = parse_typed_json("[1,2,3]").expect("json array");
     assert!(matches!(array, Value::Sequence(entries) if entries.len() == 3));
+    let error = parse_typed_json("{").expect_err("invalid json");
+    assert!(matches!(
+        error,
+        nostream_config::ConfigError::InvalidJsonValue { .. }
+    ));
+    let rendered = error.to_string();
     assert!(
-        parse_typed_json("{")
-            .expect_err("invalid json")
-            .starts_with("Invalid JSON value")
+        rendered.starts_with("Invalid JSON value: "),
+        "typed display prefix: {rendered}"
+    );
+    assert!(
+        rendered.contains("EOF while parsing an object"),
+        "the serde detail is kept: {rendered}"
     );
 }
 

@@ -26,6 +26,7 @@ use nostream_admin::controllers::request_context::{ClientInfo, RequestDocument};
 use nostream_admin::controllers::{
     patch_moderation_limits, patch_notifications, post_moderation_actions, post_settings_validate,
 };
+use nostream_admin::error::{AdminError, InternalFailure};
 use serde_json::{Map, Value, json};
 
 /// A 64-character hex pubkey, the form both moderation routes accept.
@@ -140,6 +141,54 @@ async fn a_notifications_patch_is_refused_when_the_document_does_not_fit_the_typ
         outbox_rows(&server).await.is_empty(),
         "a refused write queues no settings.changed row"
     );
+}
+
+#[tokio::test]
+async fn a_notifications_patch_reports_a_non_mapping_user_document_as_settings_path() {
+    let server = TestServer::start().await;
+    std::fs::write(server.config_dir.join("settings.yaml"), "scalar\n").unwrap();
+
+    let body = json!({ "enabled": true });
+    let error = patch_notifications::handle(
+        State(Arc::clone(&server.state)),
+        AdminRateLimited,
+        Session {
+            expires_at: i64::MAX,
+        },
+        ClientInfo {
+            address: String::new(),
+            secure: false,
+        },
+        JsonBody(body_as_object(&body)),
+    )
+    .await
+    .expect_err("a non-mapping settings document cannot take the notifications block");
+
+    assert!(matches!(
+        &error.0,
+        AdminError::Internal(InternalFailure::SettingsPath { path, .. })
+            if path == "admin.notifications"
+    ));
+    assert_eq!(
+        error.0.to_string(),
+        "admin.notifications: Cannot set key admin on non-object path"
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_settings_closure_is_a_typed_blocking_task_join_error() {
+    let server = TestServer::start().await;
+
+    let error = server
+        .state
+        .write::<()>(|_| panic!("settings closure failed"))
+        .await
+        .expect_err("the blocking task panic is reported");
+
+    assert!(matches!(
+        error,
+        AdminError::Internal(InternalFailure::BlockingTaskJoin { .. })
+    ));
 }
 
 #[tokio::test]

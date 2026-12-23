@@ -28,6 +28,7 @@ use nostream_core::nip43::{
 use nostream_core::relay_key::RelayKeySource;
 use tracing::{info, warn};
 
+use crate::error::StorageError;
 use crate::repositories::{EventRecord, EventRepository, UserRepository};
 
 /// The kind of the membership list (`NIP43_MEMBERSHIP_LIST`, `src/constants/base.ts:61`).
@@ -110,7 +111,7 @@ impl MembershipListPublisher {
     /// The derived admitted set, reused while the users revision holds and re-scanned when it
     /// moves. A revision read that fails warns and scans, because the read only decides
     /// whether the scan can be skipped and must never block a membership change.
-    async fn admitted_members(&self) -> Result<Arc<[Pubkey]>, String> {
+    async fn admitted_members(&self) -> Result<Arc<[Pubkey]>, StorageError> {
         let revision = match self.users.users_revision().await {
             Ok(revision) => Some(revision),
             Err(error) => {
@@ -133,12 +134,7 @@ impl MembershipListPublisher {
             }
         }
 
-        let members: Arc<[Pubkey]> = self
-            .users
-            .find_admitted_pubkeys(QUERY_LIMIT)
-            .await
-            .map_err(|error| error.to_string())?
-            .into();
+        let members: Arc<[Pubkey]> = self.users.find_admitted_pubkeys(QUERY_LIMIT).await?.into();
         if let Some(revision) = revision {
             *self
                 .cached_members

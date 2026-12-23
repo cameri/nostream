@@ -7,7 +7,7 @@
 //! recency-weighted event count, and the difficulty is scaled from the ratio of the observed
 //! per-second rate to `targetEventsPerSecond`.
 
-use crate::error::CoreError;
+use crate::error::{CoreError, MessageError};
 
 /// The adaptive-difficulty knobs, copied from the settings section of the same name.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,7 +71,7 @@ pub fn compute_difficulty(
 ) -> Result<u32, CoreError> {
     if observed_events_per_second.is_nan() {
         return Err(CoreError::InvalidMessage(
-            "adaptive pow: the event rate is not a number".to_owned(),
+            MessageError::AdaptivePowRateNotNumber,
         ));
     }
 
@@ -151,6 +151,20 @@ mod tests {
         assert_eq!(compute_difficulty(&CONFIG, 75.0).unwrap(), 12);
         // Far above the target saturates at the ceiling.
         assert_eq!(compute_difficulty(&CONFIG, 1_000_000.0).unwrap(), 24);
+    }
+
+    #[test]
+    fn a_non_number_rate_is_a_typed_refusal() {
+        let error = compute_difficulty(&CONFIG, f64::NAN).unwrap_err();
+
+        assert!(matches!(
+            error,
+            CoreError::InvalidMessage(MessageError::AdaptivePowRateNotNumber)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "invalid message: adaptive pow: the event rate is not a number"
+        );
     }
 
     #[test]

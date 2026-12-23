@@ -1,6 +1,6 @@
 //! `nostreamd` — the relay daemon entry point.
 //!
-//! `anyhow` is allowed here (binaries only, spec D10); the library carries the typed errors.
+//! `anyhow` is used at this binary boundary only; the library carries the typed errors.
 
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
@@ -98,24 +98,39 @@ struct Cli {
 }
 
 fn main() -> ExitCode {
+    match process() {
+        Ok(code) => code,
+        Err(error) => report_error(&error, &mut |line| eprintln!("{line}")),
+    }
+}
+
+/// Emits a process error line and returns the exit code the daemon contract gives it.
+fn report_error(error: &anyhow::Error, emit: &mut impl FnMut(&str)) -> ExitCode {
+    if let Some(daemon_error) = error.downcast_ref::<DaemonError>() {
+        match daemon_error {
+            DaemonError::InvalidSettings { count } => {
+                emit(&format!("settings invalid: {count} issues"));
+                return ExitCode::from(2);
+            }
+            DaemonError::NotImplemented { module } => {
+                emit(&format!("not implemented in Phase 1 (job 005): {module}"));
+                return ExitCode::from(1);
+            }
+            other => {
+                emit(&format!("{other}"));
+                return ExitCode::from(1);
+            }
+        }
+    }
+    emit(&format!("{error}"));
+    ExitCode::from(1)
+}
+
+fn process() -> anyhow::Result<ExitCode> {
     let cli = Cli::parse();
     let outcome = run(cli);
     telemetry::flush();
-    match outcome {
-        Ok(code) => code,
-        Err(DaemonError::InvalidSettings { count }) => {
-            eprintln!("settings invalid: {count} issues");
-            ExitCode::from(2)
-        }
-        Err(DaemonError::NotImplemented { module }) => {
-            eprintln!("not implemented in Phase 1 (job 005): {module}");
-            ExitCode::from(1)
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::from(1)
-        }
-    }
+    Ok(outcome?)
 }
 
 fn run(cli: Cli) -> Result<ExitCode, DaemonError> {
@@ -449,5 +464,44 @@ async fn wait_for_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn report(error: anyhow::Error) -> (ExitCode, String) {
+        let mut output = String::new();
+        let exit = report_error(&error, &mut |line| {
+            output.push_str(line);
+            output.push('\n');
+        });
+        (exit, output)
+    }
+
+    #[test]
+    fn report_error_keeps_the_daemon_exit_and_message_contract() {
+        let (exit, output) = report(anyhow::Error::new(DaemonError::InvalidSettings {
+            count: 3,
+        }));
+        assert_eq!(exit, ExitCode::from(2));
+        assert_eq!(output, "settings invalid: 3 issues\n");
+
+        let (exit, output) = report(anyhow::Error::new(DaemonError::NotImplemented {
+            module: "m",
+        }));
+        assert_eq!(exit, ExitCode::from(1));
+        assert_eq!(output, "not implemented in Phase 1 (job 005): m\n");
+
+        let (exit, output) = report(anyhow::Error::new(DaemonError::Setup("boom".to_owned())));
+        assert_eq!(exit, ExitCode::from(1));
+        assert_eq!(output, "daemon setup failed: boom\n");
+
+        let (exit, output) = report(anyhow::anyhow!("plain failure"));
+        assert_eq!(exit, ExitCode::from(1));
+        assert_eq!(output, "plain failure\n");
     }
 }

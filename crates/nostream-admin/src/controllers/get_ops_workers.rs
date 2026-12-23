@@ -11,6 +11,7 @@ use crate::controllers::admin_auth_middleware::Session;
 use crate::controllers::admin_rate_limit_middleware::AdminRateLimited;
 use crate::controllers::request_context::RequestSettings;
 use crate::controllers::with_admin_controller_request_handler::{HandlerResult, json_response};
+use crate::error::{AdminError, InternalFailure, JsonDocument};
 use crate::state::AdminState;
 
 pub async fn handle(
@@ -20,8 +21,12 @@ pub async fn handle(
     RequestSettings(settings): RequestSettings,
 ) -> HandlerResult {
     let workers = crate::utils::workers::rows(&state, &settings);
-    let workers = serde_json::to_value(workers)
-        .map_err(|error| crate::error::AdminError::Internal(format!("workers to JSON: {error}")))?;
+    let workers = serde_json::to_value(workers).map_err(|source| {
+        AdminError::Internal(InternalFailure::Json {
+            document: JsonDocument::Workers,
+            source,
+        })
+    })?;
     Ok(json_response(
         StatusCode::OK,
         &json!({ "workers": workers }),

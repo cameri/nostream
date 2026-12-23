@@ -14,7 +14,7 @@
 //! and reconcile engine the relay's NIP-77 session will drive.
 
 use crate::constants::MAX_SAFE_INTEGER;
-use crate::error::CoreError;
+use crate::error::{CoreError, NegentropyStorageError};
 use crate::event::{Event, EventId};
 
 pub use negentropy::{
@@ -34,9 +34,9 @@ pub fn storage_from_items(
 
     for (created_at, id) in items {
         if created_at < 0 || created_at as u64 >= MAX_SAFE_INTEGER {
-            return Err(CoreError::InvalidNegentropyStorage(format!(
-                "bad timestamp for added item: {created_at}"
-            )));
+            return Err(CoreError::InvalidNegentropyStorage(
+                NegentropyStorageError::BadTimestamp { created_at },
+            ));
         }
 
         storage
@@ -44,12 +44,14 @@ pub fn storage_from_items(
                 created_at as u64,
                 NegentropyId::from_byte_array(*id.as_bytes()),
             )
-            .map_err(|error| CoreError::InvalidNegentropyStorage(error.to_string()))?;
+            .map_err(|source| {
+                CoreError::InvalidNegentropyStorage(NegentropyStorageError::Insert { source })
+            })?;
     }
 
-    storage
-        .seal()
-        .map_err(|error| CoreError::InvalidNegentropyStorage(error.to_string()))?;
+    storage.seal().map_err(|source| {
+        CoreError::InvalidNegentropyStorage(NegentropyStorageError::Seal { source })
+    })?;
 
     Ok(storage)
 }
@@ -94,6 +96,12 @@ mod tests {
         let error = storage_from_items([(-1, EventId::from_byte_array([1; 32]))]).unwrap_err();
 
         assert!(error.to_string().contains("bad timestamp"), "{error}");
+        assert!(matches!(
+            error,
+            CoreError::InvalidNegentropyStorage(NegentropyStorageError::BadTimestamp {
+                created_at: -1
+            })
+        ));
     }
 
     #[test]

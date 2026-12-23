@@ -333,7 +333,8 @@ pub fn set(
 
     let value = match value_type {
         ValueType::Inferred => parse_value(raw_value).to_value(),
-        ValueType::Json => parse_typed_json(raw_value).map_err(CliError::reported_line)?,
+        ValueType::Json => parse_typed_json(raw_value)
+            .map_err(|error| CliError::reported_line(error.to_string()))?,
     };
 
     let user = load_user_settings(&paths.config_base_dir)
