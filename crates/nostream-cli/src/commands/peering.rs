@@ -29,7 +29,14 @@ pub struct LedgerOptions {
 }
 
 /// Runs `peering ledger` on a runtime the command owns.
+///
+/// Every failure after accepting `--json` is returned in the capture's `{"error":{...}}`
+/// envelope, validation and store-open/list refusals included (ADR 0015 D3).
 pub fn run(context: &Context, options: &LedgerOptions) -> Result<CommandOutput, CliError> {
+    run_inner(context, options).map_err(|error| error.enveloped(options.json))
+}
+
+fn run_inner(context: &Context, options: &LedgerOptions) -> Result<CommandOutput, CliError> {
     let Some(data_dir) = options.data_dir.as_deref() else {
         return Err(CliError::command(DATA_DIR_REQUIRED));
     };

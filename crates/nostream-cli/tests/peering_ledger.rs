@@ -219,3 +219,39 @@ fn a_missing_data_dir_is_refused_without_opening_a_store() {
         "the refusal names the required option: {stderr}"
     );
 }
+
+#[test]
+fn failures_under_json_use_the_error_envelope() {
+    let missing_data_dir = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["peering", "ledger", "--json"])
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+    assert_eq!(missing_data_dir.status.code(), Some(1));
+    let envelope: serde_json::Value = serde_json::from_slice(&missing_data_dir.stderr)
+        .expect("the refused --json run emits the error envelope");
+    assert_eq!(
+        envelope["error"]["message"],
+        serde_json::json!("the lmdb backend needs --data-dir <path>")
+    );
+    assert_eq!(envelope["error"]["code"], serde_json::json!(1));
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let missing_store = directory.path().join("missing-store");
+    let store_error = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .args(["peering", "ledger", "--json", "--data-dir"])
+        .arg(&missing_store)
+        .env_clear()
+        .output()
+        .expect("the binary runs");
+    assert_eq!(store_error.status.code(), Some(1));
+    let envelope: serde_json::Value = serde_json::from_slice(&store_error.stderr)
+        .expect("a store refusal under --json emits the error envelope");
+    assert_eq!(envelope["error"]["code"], serde_json::json!(1));
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("lmdb")),
+        "the envelope carries the store error: {envelope}"
+    );
+}
