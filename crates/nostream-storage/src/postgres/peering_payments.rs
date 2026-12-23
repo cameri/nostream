@@ -175,6 +175,7 @@ pub(crate) async fn settle_invoice(
     term_amount_msats: i64,
     term_period_seconds: i32,
     settled_at: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> Result<PeeringSettlementOutcome, StorageError> {
     let Some(payment) = lock_by_peer(&mut *connection, peer_pubkey).await? else {
         return Err(StorageError::InvalidArgument {
@@ -193,11 +194,11 @@ pub(crate) async fn settle_invoice(
             Ok(PeeringSettlementOutcome::Duplicate(payment))
         }
         PeeringSettlementOutcome::Applied(payment) => {
-            let stored = save(&mut *connection, &payment).await?;
+            let stored = save(&mut *connection, &payment, now).await?;
             Ok(PeeringSettlementOutcome::Applied(stored))
         }
         PeeringSettlementOutcome::Underpaid(payment) => {
-            let stored = save(&mut *connection, &payment).await?;
+            let stored = save(&mut *connection, &payment, now).await?;
             Ok(PeeringSettlementOutcome::Underpaid(stored))
         }
     }

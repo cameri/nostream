@@ -1012,7 +1012,7 @@ impl PeeringPaymentRepository for LmdbBackend {
             let peer_pubkey = *peer_pubkey;
             let invoice_id = invoice_id.to_owned();
             let settled_at = encoding::micros(settled_at);
-            let now = encoding::micros(Utc::now());
+            let now = self.now();
             self.write(move |txn, databases| {
                 peering_payments::settle_invoice(
                     txn,

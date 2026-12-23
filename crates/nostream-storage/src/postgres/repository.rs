@@ -243,6 +243,7 @@ impl PeeringPaymentRepository for PostgresBackend {
         settled_at: chrono::DateTime<chrono::Utc>,
     ) -> StorageFuture<'a, PeeringSettlementOutcome> {
         Box::pin(async move {
+            let now = self.now();
             // A concurrent settlement of the same invoice can commit between this transaction's
             // snapshot and its `FOR UPDATE` lock, which PostgreSQL reports as SQLSTATE 40001.
             // Retry the whole serializable transaction so the next attempt reads the committed
@@ -263,6 +264,7 @@ impl PeeringPaymentRepository for PostgresBackend {
                         term_amount_msats,
                         term_period_seconds,
                         settled_at,
+                        now,
                     )
                     .await?;
                     transaction.commit().await?;
@@ -824,6 +826,7 @@ impl PeeringPaymentRepository for PostgresTransaction {
         settled_at: chrono::DateTime<chrono::Utc>,
     ) -> StorageFuture<'a, PeeringSettlementOutcome> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
                 peering_payments::settle_invoice(
                     transaction,
@@ -833,6 +836,7 @@ impl PeeringPaymentRepository for PostgresTransaction {
                     term_amount_msats,
                     term_period_seconds,
                     settled_at,
+                    now,
                 )
                 .await
             })
