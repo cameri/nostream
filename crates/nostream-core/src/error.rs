@@ -175,8 +175,8 @@ pub enum ProxyRefusal {
     MissingStatusLine,
 
     /// The proxy answered a non-2xx status.
-    #[error("{0}")]
-    StatusLine(String),
+    #[error("{line}")]
+    StatusLine { line: String },
 }
 
 /// Renders an error and every cause below it, joined by `": "`.

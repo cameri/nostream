@@ -57,7 +57,15 @@ fn parses_typed_json_values() {
         error,
         nostream_config::ConfigError::InvalidJsonValue { .. }
     ));
-    assert!(error.to_string().starts_with("Invalid JSON value"));
+    let rendered = error.to_string();
+    assert!(
+        rendered.starts_with("Invalid JSON value: "),
+        "typed display prefix: {rendered}"
+    );
+    assert!(
+        rendered.contains("EOF while parsing an object"),
+        "the serde detail is kept: {rendered}"
+    );
 }
 
 #[test]

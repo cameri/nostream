@@ -78,15 +78,16 @@ impl Nip05Fetch for FakeFetch {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push((url.to_owned(), timeout_ms, max_bytes, max_redirects));
 
-            self.response
+            match self
+                .response
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_ref()
-                .map(|result| match result {
-                    Ok(outcome) => Ok(outcome.clone()),
-                    Err(error) => Err(scripted(error.to_string())),
-                })
-                .unwrap_or_else(|| Err(scripted("no scripted response")))
+                .take()
+            {
+                Some(Ok(outcome)) => Ok(outcome),
+                Some(Err(error)) => Err(error),
+                None => Err(scripted("no scripted response")),
+            }
         })
     }
 }

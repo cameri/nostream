@@ -442,7 +442,9 @@ async fn open_tunnel(
             let reason = if status_line.is_empty() {
                 ProxyRefusal::MissingStatusLine
             } else {
-                ProxyRefusal::StatusLine(status_line.chars().take(100).collect())
+                ProxyRefusal::StatusLine {
+                    line: status_line.chars().take(100).collect(),
+                }
             };
             Err(refused(reason))
         }
