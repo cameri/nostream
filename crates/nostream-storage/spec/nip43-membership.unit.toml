@@ -179,6 +179,14 @@ when = "both run to completion"
 then = "the process-wide lock serialises their read-modify-writes and the later one stores created_at = stored + 1"
 
 [[story]]
+name = "an_admitted_scan_failure_skips_the_publish"
+target = "nip43_membership"
+test = "an_admitted_scan_failure_skips_the_publish"
+given = "a user store whose admitted-pubkey scan fails and an empty event store"
+when = "the membership list is published"
+then = "the publish is skipped: no kind-13534 event is stored and no frame is broadcast"
+
+[[story]]
 name = "a_connected_client_receives_the_full_list"
 target = "nip43_membership"
 test = "a_connected_client_receives_the_full_list"
