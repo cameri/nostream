@@ -49,4 +49,12 @@ pub enum CoreError {
     /// A wire frame could not be decoded into a known message.
     #[error("invalid message: {0}")]
     InvalidMessage(String),
+
+    /// The relay's signing key configuration is missing or malformed.
+    #[error("relay configuration: {0}")]
+    Configuration(String),
+
+    /// A wired web-of-trust graph failed an operation.
+    #[error("wot graph: {0}")]
+    WotGraph(String),
 }

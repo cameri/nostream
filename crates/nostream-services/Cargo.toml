@@ -10,7 +10,6 @@ description = "Services, payment processors, the worker model and the NIP-66 mon
 [dependencies]
 nostream-config.workspace = true
 nostream-core.workspace = true
-nostream-relay.workspace = true
 nostream-scan.workspace = true
 nostream-storage.workspace = true
 base64.workspace = true
@@ -46,8 +45,9 @@ nostream-storage = { workspace = true, features = ["testing"] }
 
 [features]
 # The test-support doubles, off by default and on for the tests that name them. The
-# forwarding is mandatory: this crate's testing module calls `nostream_relay::testing`.
-testing = ["nostream-relay/testing"]
+# forwarding is mandatory: this crate's testing module calls `nostream_storage::testing`
+# and `nostream_config::testing`.
+testing = ["nostream-config/testing", "nostream-storage/testing"]
 
 [lints]
 workspace = true

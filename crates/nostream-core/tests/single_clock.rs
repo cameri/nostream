@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 const NEEDLES: [&str; 3] = ["Utc::now", "SystemTime::now", "Local::now"];
 const EXCLUDED: [&str; 4] = [
     "crates/nostream-core/src/clock.rs",
-    "crates/nostream-relay/src/testing.rs",
+    "crates/nostream-storage/src/testing.rs",
     "crates/nostream-services/src/testing.rs",
     "crates/nostream-storage/src/lmdb/testing.rs",
 ];

@@ -17,8 +17,9 @@ use nostream_storage::repositories::{
     UserPatch, UserRepository,
 };
 
+use nostream_core::wot::{WotFuture, WotGraph};
+
 use crate::handlers::Stores;
-use crate::wot::{WotFuture, WotGraph};
 
 /// The six stores, every call reporting `NotImplemented`.
 pub fn stores() -> Stores {

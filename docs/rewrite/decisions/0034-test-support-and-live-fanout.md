@@ -268,3 +268,5 @@ checks are weaker than an allocation count and stronger than nothing.
   is exported from `lib.rs`; `nostream-services` names it in three structs. That is deliberate
   for this change (the hub is the relay's), but a module of its own is the obvious next move
   when a second payload shape arrives.
+
+**Amended by #1207**: D45's shared in-memory repository doubles moved to `nostream_storage::testing` and the settings fixtures to `nostream_config::testing`; `nostream_relay::testing` and `nostream_services::testing` remain the test facades. The `PublishedEvent` payload moved to `nostream_core::PublishedEvent`.

@@ -33,7 +33,7 @@ nostream-relay = { path = ".", features = ["testing"] }
 
 [features]
 # The test-support doubles, off by default and on for the tests that name them.
-testing = ["nostream-core/testing"]
+testing = ["nostream-core/testing", "nostream-config/testing", "nostream-storage/testing"]
 
 [lints]
 workspace = true

@@ -40,11 +40,14 @@ mod keys;
 #[cfg(feature = "lmdb")]
 pub mod lmdb;
 pub mod migration;
+pub mod nip43_membership;
 pub mod opened;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod records;
 pub mod repositories;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 #[cfg(feature = "lmdb")]
 pub use backend::LmdbEnv;

@@ -15,8 +15,8 @@ use nostream_config::settings::{
     Limits, Nip05Mode, Nip05Settings,
 };
 use nostream_core::lifecycle::ShutdownState;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_core::{Kind, KindSelector, SettingsPubkey};
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::error::ServicesError;
 use nostream_services::services::maintenance_service::MaintenanceService;
 use nostream_services::services::notification_outbox_service::NotificationOutboxService;
@@ -494,7 +494,7 @@ async fn the_relay_restarted_notification_is_one_enqueue_and_obeys_its_toggle() 
         notification_outbox: Arc::clone(&outbox) as Arc<dyn NotificationOutboxRepository>,
         notification_delivery_log: Arc::clone(&delivery_log)
             as Arc<dyn NotificationDeliveryLogRepository>,
-        reports: nostream_relay::testing::InMemoryReportRepository::new(),
+        reports: testing::InMemoryReportRepository::new(),
     };
 
     // R8: the process's one row, through the same function `serve` calls.
@@ -605,7 +605,7 @@ fn runner(
         dvm_jobs: testing::InMemoryDvmJobRepository::new(),
         notification_outbox: testing::InMemoryOutboxRepository::new(),
         notification_delivery_log: testing::InMemoryDeliveryLogRepository::new(),
-        reports: nostream_relay::testing::InMemoryReportRepository::new(),
+        reports: testing::InMemoryReportRepository::new(),
     };
     let settings = Arc::new(settings);
     let clock = testing::clock(1_700_000_000_000);

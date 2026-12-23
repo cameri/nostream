@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use nostream_config::Settings;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_core::{Clock, Filter, SystemClock};
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::process;
 
 use crate::app::Context;

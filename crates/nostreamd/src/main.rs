@@ -11,10 +11,12 @@ use std::sync::Arc;
 use clap::Parser;
 use nostream_config::SettingsPaths;
 use nostream_core::clock::SystemClock;
-use nostream_core::lifecycle::ShutdownState;
+use nostream_core::lifecycle::{ShutdownState, drain_timeout};
 use nostream_core::nip05::Nip05Fetch;
 use nostream_core::random::SystemRandom;
-use nostream_relay::{Relay, relay::RelayConfig, relay_key::RelayKeySource};
+use nostream_core::relay_key::RelayKeySource;
+use nostream_core::wot::WotGraph;
+use nostream_relay::{Relay, relay::RelayConfig};
 use nostream_services::services::wot_graph_service::WotGraphService;
 use nostream_services::{HttpClient, ReqwestClient, ServiceContext};
 use nostreamd::{DaemonError, settings_gate, telemetry};
@@ -246,7 +248,7 @@ async fn serve(
     // The two bounds are the operator's; `from_settings` is where they are read.
     let mut relay_config = RelayConfig::from_settings(&settings);
     // The one environment read: the drain deadline is the operator's.
-    relay_config.drain_timeout = nostream_relay::transport::drain_timeout();
+    relay_config.drain_timeout = drain_timeout();
 
     // #1206: one opened backend; the relay and the services take their bundles from it.
     let repositories = nostreamd::stores::open(backend, &settings, data_dir.as_deref(), &|key| {
@@ -255,7 +257,7 @@ async fn serve(
     .await?;
     tracing::info!(backend = ?backend, "event store opened");
     let service_stores = Arc::new(nostream_services::ServiceStores::from(&repositories));
-    let wot: Arc<dyn nostream_relay::wot::WotGraph> = Arc::new(WotGraphService::new(
+    let wot: Arc<dyn WotGraph> = Arc::new(WotGraphService::new(
         Arc::clone(&settings),
         Arc::clone(&service_stores.events),
     ));

@@ -19,12 +19,12 @@ use tokio::task::AbortHandle;
 use nostream_config::Settings;
 use nostream_config::settings::DvmWorker;
 use nostream_core::Filter;
+use nostream_core::PublishedEvent;
 use nostream_core::clock::Clock;
 use nostream_core::crypto::sign_event;
 use nostream_core::event::{Event, EventId, Kind, Signature};
 use nostream_core::lifecycle::ShutdownState;
-use nostream_relay::PublishedEvent;
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_storage::repositories::{
     DvmJob, DvmJobStatus, DvmJobUpdate, EventRecord, FieldUpdate,
 };
