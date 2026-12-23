@@ -1,6 +1,6 @@
 //! `nostreamd` — the relay daemon entry point.
 //!
-//! `anyhow` is allowed here (binaries only, spec D10); the library carries the typed errors.
+//! `anyhow` is used at this binary boundary only; the library carries the typed errors.
 
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
@@ -96,22 +96,34 @@ struct Cli {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match run(cli) {
+    match process() {
         Ok(code) => code,
-        Err(DaemonError::InvalidSettings { count }) => {
-            eprintln!("settings invalid: {count} issues");
-            ExitCode::from(2)
-        }
-        Err(DaemonError::NotImplemented { module }) => {
-            eprintln!("not implemented in Phase 1 (job 005): {module}");
-            ExitCode::from(1)
-        }
         Err(error) => {
+            if let Some(daemon_error) = error.downcast_ref::<DaemonError>() {
+                match daemon_error {
+                    DaemonError::InvalidSettings { count } => {
+                        eprintln!("settings invalid: {count} issues");
+                        return ExitCode::from(2);
+                    }
+                    DaemonError::NotImplemented { module } => {
+                        eprintln!("not implemented in Phase 1 (job 005): {module}");
+                        return ExitCode::from(1);
+                    }
+                    other => {
+                        eprintln!("{other}");
+                        return ExitCode::from(1);
+                    }
+                }
+            }
             eprintln!("{error}");
             ExitCode::from(1)
         }
     }
+}
+
+fn process() -> anyhow::Result<ExitCode> {
+    let cli = Cli::parse();
+    Ok(run(cli)?)
 }
 
 fn run(cli: Cli) -> Result<ExitCode, DaemonError> {

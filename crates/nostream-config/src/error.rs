@@ -81,4 +81,11 @@ pub enum ConfigError {
     /// A restored backup does not validate over the defaults.
     #[error("Backup failed validation: {paths}")]
     BackupInvalid { paths: String },
+
+    /// A JSON value in the settings editor does not parse.
+    #[error("Invalid JSON value: {source}")]
+    InvalidJsonValue {
+        #[source]
+        source: serde_json::Error,
+    },
 }

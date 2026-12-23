@@ -16,8 +16,6 @@ use nostream_config::{Issue, validate_document_and_fit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::AdminError;
-
 /// One side of a pubkey or kind list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pair<T> {
@@ -92,21 +90,6 @@ pub enum ModerationError {
     Message(String),
     /// A `400 {"error":"Validation failed","issues":[…]}` answer.
     Validation(Vec<Issue>),
-}
-
-impl From<ModerationError> for AdminError {
-    fn from(error: ModerationError) -> Self {
-        match error {
-            ModerationError::Message(message) => AdminError::Invalid(message),
-            ModerationError::Validation(issues) => AdminError::Invalid(
-                issues
-                    .iter()
-                    .map(Issue::to_string)
-                    .collect::<Vec<String>>()
-                    .join("; "),
-            ),
-        }
-    }
 }
 
 /// The capture's two pubkey messages.
@@ -530,37 +513,6 @@ mod tests {
         assert_eq!(
             written["limits"]["event"]["pubkey"]["blacklist"][0],
             serde_yaml::Value::String("ab".repeat(32))
-        );
-    }
-
-    /// The join stays raw and the log writer escapes it once, so an operator-controlled path
-    /// cannot forge a second line in a logged `AdminError` (#1536, ADR 0022 D4).
-    #[test]
-    fn the_admin_error_writer_escapes_a_validation_join_once() {
-        let error = AdminError::from(ModerationError::Validation(vec![Issue::new(
-            "eventStore.back\nend",
-            "Unknown setting key",
-        )]));
-
-        assert_eq!(
-            error.to_string().lines().count(),
-            2,
-            "Display stays verbatim: {error:?}"
-        );
-        let rendered = crate::error::EscapedAdminError(&error).to_string();
-        assert_eq!(rendered.lines().count(), 1, "{rendered:?}");
-        assert!(
-            rendered.starts_with("admin request is invalid: "),
-            "{rendered:?}"
-        );
-        assert!(rendered.contains("eventStore.back\\nend"), "{rendered:?}");
-        assert!(
-            !rendered.contains("eventStore.back\\\\nend"),
-            "the escape is not doubled: {rendered:?}"
-        );
-        assert!(
-            !rendered.chars().any(char::is_control),
-            "no raw control character: {rendered:?}"
         );
     }
 }

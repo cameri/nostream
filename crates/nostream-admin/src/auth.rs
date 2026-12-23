@@ -12,7 +12,7 @@
 
 use nostream_config::Settings;
 
-use crate::error::AdminError;
+use crate::error::{AdminError, InternalFailure};
 use crate::utils::password::{
     hash_admin_password, verify_admin_password_hash, verify_plaintext_password,
 };
@@ -76,9 +76,8 @@ impl AuthSettings {
         secret: Option<&[u8]>,
         now_seconds: i64,
     ) -> Result<(String, i64), AdminError> {
-        let secret = secret.ok_or_else(|| {
-            AdminError::Internal("the admin session signer has no SECRET".to_owned())
-        })?;
+        let secret =
+            secret.ok_or_else(|| AdminError::Internal(InternalFailure::MissingSignerSecret))?;
         let expires_at = now_seconds + i64::try_from(self.session_ttl()).unwrap_or(i64::MAX);
         let token = session::create_token(&session::session_key(secret), expires_at);
         Ok((token, expires_at))

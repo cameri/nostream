@@ -11,8 +11,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nostream_core::error::FetchError;
 use nostream_core::nip05::{FetchOutcome, Nip05Fetch};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use thiserror::Error;
 
 use crate::error::ServicesError;
 use crate::nip05_egress;
@@ -448,6 +450,14 @@ pub(crate) enum RedirectDecision {
     Follow,
 }
 
+/// Why a redirect hop could not be followed.
+#[derive(Debug, Error)]
+pub(crate) enum RedirectError {
+    /// The redirect budget was exhausted.
+    #[error("too many redirects")]
+    TooManyRedirects,
+}
+
 /// The NIP-05 redirect rule — the statuses followed and the hop budget — in one place, shared
 /// by the direct policy and the tunnel (ADR 0023, D5). `previous` is the number of requests
 /// already made in this fetch, the initial one included, which is what reqwest's
@@ -457,26 +467,28 @@ pub(crate) fn redirect_decision(
     status: u16,
     previous: usize,
     max_redirects: usize,
-) -> Result<RedirectDecision, String> {
+) -> Result<RedirectDecision, RedirectError> {
     if !matches!(status, 301 | 302 | 303 | 307 | 308) {
         return Ok(RedirectDecision::Answer);
     }
 
     if previous > max_redirects {
-        return Err("too many redirects".to_owned());
+        return Err(RedirectError::TooManyRedirects);
     }
 
     Ok(RedirectDecision::Follow)
 }
 
-/// The refusal text for a redirect target [`is_redirect_target_safe`] rejects.
-pub(crate) fn refused_redirect(target: &reqwest::Url) -> String {
-    format!("refused redirect to unsafe target: {target}")
+/// The typed refusal for a redirect target [`is_redirect_target_safe`] rejects.
+pub(crate) fn refused_redirect(target: &reqwest::Url) -> FetchError {
+    FetchError::UnsafeRedirect {
+        target: target.to_string(),
+    }
 }
 
-/// The error text for a response body over the caller's cap.
-pub(crate) fn body_over_cap(max_bytes: usize) -> String {
-    format!("response body exceeds {max_bytes} bytes")
+/// The typed error for a response body over the caller's cap.
+pub(crate) fn body_over_cap(max_bytes: usize) -> FetchError {
+    FetchError::BodyTooLarge { max_bytes }
 }
 
 /// v3's `beforeRedirect` over `maxRedirects`: each hop is checked before it is
@@ -514,14 +526,19 @@ impl Nip05Fetch for ReqwestClient {
             // The URL comes from a stored identifier, so it is checked before anything is
             // dialled. A host name passes here and is decided by its addresses in
             // `GuardedResolver`; a literal is decided outright.
-            let target = reqwest::Url::parse(url)
-                .map_err(|error| nostream_core::CoreError::Fetch(format!("NIP-05 url: {error}")))?;
+            let target = reqwest::Url::parse(url).map_err(|source| {
+                nostream_core::CoreError::Fetch(FetchError::UrlParse {
+                    context: "NIP-05 url",
+                    source,
+                })
+            })?;
 
             if !is_redirect_target_safe(&target) {
-                return Err(nostream_core::CoreError::Fetch(format!(
-                    "refused NIP-05 fetch to unsafe target: {}",
-                    target.host_str().unwrap_or("<no host>")
-                )));
+                return Err(nostream_core::CoreError::Fetch(
+                    FetchError::UnsafeFetchTarget {
+                        target: target.host_str().unwrap_or("<no host>").to_owned(),
+                    },
+                ));
             }
 
             // With a proxy configured, every hop is a tunnel opened below reqwest: reqwest's
@@ -549,20 +566,26 @@ impl Nip05Fetch for ReqwestClient {
                 // verification through `HTTPS_PROXY`.
                 .no_proxy()
                 .build()
-                .map_err(|error| nostream_core::CoreError::Fetch(error.to_string()))?;
+                .map_err(|source| {
+                    nostream_core::CoreError::Fetch(FetchError::Transport {
+                        source: Box::new(source),
+                    })
+                })?;
 
-            let mut response = client.get(url).send().await.map_err(|error| {
-                nostream_core::CoreError::Fetch(describe_transport_error(&error))
+            let mut response = client.get(url).send().await.map_err(|source| {
+                nostream_core::CoreError::Fetch(FetchError::TransportChain {
+                    source: Box::new(source),
+                })
             })?;
 
             let status = response.status().as_u16();
             let mut body = Vec::new();
 
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|error| nostream_core::CoreError::Fetch(error.to_string()))?
-            {
+            while let Some(chunk) = response.chunk().await.map_err(|source| {
+                nostream_core::CoreError::Fetch(FetchError::Transport {
+                    source: Box::new(source),
+                })
+            })? {
                 if body.len() + chunk.len() > max_bytes {
                     return Err(nostream_core::CoreError::Fetch(body_over_cap(max_bytes)));
                 }
@@ -573,22 +596,6 @@ impl Nip05Fetch for ReqwestClient {
             Ok(FetchOutcome { status, body })
         })
     }
-}
-
-/// `error` and its sources, so a resolver's refusal reaches the verification outcome. reqwest
-/// reports a connect failure as "error sending request for url (...)" and keeps the reason —
-/// here, the refusal — in the source chain.
-fn describe_transport_error(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-
-    while let Some(error) = source {
-        message.push_str(": ");
-        message.push_str(&error.to_string());
-        source = error.source();
-    }
-
-    message
 }
 
 /// POSTs `body` as JSON with `headers`, which is every processor's request.
@@ -642,8 +649,8 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     use super::{
-        GuardedResolver, HttpClient, RedirectDecision, ReqwestClient, is_public_address,
-        is_redirect_target_safe, redirect_decision,
+        GuardedResolver, HttpClient, RedirectDecision, RedirectError, ReqwestClient,
+        is_public_address, is_redirect_target_safe, redirect_decision,
     };
     use crate::nip05_egress::{authority, parse_proxy, resolve_proxy, target_port};
 
@@ -739,21 +746,20 @@ mod tests {
 
         // max = 1: the first redirect (one request made) is followed; the second (two) is not.
         assert!(matches!(redirect_decision(302, 1, 1), Ok(Follow)));
-        assert_eq!(
-            redirect_decision(302, 2, 1).unwrap_err(),
-            "too many redirects"
-        );
+        let refusal = redirect_decision(302, 2, 1).unwrap_err();
+        assert!(matches!(refusal, RedirectError::TooManyRedirects));
+        assert_eq!(refusal.to_string(), "too many redirects");
 
         // max = 2: two hops; the third redirect refuses.
         assert!(matches!(redirect_decision(307, 2, 2), Ok(Follow)));
         assert_eq!(
-            redirect_decision(307, 3, 2).unwrap_err(),
+            redirect_decision(307, 3, 2).unwrap_err().to_string(),
             "too many redirects"
         );
 
         // max = 0: a fetch may not redirect at all.
         assert_eq!(
-            redirect_decision(301, 1, 0).unwrap_err(),
+            redirect_decision(301, 1, 0).unwrap_err().to_string(),
             "too many redirects"
         );
 
@@ -764,6 +770,21 @@ mod tests {
         for status in [200, 204, 300, 304, 400, 500] {
             assert!(matches!(redirect_decision(status, 9, 1), Ok(Answer)));
         }
+    }
+
+    #[test]
+    fn the_typed_fetch_refusals_render_exactly() {
+        assert_eq!(
+            nostream_core::error::FetchError::UnsafeRedirect {
+                target: "https://localhost/x".to_owned(),
+            }
+            .to_string(),
+            "refused redirect to unsafe target: https://localhost/x"
+        );
+        assert_eq!(
+            nostream_core::error::FetchError::BodyTooLarge { max_bytes: 4096 }.to_string(),
+            "response body exceeds 4096 bytes"
+        );
     }
 
     /// A stored NIP-05 domain must not reach the host's own network. The name passes the URL

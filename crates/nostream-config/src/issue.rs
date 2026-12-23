@@ -15,15 +15,16 @@ use std::fmt;
 /// The admin's `AdminError` renderers are a sibling class: their log writers
 /// (`with_admin_controller_request_handler.rs:36`, `request_context.rs:43`/`:66` and
 /// `state.rs:540`'s `path_prefix` warning) render the error through
-/// `nostream_admin::EscapedAdminError`, which escapes each variant once — `Config`'s
-/// `ConfigError` variants and `Io`'s path included — while `AdminError`'s own `Display` stays
-/// verbatim. Both payloads that used to be escaped at construction are raw now —
-/// `AdminState::settings`'s defaults finding and the moderation join — so no writer doubles
-/// them (ADR 0022 D4, #1536). Path escapes are a different set: `EscapedPath` escapes the name
-/// of a file, not a finding (`crates/nostream-mcp/src/credential.rs:227`). JSON writers are
-/// the other layer: they keep `path` and `message` as separate fields and let `serde_json`
-/// escape them. The escaped rendering equals `Display` only when the text carries no control,
-/// line-separator or bidi character **and no backslash**, which is doubled.
+/// `nostream_admin::EscapedAdminError`, which escapes each typed variant once —
+/// `Config`'s `ConfigError` variants, `Io`'s path and the `Invalid`/`Internal` payloads
+/// included — while `AdminError`'s own `Display` stays verbatim. The payload that used to be
+/// escaped at construction is raw now — `AdminState::settings`'s defaults finding — so no
+/// writer doubles it (ADR 0022 D4, #1536). Path escapes are a different set: `EscapedPath`
+/// escapes the name of a file, not a finding (`crates/nostream-mcp/src/credential.rs:227`).
+/// JSON writers are the other layer: they keep `path` and `message` as separate fields and
+/// let `serde_json` escape them. The escaped rendering equals `Display` only when the text
+/// carries no control, line-separator or bidi character **and no backslash**, which is
+/// doubled.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Issue {
     /// The dot-path of the offending value (`a.b[0].c`; `$` for the document root).
@@ -158,6 +159,12 @@ mod tests {
                     paths: "a\nb\u{202e}".to_owned(),
                 },
                 format!("Backup failed validation: {}", "a\nb\u{202e}"),
+            ),
+            (
+                ConfigError::InvalidJsonValue {
+                    source: json_source(),
+                },
+                format!("Invalid JSON value: {}", json_source()),
             ),
         ];
 

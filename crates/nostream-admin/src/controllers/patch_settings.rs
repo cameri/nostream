@@ -20,6 +20,7 @@ use crate::controllers::admin_json_body_middleware::{
 use crate::controllers::admin_rate_limit_middleware::AdminRateLimited;
 use crate::controllers::request_context::ClientInfo;
 use crate::controllers::with_admin_controller_request_handler::{HandlerResult, json_response};
+use crate::error::{AdminError, InvalidRequest};
 use crate::state::AdminState;
 
 /// What one settings write produced: the controller's body, or its refusal with its status.
@@ -50,16 +51,28 @@ fn apply_changes(
     user: &serde_yaml::Value,
     defaults: &serde_yaml::Value,
     changes: &[SettingsChange],
-) -> Result<(serde_yaml::Value, serde_yaml::Value), String> {
+) -> Result<(serde_yaml::Value, serde_yaml::Value), AdminError> {
     let mut next_user = user.clone();
     for change in changes {
-        let value = serde_yaml::from_str::<serde_yaml::Value>(&change.value.to_string())
-            .map_err(|error| format!("{}: {error}", change.path))?;
+        let value = serde_yaml::from_str::<serde_yaml::Value>(&change.value.to_string()).map_err(
+            |source| AdminError::Invalid {
+                reason: InvalidRequest::YamlValue {
+                    path: change.path.clone(),
+                    source,
+                },
+            },
+        )?;
         // `null` is a value, not an absent one: the capture's schema is
         // `z.custom(v => v !== undefined)` (`admin-settings-schema.ts:6`), so it reaches the
         // validator and answers `400 Validation failed … Expected string, got null`.
-        next_user = nostream_config::path::set_by_path(&next_user, &change.path, value)
-            .map_err(|error| format!("{}: {error}", change.path))?;
+        next_user = nostream_config::path::set_by_path(&next_user, &change.path, value).map_err(
+            |source| AdminError::Invalid {
+                reason: InvalidRequest::SetPath {
+                    path: change.path.clone(),
+                    source,
+                },
+            },
+        )?;
     }
 
     // The merged document is the deep merge of the defaults with the saved document, never the
@@ -79,7 +92,7 @@ pub async fn apply(
     state: &Arc<AdminState>,
     body: &Map<String, Value>,
     remote_address: &str,
-) -> Result<SettingsWrite, crate::error::AdminError> {
+) -> Result<SettingsWrite, AdminError> {
     let Some(SettingsPatch { changes, list_form }) = settings_patch(body) else {
         return Ok(SettingsWrite::Refused {
             status: StatusCode::BAD_REQUEST,
@@ -108,7 +121,7 @@ fn write_locked(
     changes: &[SettingsChange],
     list_form: bool,
     remote_address: &str,
-) -> Result<(SettingsWrite, Option<Value>), crate::error::AdminError> {
+) -> Result<(SettingsWrite, Option<Value>), AdminError> {
     let defaults = state.defaults_document()?;
 
     // The path guards, before anything is written: a write-protected path first, then the

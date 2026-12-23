@@ -23,6 +23,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper_util::rt::TokioIo;
 use nostream_config::settings::{Nip05Proxy, Nip05Settings};
 use nostream_core::CoreError;
+use nostream_core::error::{FetchError, ProxyRefusal};
 use nostream_core::nip05::FetchOutcome;
 use percent_encoding::percent_decode_str;
 use reqwest::dns::{Name, Resolve};
@@ -135,19 +136,25 @@ impl ProxyEndpoint {
 /// Parses a proxy URL, refusing a scheme v3 refuses
 /// (`origin/main:src/utils/pinned-proxy-agent.ts:65-67`).
 pub(crate) fn parse_proxy(url: &str) -> Result<ProxyEndpoint, CoreError> {
-    let parsed = reqwest::Url::parse(url)
-        .map_err(|error| CoreError::Fetch(format!("NIP-05 proxy url: {error}")))?;
+    let parsed = reqwest::Url::parse(url).map_err(|source| {
+        CoreError::Fetch(FetchError::UrlParse {
+            context: "NIP-05 proxy url",
+            source,
+        })
+    })?;
     let scheme = parsed.scheme().to_owned();
 
     if scheme != "http" && scheme != "https" {
-        return Err(CoreError::Fetch(format!(
-            "unsupported proxy protocol {scheme}: for NIP-05"
-        )));
+        return Err(CoreError::Fetch(FetchError::UnsupportedProxyScheme {
+            scheme,
+        }));
     }
 
-    let raw_host = parsed
-        .host_str()
-        .ok_or_else(|| CoreError::Fetch("NIP-05 proxy url has no host".to_owned()))?;
+    let raw_host = parsed.host_str().ok_or_else(|| {
+        CoreError::Fetch(FetchError::MissingHost {
+            context: "NIP-05 proxy url",
+        })
+    })?;
     let host = raw_host
         .strip_prefix('[')
         .and_then(|host| host.strip_suffix(']'))
@@ -197,16 +204,24 @@ pub(crate) async fn fetch(
     max_redirects: usize,
 ) -> Result<FetchOutcome, CoreError> {
     let proxy = parse_proxy(&egress.proxy_url)?;
-    let mut current = reqwest::Url::parse(url)
-        .map_err(|error| CoreError::Fetch(format!("NIP-05 url: {error}")))?;
+    let mut current = reqwest::Url::parse(url).map_err(|source| {
+        CoreError::Fetch(FetchError::UrlParse {
+            context: "NIP-05 url",
+            source,
+        })
+    })?;
     let mut redirects = 0;
 
     loop {
         let hop = hop(egress, &proxy, resolver, &current, timeout_ms, max_bytes).await?;
 
-        match crate::http::redirect_decision(hop.status, redirects + 1, max_redirects)
-            .map_err(CoreError::Fetch)?
-        {
+        let decision = crate::http::redirect_decision(hop.status, redirects + 1, max_redirects)
+            .map_err(|error| match error {
+                crate::http::RedirectError::TooManyRedirects => {
+                    CoreError::Fetch(FetchError::TooManyRedirects)
+                }
+            })?;
+        match decision {
             // The status set lives with the shared rule; a non-redirect status is the answer.
             crate::http::RedirectDecision::Answer => {
                 return Ok(FetchOutcome {
@@ -224,9 +239,12 @@ pub(crate) async fn fetch(
             });
         };
 
-        let target = current
-            .join(&location)
-            .map_err(|error| CoreError::Fetch(format!("redirect location: {error}")))?;
+        let target = current.join(&location).map_err(|source| {
+            CoreError::Fetch(FetchError::UrlParse {
+                context: "redirect location",
+                source,
+            })
+        })?;
 
         if !crate::http::is_redirect_target_safe(&target) {
             return Err(CoreError::Fetch(crate::http::refused_redirect(&target)));
@@ -248,13 +266,17 @@ async fn hop(
 ) -> Result<Hop, CoreError> {
     let host = url
         .host_str()
-        .ok_or_else(|| CoreError::Fetch("NIP-05 url has no host".to_owned()))?
+        .ok_or_else(|| {
+            CoreError::Fetch(FetchError::MissingHost {
+                context: "NIP-05 url",
+            })
+        })?
         .to_owned();
     let port = target_port(url);
 
     let setup = async {
         let addresses = resolve_checked(resolver, &host).await?;
-        let mut last_refusal = None;
+        let mut last_refusal: Option<FetchError> = None;
 
         for address in addresses {
             match open_tunnel(egress, proxy, &host, address, port).await {
@@ -262,50 +284,59 @@ async fn hop(
                 // v3 fails the whole tunnel when the proxy cannot be reached; only a refused
                 // CONNECT moves on to the next checked address
                 // (`origin/main:src/utils/pinned-proxy-agent.ts:113-150`).
-                Err(TunnelFailure::Unreachable(reason)) => return Err(CoreError::Fetch(reason)),
-                Err(TunnelFailure::Refused(reason)) => last_refusal = Some(reason),
+                Err(TunnelFailure::Unreachable(error)) => return Err(CoreError::Fetch(error)),
+                Err(TunnelFailure::Refused(error)) => last_refusal = Some(error),
             }
         }
 
         Err(CoreError::Fetch(last_refusal.unwrap_or_else(|| {
-            format!("no address to connect to for {host}")
+            FetchError::NoAddress { host: host.clone() }
         })))
     };
 
     let tunnel = match tokio::time::timeout(egress.setup_timeout, setup).await {
         Ok(tunnel) => tunnel?,
         Err(_) => {
-            return Err(CoreError::Fetch(format!(
-                "timed out setting up a tunnel to {host} through proxy {}",
-                proxy.host_port()
-            )));
+            return Err(CoreError::Fetch(FetchError::SetupTimeout {
+                host,
+                proxy: proxy.host_port(),
+            }));
         }
     };
 
     let exchange = async {
-        let name = ServerName::try_from(host.clone())
-            .map_err(|error| CoreError::Fetch(format!("NIP-05 host {host}: {error}")))?;
+        let name = ServerName::try_from(host.clone()).map_err(|source| {
+            CoreError::Fetch(FetchError::HostName {
+                host: host.clone(),
+                source: Box::new(source),
+            })
+        })?;
         let tls = TlsConnector::from(Arc::clone(&egress.tls))
             .connect(name, tunnel)
             .await
-            .map_err(|error| CoreError::Fetch(error.to_string()))?;
+            .map_err(|source| {
+                CoreError::Fetch(FetchError::Transport {
+                    source: Box::new(source),
+                })
+            })?;
 
         request(tls, url, max_bytes).await
     };
 
     match tokio::time::timeout(Duration::from_millis(timeout_ms), exchange).await {
         Ok(hop) => hop,
-        Err(_) => Err(CoreError::Fetch(format!(
-            "timed out after {timeout_ms} ms fetching {url}"
-        ))),
+        Err(_) => Err(CoreError::Fetch(FetchError::Timeout {
+            url: url.to_string(),
+            timeout_ms,
+        })),
     }
 }
 
 /// Whether one tunnel attempt failed because the proxy is unreachable, or because it refused
 /// the CONNECT.
 enum TunnelFailure {
-    Unreachable(String),
-    Refused(String),
+    Unreachable(FetchError),
+    Refused(FetchError),
 }
 
 /// Resolves `host` and refuses the hop when **any** address is private
@@ -316,9 +347,9 @@ async fn resolve_checked(
     host: &str,
 ) -> Result<Vec<IpAddr>, CoreError> {
     let private = || {
-        CoreError::Fetch(format!(
-            "refused NIP-05 target {host} resolving to a private address"
-        ))
+        CoreError::Fetch(FetchError::PrivateTarget {
+            host: host.to_owned(),
+        })
     };
 
     if let Ok(address) = host.parse::<IpAddr>() {
@@ -329,13 +360,16 @@ async fn resolve_checked(
         };
     }
 
-    let name = host
-        .parse::<Name>()
-        .map_err(|error| CoreError::Fetch(format!("NIP-05 host {host}: {error}")))?;
+    let name = host.parse::<Name>().map_err(|source| {
+        CoreError::Fetch(FetchError::HostName {
+            host: host.to_owned(),
+            source: Box::new(source),
+        })
+    })?;
     let resolved = resolver
         .resolve(name)
         .await
-        .map_err(|error| CoreError::Fetch(error.to_string()))?;
+        .map_err(|source| CoreError::Fetch(FetchError::Transport { source }))?;
     let mut addresses = Vec::new();
 
     for address in resolved {
@@ -356,29 +390,32 @@ async fn open_tunnel(
     address: IpAddr,
     port: u16,
 ) -> Result<Box<dyn TunnelIo>, TunnelFailure> {
-    let unreachable = |error: &dyn std::fmt::Display| {
-        TunnelFailure::Unreachable(format!(
-            "could not reach proxy {} for {host}: {error}",
-            proxy.host_port()
-        ))
+    let unreachable = |source: Box<dyn std::error::Error + Send + Sync>| {
+        TunnelFailure::Unreachable(FetchError::ProxyUnreachable {
+            proxy: proxy.host_port(),
+            host: host.to_owned(),
+            source,
+        })
     };
-    let refused = |reason: String| {
-        TunnelFailure::Refused(format!(
-            "proxy {} refused CONNECT to {host}: {reason}",
-            proxy.host_port()
-        ))
+    let refused = |reason: ProxyRefusal| {
+        TunnelFailure::Refused(FetchError::ProxyRefused {
+            proxy: proxy.host_port(),
+            host: host.to_owned(),
+            reason,
+        })
     };
 
     let socket = TcpStream::connect((proxy.host.as_str(), proxy.port))
         .await
-        .map_err(|error| unreachable(&error))?;
+        .map_err(|error| unreachable(Box::new(error)))?;
 
     let mut stream: Box<dyn TunnelIo> = if proxy.scheme == "https" {
-        let name = ServerName::try_from(proxy.host.clone()).map_err(|error| unreachable(&error))?;
+        let name = ServerName::try_from(proxy.host.clone())
+            .map_err(|error| unreachable(Box::new(error)))?;
         let tls = TlsConnector::from(Arc::clone(&egress.tls))
             .connect(name, socket)
             .await
-            .map_err(|error| unreachable(&error))?;
+            .map_err(|error| unreachable(Box::new(error)))?;
         Box::new(tls)
     } else {
         Box::new(socket)
@@ -387,13 +424,13 @@ async fn open_tunnel(
     stream
         .write_all(&proxy.connect_request(&authority(address, port)))
         .await
-        .map_err(|error| refused(error.to_string()))?;
+        .map_err(|error| refused(ProxyRefusal::Io(error)))?;
 
     let head = match read_head(&mut stream).await {
         Ok(head) => head,
-        Err(HeadError::TooLarge) => return Err(refused("response too large".to_owned())),
-        Err(HeadError::Closed) => return Err(refused("connection closed".to_owned())),
-        Err(HeadError::Io(error)) => return Err(refused(error.to_string())),
+        Err(HeadError::TooLarge) => return Err(refused(ProxyRefusal::ResponseTooLarge)),
+        Err(HeadError::Closed) => return Err(refused(ProxyRefusal::ConnectionClosed)),
+        Err(HeadError::Io(error)) => return Err(refused(ProxyRefusal::Io(error))),
     };
 
     let head = String::from_utf8_lossy(&head);
@@ -403,9 +440,9 @@ async fn open_tunnel(
         Some(status) if (200..300).contains(&status) => Ok(stream),
         _ => {
             let reason = if status_line.is_empty() {
-                "no status line".to_owned()
+                ProxyRefusal::MissingStatusLine
             } else {
-                status_line.chars().take(100).collect()
+                ProxyRefusal::StatusLine(status_line.chars().take(100).collect())
             };
             Err(refused(reason))
         }
@@ -471,7 +508,12 @@ where
 {
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
-        .map_err(|error| CoreError::Fetch(format!("NIP-05 tunnel handshake: {error}")))?;
+        .map_err(|source| {
+            CoreError::Fetch(FetchError::Stage {
+                stage: "NIP-05 tunnel handshake",
+                source: Box::new(source),
+            })
+        })?;
     let connection = tokio::spawn(connection);
 
     let mut target = url.path().to_owned();
@@ -486,12 +528,19 @@ where
         .header(hyper::header::HOST, host_header(url))
         .header(hyper::header::ACCEPT, "application/json")
         .body(Empty::<hyper::body::Bytes>::new())
-        .map_err(|error| CoreError::Fetch(format!("NIP-05 request: {error}")))?;
+        .map_err(|source| {
+            CoreError::Fetch(FetchError::Stage {
+                stage: "NIP-05 request",
+                source: Box::new(source),
+            })
+        })?;
 
-    let response = sender
-        .send_request(request)
-        .await
-        .map_err(|error| CoreError::Fetch(format!("NIP-05 tunnel request: {error}")))?;
+    let response = sender.send_request(request).await.map_err(|source| {
+        CoreError::Fetch(FetchError::Stage {
+            stage: "NIP-05 tunnel request",
+            source: Box::new(source),
+        })
+    })?;
     let status = response.status().as_u16();
     let location = response
         .headers()
@@ -503,8 +552,12 @@ where
     let mut bytes = Vec::new();
 
     while let Some(frame) = body.frame().await {
-        let frame =
-            frame.map_err(|error| CoreError::Fetch(format!("NIP-05 tunnel response: {error}")))?;
+        let frame = frame.map_err(|source| {
+            CoreError::Fetch(FetchError::Stage {
+                stage: "NIP-05 tunnel response",
+                source: Box::new(source),
+            })
+        })?;
 
         if let Some(chunk) = frame.data_ref() {
             if bytes.len() + chunk.len() > max_bytes {

@@ -13,7 +13,7 @@
 
 use std::sync::Mutex;
 
-use crate::error::CoreError;
+use crate::error::{CoreError, MessageError};
 
 /// A source of random bytes, one length at a time.
 pub trait RandomSource: Send + Sync + std::fmt::Debug {
@@ -30,7 +30,7 @@ impl RandomSource for SystemRandom {
         let mut buffer = vec![0u8; len];
 
         getrandom::fill(&mut buffer)
-            .map_err(|error| CoreError::InvalidMessage(format!("entropy: {error}")))?;
+            .map_err(|error| CoreError::InvalidMessage(MessageError::Entropy { error }))?;
 
         Ok(buffer)
     }
@@ -114,13 +114,13 @@ impl RandomSource for RecordedRandom {
 
         match draws.pop_front() {
             Some(draw) if draw.len() == len => Ok(draw),
-            Some(draw) => Err(CoreError::InvalidMessage(format!(
-                "recorded draw is {} bytes, {len} were requested",
-                draw.len()
-            ))),
-            None => Err(CoreError::InvalidMessage(
-                "the recording has no draw left".to_owned(),
+            Some(draw) => Err(CoreError::InvalidMessage(
+                MessageError::RecordedDrawLength {
+                    actual: draw.len(),
+                    requested: len,
+                },
             )),
+            None => Err(CoreError::InvalidMessage(MessageError::NoRecordedDraw)),
         }
     }
 }

@@ -110,16 +110,16 @@ log writers (`with_admin_controller_request_handler.rs:36`, `request_context.rs:
 state's `path_prefix` warning at `state.rs:540`) render through
 `nostream_admin::EscapedAdminError`, which escapes
 each variant once — the transparent `Config` variant's `ConfigError` variants, `Io`'s path and
-the free-text variants — while `AdminError`'s own `Display` stays verbatim. The two payloads
-that were previously escaped at construction are now raw at their construction —
-`AdminState::settings`'s defaults finding and the moderation join
-(`crates/nostream-admin/src/utils/moderation.rs:104`) — so the writer is the one escaping layer;
-the moderation join has no caller, because both moderation controllers answer through
-`moderation_error_response`, whose `Validation` arm is the JSON writer `validation_failed_body`
-(`crates/nostream-admin/src/controllers/admin_json_body_middleware.rs:461`). The JSON writers
-are the other layer and are unchanged: `validation_failed_body` and `post_settings_validate`
-keep `path` and `message` as separate strings, whose control characters are `serde_json`'s
-business.
+the typed `Invalid`/`Internal` payloads — while `AdminError`'s own `Display` stays verbatim. The
+payload that was previously escaped at construction is now raw at its construction —
+`AdminState::settings`'s defaults finding — so the writer is the one escaping layer. The
+moderation controllers answer through `moderation_error_response`, whose `Validation` arm is the
+JSON writer `validation_failed_body`
+(`crates/nostream-admin/src/controllers/admin_json_body_middleware.rs:461`).
+#1212 removed the unused `From<ModerationError> for AdminError` conversion and moved `AdminError` free-text variants to typed payloads whose log writers still escape once.
+The JSON writers are the other
+layer and are unchanged: `validation_failed_body` and `post_settings_validate` keep `path` and
+`message` as separate strings, whose control characters are `serde_json`'s business.
 
 A refusal in `load` was rejected: `run` maps a
 `load` error to `DaemonError::Setup` (`crates/nostreamd/src/main.rs:120-121`), and every other

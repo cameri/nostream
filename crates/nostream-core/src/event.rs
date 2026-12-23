@@ -8,7 +8,7 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::constants::ALL_RELAYS;
-use crate::error::CoreError;
+use crate::error::{CoreError, EventError};
 
 /// One 32-byte or 64-byte value carried on the wire as lowercase hex.
 ///
@@ -38,26 +38,28 @@ macro_rules! hex_newtype {
                 const HEX_LEN: usize = $bytes * 2;
 
                 if value.len() != HEX_LEN {
-                    return Err(CoreError::InvalidEvent(format!(
-                        "{}: expected {HEX_LEN} lowercase hex characters, got {}",
-                        $field,
-                        value.len()
-                    )));
+                    return Err(CoreError::InvalidEvent(EventError::HexLength {
+                        field: $field,
+                        expected: HEX_LEN,
+                        actual: value.len(),
+                    }));
                 }
 
                 if !value
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
                 {
-                    return Err(CoreError::InvalidEvent(format!(
-                        "{}: must be lowercase hexadecimal",
-                        $field
-                    )));
+                    return Err(CoreError::InvalidEvent(EventError::NotLowercaseHex {
+                        field: $field,
+                    }));
                 }
 
                 let mut bytes = [0u8; $bytes];
-                hex::decode_to_slice(value, &mut bytes).map_err(|error| {
-                    CoreError::InvalidEvent(format!("{}: {error}", $field))
+                hex::decode_to_slice(value, &mut bytes).map_err(|source| {
+                    CoreError::InvalidEvent(EventError::Hex {
+                        field: $field,
+                        source,
+                    })
                 })?;
 
                 Ok(Self(bytes))
@@ -431,7 +433,7 @@ pub fn serialize_event(event: &Event) -> CanonicalEvent<'_> {
 /// is the SHA-256 of (`getEventHash`, `src/utils/event.ts:121-125`).
 pub fn canonical_json(event: &Event) -> Result<String, CoreError> {
     serde_json::to_string(&serialize_event(event))
-        .map_err(|error| CoreError::InvalidEvent(format!("canonical serialization: {error}")))
+        .map_err(|source| CoreError::InvalidEvent(EventError::CanonicalSerialization { source }))
 }
 
 #[cfg(test)]

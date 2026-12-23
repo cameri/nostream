@@ -15,9 +15,8 @@ use serde_json::json;
 
 use crate::controllers::admin_auth_middleware::Session;
 use crate::controllers::admin_rate_limit_middleware::AdminRateLimited;
-use crate::controllers::with_admin_controller_request_handler::{
-    HandlerResult, error_message, json_response,
-};
+use crate::controllers::with_admin_controller_request_handler::{HandlerResult, json_response};
+use crate::error::{AdminError, InvalidRequest};
 use crate::state::AdminState;
 
 /// `ADMIN_MODERATION_STATS_DEFAULT_WINDOW_HOURS`.
@@ -38,14 +37,16 @@ pub struct StatsQuery {
 
 /// `parseModerationStatsWindowHours`: absent or empty is 168; anything else must be an integer
 /// in `[1, 720]` or the caller answers 400 with this message.
-pub fn parse_window_hours(raw: Option<&str>) -> Result<i64, String> {
+pub fn parse_window_hours(raw: Option<&str>) -> Result<i64, AdminError> {
     match raw {
         None | Some("") => Ok(DEFAULT_WINDOW_HOURS),
         Some(value) => match value.parse::<i64>() {
             Ok(hours) if (1..=MAX_WINDOW_HOURS).contains(&hours) => Ok(hours),
-            _ => Err(format!(
-                "windowHours must be an integer between 1 and {MAX_WINDOW_HOURS}"
-            )),
+            _ => Err(AdminError::Invalid {
+                reason: InvalidRequest::WindowHours {
+                    max: MAX_WINDOW_HOURS,
+                },
+            }),
         },
     }
 }
@@ -67,10 +68,7 @@ pub async fn handle(
     _session: Session,
     Query(query): Query<StatsQuery>,
 ) -> HandlerResult {
-    let hours = match parse_window_hours(query.window_hours.as_deref()) {
-        Ok(hours) => hours,
-        Err(message) => return Ok(error_message(StatusCode::BAD_REQUEST, &message)),
-    };
+    let hours = parse_window_hours(query.window_hours.as_deref())?;
     let _limit = parse_stats_limit(query.limit.as_deref());
     let since = state.clock().now_secs() - hours * 3_600;
 
@@ -98,9 +96,18 @@ mod tests {
         assert_eq!(parse_window_hours(None).unwrap(), 168);
         assert_eq!(parse_window_hours(Some("")).unwrap(), 168);
         assert_eq!(parse_window_hours(Some("24")).unwrap(), 24);
+        let error = parse_window_hours(Some("721")).unwrap_err();
+        assert!(matches!(
+            &error,
+            AdminError::Invalid {
+                reason: InvalidRequest::WindowHours {
+                    max: MAX_WINDOW_HOURS
+                }
+            }
+        ));
         assert_eq!(
-            parse_window_hours(Some("721")).unwrap_err(),
-            "windowHours must be an integer between 1 and 720"
+            error.to_string(),
+            "admin request is invalid: windowHours must be an integer between 1 and 720"
         );
         assert!(parse_window_hours(Some("0")).is_err());
         assert!(parse_window_hours(Some("6.5")).is_err());

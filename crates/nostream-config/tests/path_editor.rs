@@ -52,11 +52,12 @@ fn parses_typed_json_values() {
     );
     let array = parse_typed_json("[1,2,3]").expect("json array");
     assert!(matches!(array, Value::Sequence(entries) if entries.len() == 3));
-    assert!(
-        parse_typed_json("{")
-            .expect_err("invalid json")
-            .starts_with("Invalid JSON value")
-    );
+    let error = parse_typed_json("{").expect_err("invalid json");
+    assert!(matches!(
+        error,
+        nostream_config::ConfigError::InvalidJsonValue { .. }
+    ));
+    assert!(error.to_string().starts_with("Invalid JSON value"));
 }
 
 #[test]

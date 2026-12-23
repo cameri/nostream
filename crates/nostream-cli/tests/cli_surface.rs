@@ -2761,6 +2761,25 @@ fn clean_dbs_store_refusal_carries_the_prefix() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_argument_is_an_error_line_not_a_panic() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let invalid = OsString::from_vec(vec![0xff, 0xfe]);
+    let output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .arg(invalid)
+        .output()
+        .expect("the binary runs");
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let stderr = stderr(&output);
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    assert!(stderr.starts_with("Error: "), "{stderr:?}");
+    assert!(!stderr.contains("panicked"), "{stderr:?}");
+}
+
 #[test]
 fn ac40_the_scan_pages_past_one_page_bound() {
     let (work, config, data) = info_work();

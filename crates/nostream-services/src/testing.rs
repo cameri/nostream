@@ -21,6 +21,7 @@ use nostream_config::notifications::{
 };
 use nostream_config::settings::Settings;
 use nostream_core::clock::Clock;
+use nostream_core::error::FetchError;
 use nostream_core::nip05::{FetchOutcome, Nip05Fetch};
 use nostream_core::{Event, EventId, Kind, Pubkey, Secret};
 use nostream_storage::repositories::{
@@ -211,11 +212,23 @@ pub struct Nip05Call {
     pub max_redirects: usize,
 }
 
+/// A scripted fetch failure's message, carried as a typed source error.
+#[derive(Debug)]
+struct ScriptedFailure(String);
+
+impl std::fmt::Display for ScriptedFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ScriptedFailure {}
+
 /// A NIP-05 fetch seam with a script and a call log.
 #[derive(Debug, Default)]
 pub struct FakeNip05Fetch {
     calls: Mutex<Vec<Nip05Call>>,
-    script: Mutex<VecDeque<Result<FetchOutcome, String>>>,
+    script: Mutex<VecDeque<Result<FetchOutcome, FetchError>>>,
 }
 
 impl FakeNip05Fetch {
@@ -240,7 +253,9 @@ impl FakeNip05Fetch {
         self.script
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(Err(reason.into()));
+            .push_back(Err(FetchError::Transport {
+                source: Box::new(ScriptedFailure(reason.into())),
+            }));
     }
 
     /// Every call, in order.
@@ -279,10 +294,10 @@ impl Nip05Fetch for FakeNip05Fetch {
                 .pop_front()
             {
                 Some(Ok(outcome)) => Ok(outcome),
-                Some(Err(reason)) => Err(nostream_core::CoreError::Fetch(reason)),
-                None => Err(nostream_core::CoreError::Fetch(
-                    "no scripted response".to_owned(),
-                )),
+                Some(Err(error)) => Err(nostream_core::CoreError::Fetch(error)),
+                None => Err(nostream_core::CoreError::Fetch(FetchError::Transport {
+                    source: Box::new(ScriptedFailure("no scripted response".to_owned())),
+                })),
             }
         })
     }

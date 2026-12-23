@@ -12,7 +12,7 @@
 use secp256k1::{Keypair, Parity, PublicKey, SecretKey, XOnlyPublicKey, ecdh, schnorr};
 use sha2::{Digest, Sha256};
 
-use crate::error::CoreError;
+use crate::error::{CoreError, EventError};
 use crate::event::{Event, EventId, Pubkey, Signature, canonical_json};
 
 /// The id of an event: SHA-256 over `[0, pubkey, created_at, kind, tags, content]`
@@ -30,7 +30,7 @@ pub fn compute_event_id(event: &Event) -> Result<EventId, CoreError> {
 /// `src/utils/event.ts:131-133`).
 pub fn verify_event_signature(event: &Event) -> Result<(), CoreError> {
     let public_key = XOnlyPublicKey::from_byte_array(*event.pubkey.as_bytes())
-        .map_err(|error| CoreError::InvalidEvent(format!("pubkey: {error}")))?;
+        .map_err(|source| CoreError::InvalidEvent(EventError::Pubkey { source }))?;
 
     schnorr::Signature::from_byte_array(*event.sig.as_bytes())
         .verify(event.id.as_bytes(), &public_key)
@@ -69,9 +69,9 @@ pub fn public_key(secret_key: &[u8; 32]) -> Result<Pubkey, CoreError> {
 /// wire form, so it is lifted with even parity, as the capture's `02`-prefixed key is.
 pub(crate) fn shared_secret_x(secret_key: &[u8; 32], peer: &Pubkey) -> Result<[u8; 32], CoreError> {
     let secret = SecretKey::from_secret_bytes(*secret_key)
-        .map_err(|error| CoreError::InvalidEvent(format!("secret key: {error}")))?;
+        .map_err(|source| CoreError::InvalidEvent(EventError::SecretKey { source }))?;
     let x_only = XOnlyPublicKey::from_byte_array(*peer.as_bytes())
-        .map_err(|error| CoreError::InvalidEvent(format!("pubkey: {error}")))?;
+        .map_err(|source| CoreError::InvalidEvent(EventError::Pubkey { source }))?;
     let point = PublicKey::from_x_only_public_key(x_only, Parity::Even);
 
     let point = ecdh::shared_secret_point(&point, &secret);
@@ -83,7 +83,7 @@ pub(crate) fn shared_secret_x(secret_key: &[u8; 32], peer: &Pubkey) -> Result<[u
 
 fn keypair(secret_key: &[u8; 32]) -> Result<Keypair, CoreError> {
     let secret = SecretKey::from_secret_bytes(*secret_key)
-        .map_err(|error| CoreError::InvalidEvent(format!("secret key: {error}")))?;
+        .map_err(|source| CoreError::InvalidEvent(EventError::SecretKey { source }))?;
 
     Ok(Keypair::from_secret_key(&secret))
 }

@@ -9,11 +9,14 @@ use std::sync::Arc;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
+use nostream_core::CoreError;
 use nostream_core::Event;
 use nostream_core::crypto::{compute_event_id, verify_event_signature};
 use nostream_relay::strategies::delete::{DeletionTargets, deletion_targets};
 use nostream_scan::ElementEnd;
 use nostream_storage::repositories::{EventRecord, EventRepository};
+
+use thiserror::Error;
 
 use crate::error::ServicesError;
 
@@ -41,6 +44,30 @@ pub struct EventImportStats {
 pub struct EventImportLineError {
     pub line_number: usize,
     pub reason: String,
+}
+
+/// Why one imported candidate event was rejected.
+#[derive(Debug, Error)]
+pub enum EventImportRejection {
+    /// The event failed the base schema.
+    #[error("{0}")]
+    Validation(CoreError),
+
+    /// The event's id could not be computed.
+    #[error("{0}")]
+    ComputeId(CoreError),
+
+    /// The event's id did not match its contents.
+    #[error("invalid: event id does not match")]
+    IdMismatch,
+
+    /// The event's signature did not verify.
+    #[error("invalid: event signature verification failed")]
+    SignatureInvalid,
+
+    /// The line or array element was not a JSON event.
+    #[error("{0}")]
+    Decode(#[source] serde_json::Error),
 }
 
 /// How an import reports its progress.
@@ -135,7 +162,7 @@ impl EventImportService {
             }
 
             let candidate = serde_json::from_str::<Event>(trimmed)
-                .map_err(|error| error.to_string())
+                .map_err(EventImportRejection::Decode)
                 .and_then(validate);
 
             run.candidate(line_number, candidate).await?;
@@ -161,7 +188,7 @@ impl EventImportService {
         while let Some(value) = stream.next_value().await? {
             record_number += 1;
             let candidate = serde_json::from_value::<Event>(value)
-                .map_err(|error| error.to_string())
+                .map_err(EventImportRejection::Decode)
                 .and_then(validate);
 
             run.candidate(record_number, candidate).await?;
@@ -202,7 +229,7 @@ impl<'a> ImportRun<'a> {
     async fn candidate(
         &mut self,
         line_number: usize,
-        candidate: Result<Event, String>,
+        candidate: Result<Event, EventImportRejection>,
     ) -> Result<(), ServicesError> {
         self.stats.processed += 1;
 
@@ -214,13 +241,13 @@ impl<'a> ImportRun<'a> {
                     self.flush().await?;
                 }
             }
-            Err(reason) => {
+            Err(rejection) => {
                 self.stats.errors += 1;
 
                 if let Some(on_line_error) = self.options.on_line_error {
                     on_line_error(&EventImportLineError {
                         line_number,
-                        reason,
+                        reason: rejection.to_string(),
                     });
                 }
             }
@@ -263,17 +290,16 @@ impl<'a> ImportRun<'a> {
 }
 
 /// The capture's per-candidate validation: the strict schema, then the id, then the signature.
-fn validate(event: Event) -> Result<Event, String> {
-    nostream_core::validation::validate_event(&event).map_err(|error| error.to_string())?;
+fn validate(event: Event) -> Result<Event, EventImportRejection> {
+    nostream_core::validation::validate_event(&event).map_err(EventImportRejection::Validation)?;
 
-    let computed = compute_event_id(&event).map_err(|error| error.to_string())?;
+    let computed = compute_event_id(&event).map_err(EventImportRejection::ComputeId)?;
 
     if computed != event.id {
-        return Err("invalid: event id does not match".to_owned());
+        return Err(EventImportRejection::IdMismatch);
     }
 
-    verify_event_signature(&event)
-        .map_err(|_| "invalid: event signature verification failed".to_owned())?;
+    verify_event_signature(&event).map_err(|_| EventImportRejection::SignatureInvalid)?;
 
     Ok(event)
 }
@@ -637,7 +663,8 @@ mod tests {
 
     use tokio::io::{AsyncRead, ReadBuf};
 
-    use super::ArrayStream;
+    use super::{ArrayStream, EventImportRejection};
+    use crate::error::ServicesError;
 
     /// Hands out its input one byte per read, so every element boundary falls between reads.
     struct OneByteAtATime<'a>(&'a [u8]);
@@ -659,19 +686,27 @@ mod tests {
 
     async fn read_all<R: AsyncRead + Unpin>(
         stream: &mut ArrayStream<R>,
-    ) -> Result<Vec<serde_json::Value>, String> {
-        stream.open().await.map_err(|error| error.to_string())?;
+    ) -> Result<Vec<serde_json::Value>, ServicesError> {
+        stream.open().await?;
         let mut values = Vec::new();
 
-        while let Some(value) = stream
-            .next_value()
-            .await
-            .map_err(|error| error.to_string())?
-        {
+        while let Some(value) = stream.next_value().await? {
             values.push(value);
         }
 
         Ok(values)
+    }
+
+    #[test]
+    fn event_import_rejections_render_exact_reasons() {
+        assert_eq!(
+            EventImportRejection::IdMismatch.to_string(),
+            "invalid: event id does not match"
+        );
+        assert_eq!(
+            EventImportRejection::SignatureInvalid.to_string(),
+            "invalid: event signature verification failed"
+        );
     }
 
     /// An array whose one element is far larger than the 8 KiB read size.
@@ -724,12 +759,12 @@ mod tests {
     async fn a_truncated_element_still_reports_the_parsers_error() {
         let mut stream = ArrayStream::new(OneByteAtATime(br#"[{"a":1"#));
 
+        let error = read_all(&mut stream)
+            .await
+            .expect_err("the array is truncated");
         assert_eq!(
-            read_all(&mut stream).await,
-            Err(
-                "Invalid JSON array input: EOF while parsing an object at line 1 column 6"
-                    .to_owned()
-            )
+            error.to_string(),
+            "Invalid JSON array input: EOF while parsing an object at line 1 column 6"
         );
     }
 
@@ -737,9 +772,12 @@ mod tests {
     async fn a_scalar_cut_off_by_the_end_of_input_is_an_unexpected_end() {
         let mut stream = ArrayStream::new(OneByteAtATime(b"[12"));
 
+        let error = read_all(&mut stream)
+            .await
+            .expect_err("the scalar is cut off");
         assert_eq!(
-            read_all(&mut stream).await,
-            Err("Invalid JSON array input: unexpected end of input".to_owned())
+            error.to_string(),
+            "Invalid JSON array input: unexpected end of input"
         );
     }
 
@@ -752,7 +790,9 @@ mod tests {
             .expect_err("the element is malformed");
 
         assert!(
-            error.starts_with("Invalid JSON array input: expected `:`"),
+            error
+                .to_string()
+                .starts_with("Invalid JSON array input: expected `:`"),
             "{error}"
         );
     }
@@ -807,7 +847,7 @@ mod tests {
             .expect_err("the element is malformed");
 
         assert_eq!(
-            error,
+            error.to_string(),
             "Invalid JSON array input: key must be a string at line 1 column 9"
         );
         assert!(
