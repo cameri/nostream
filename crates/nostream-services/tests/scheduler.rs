@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use nostream_config::settings::{Dvm, DvmWorker};
 use nostream_core::lifecycle::ShutdownState;
 use nostream_core::random::SystemRandom;
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_services::ServiceContext;
 use nostream_services::error::ServicesError;
 use nostream_services::scheduler::{

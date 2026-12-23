@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use nostream_core::clock::TestClock;
 use nostream_core::lifecycle::ShutdownState;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_relay::Relay;
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_relay::testing::{Fixture, settings};
 use nostreamd::Acceptor;
 

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use nostream_config::settings::Settings;
+use nostream_core::PublishedEvent;
 use nostream_core::clock::TestClock;
 use nostream_core::crypto::public_key;
 use nostream_core::event::{EventId, Signature};
@@ -21,7 +22,6 @@ use nostream_core::messages::{CommandResult, RelayMessage};
 use nostream_core::nip19;
 use nostream_core::nip42::Nip42Session;
 use nostream_core::{Event, Filter, Kind, Pubkey};
-use nostream_relay::PublishedEvent;
 use nostream_relay::connection::Connection;
 use nostream_relay::handlers::{HandlerContext, Stores};
 use nostream_relay::nip43_membership::publish_membership_list;

@@ -28,8 +28,8 @@ use nostream_core::Event;
 use nostream_core::clock::TestClock;
 use nostream_core::filter::Filter;
 use nostream_core::messages::{ClientMessage, SubscribeMessage, UnsubscribeMessage};
+use nostream_core::relay_key::RelayKeySource;
 use nostream_relay::connection::Connection;
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_relay::sink::FrameSink;
 use nostream_relay::testing::{
     Fixture, nip42_settings, nip43_settings, nip45_settings, nip50_settings, settings,

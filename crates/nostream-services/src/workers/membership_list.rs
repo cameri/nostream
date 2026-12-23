@@ -5,7 +5,7 @@
 //! relay key and no broadcast channel (`crates/nostreamd/src/mcp_stdio.rs`), so it cannot
 //! publish the list itself. This loop reads the same store, derives the member set, and signs
 //! and stores the list when its tags differ from the stored ones — the guard
-//! (`crates/nostream-relay/src/nip43_membership.rs`, ADR 0031 D33/D34) decides whether a tick
+//! (`crates/nostream-storage/src/nip43_membership.rs`, ADR 0031 D33/D34) decides whether a tick
 //! writes. The publisher reuses the derived set while the users revision holds, so an
 //! unchanged revision costs no scan, while a moved revision rescans once before the guard runs.
 //!
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nostream_core::lifecycle::ShutdownState;
-use nostream_relay::nip43_membership::MembershipListPublisher;
+use nostream_storage::nip43_membership::MembershipListPublisher;
 
 use crate::context::ServiceContext;
 use crate::error::ServicesError;

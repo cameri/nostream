@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use nostream_core::clock::{Clock, TestClock};
 use nostream_core::lifecycle::ShutdownState;
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_relay::testing::Fixture;
 use nostream_relay::{Relay, RelayConfig};
 use tokio::net::TcpListener;

@@ -15,10 +15,9 @@ use std::sync::{Arc, Mutex};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use nostream_core::Pubkey;
-use nostream_core::crypto::public_key;
-
-use crate::error::RelayError;
+use crate::Pubkey;
+use crate::crypto::public_key;
+use crate::error::CoreError;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -48,12 +47,12 @@ impl RelayKeySource {
         }
     }
 
-    /// The relay's key pair, or [`RelayError::Configuration`] when neither source is set.
+    /// The relay's key pair, or [`CoreError::Configuration`] when neither source is set.
     ///
     /// The pair is memoised with the URL it was derived from: `SECRET` seeds the key from the
     /// relay's URL, so a second call with another URL must derive again rather than inherit
     /// the first one's key.
-    pub fn resolve(&self, relay_url: &str) -> Result<RelayKeys, RelayError> {
+    pub fn resolve(&self, relay_url: &str) -> Result<RelayKeys, CoreError> {
         {
             let resolved = self
                 .resolved
@@ -71,7 +70,7 @@ impl RelayKeySource {
             (Some(private_key), _) => parse_secret_key(private_key)?,
             (None, Some(secret)) => derive_from_secret(secret, relay_url)?,
             (None, None) => {
-                return Err(RelayError::Configuration(
+                return Err(CoreError::Configuration(
                     "SECRET environment variable not set".to_owned(),
                 ));
             }
@@ -80,7 +79,7 @@ impl RelayKeySource {
         let keys = RelayKeys {
             secret_key: key,
             public_key: public_key(&key)
-                .map_err(|error| RelayError::Configuration(error.to_string()))?,
+                .map_err(|error| CoreError::Configuration(error.to_string()))?,
         };
 
         *self
@@ -118,13 +117,13 @@ impl std::fmt::Debug for RelayKeys {
     }
 }
 
-fn parse_secret_key(value: &str) -> Result<[u8; 32], RelayError> {
+fn parse_secret_key(value: &str) -> Result<[u8; 32], CoreError> {
     let bytes = hex::decode(value).map_err(|error| {
-        RelayError::Configuration(format!("RELAY_PRIVATE_KEY is not hexadecimal: {error}"))
+        CoreError::Configuration(format!("RELAY_PRIVATE_KEY is not hexadecimal: {error}"))
     })?;
 
     bytes.try_into().map_err(|bytes: Vec<u8>| {
-        RelayError::Configuration(format!(
+        CoreError::Configuration(format!(
             "RELAY_PRIVATE_KEY must be 32 bytes, got {}",
             bytes.len()
         ))
@@ -132,9 +131,9 @@ fn parse_secret_key(value: &str) -> Result<[u8; 32], RelayError> {
 }
 
 /// `HMAC-SHA256(SECRET, purpose)` (`hmacSha256`, `src/utils/secret.ts:10-13`).
-fn derive_from_secret(secret: &str, purpose: &str) -> Result<[u8; 32], RelayError> {
+fn derive_from_secret(secret: &str, purpose: &str) -> Result<[u8; 32], CoreError> {
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .map_err(|error| RelayError::Configuration(format!("SECRET: {error}")))?;
+        .map_err(|error| CoreError::Configuration(format!("SECRET: {error}")))?;
 
     mac.update(purpose.as_bytes());
 

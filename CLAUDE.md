@@ -105,9 +105,9 @@ resolver 3:
 
 | crate | owns |
 |---|---|
-| `nostream-core` | domain vocabulary: events, filters, kinds, wire messages, NIP type surfaces, `ShutdownState` |
+| `nostream-core` | domain vocabulary: events, filters, kinds, wire messages, NIP type surfaces, NIP-09 deletion targets, `ShutdownState`, `WotGraph`, `RelayKeySource`, `PublishedEvent`, drain timeout |
 | `nostream-config` | typed settings, loader, deep merge, validator, dot-path editor, redaction, guided catalogue |
-| `nostream-storage` | event-store backends (LMDB via heed, Postgres); no cache adapter — the embedded decision is ADR 0010 |
+| `nostream-storage` | event-store backends (LMDB via heed, Postgres), the shared membership-list publisher (`MembershipListPublisher`), and the shared in-memory test doubles; no cache adapter — the embedded decision is ADR 0010 |
 | `nostream-relay` | connections, wire protocol, handlers, rate limiters, live dispatch, NIP-77 engine (the acceptor lives in `nostreamd`) |
 | `nostream-services` | payment processors and the invoice lifecycle, operator notifications, the web-of-trust graph, Tor, the scheduler and its workers, event import, NIP-66 monitors (#865) |
 | `nostream-admin` | admin API and auth |

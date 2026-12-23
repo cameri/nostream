@@ -7,7 +7,7 @@
 //!
 //! `createdBy` is the relay's derived signing key: `RELAY_PRIVATE_KEY`, else
 //! `HMAC-SHA256(SECRET, relay_url)`, resolved exactly as `info` resolves it for NIP-11's
-//! `self` ([`nostream_relay::relay_key::RelayKeySource`]). With neither set the invite has
+//! `self` ([`nostream_core::relay_key::RelayKeySource`]). With neither set the invite has
 //! no key to record and answers `createdBy: null` — NIP-11 likewise advertises no `self`.
 
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, SecondsFormat, Utc};
 use nostream_core::EventStoreBackend;
 use nostream_core::nip43::{generate_invite_code, resolve_invite_limits};
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_storage::repositories::{CreateInviteCodeOptions, FieldUpdate, InviteCode};
 
 use crate::app::Context;

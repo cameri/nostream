@@ -664,9 +664,9 @@ mod tests {
     use super::*;
     use crate::connection::Connection;
     use crate::metrics::RelayMetrics;
-    use crate::relay_key::RelayKeySource;
     use crate::sink::{FRAME_BUDGET_ADDRESS_SHARES, FrameBudget, FrameSink, Refusal};
     use crate::testing::{Fixture, settings};
+    use nostream_core::relay_key::RelayKeySource;
 
     /// An event the fixture can hold, signed by `secret`.
     fn signed_event(secret: &[u8; 32], created_at: i64) -> nostream_core::Event {

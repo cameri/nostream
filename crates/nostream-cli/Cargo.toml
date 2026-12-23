@@ -19,7 +19,6 @@ flate2.workspace = true
 hex.workspace = true
 nostream-config.workspace = true
 nostream-core.workspace = true
-nostream-relay.workspace = true
 nostream-services.workspace = true
 nostream-storage.workspace = true
 serde.workspace = true
