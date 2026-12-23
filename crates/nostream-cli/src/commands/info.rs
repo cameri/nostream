@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use nostream_config::Settings;
-use nostream_core::Filter;
+use nostream_core::{Clock, Filter, SystemClock};
 use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::process;
 
@@ -260,7 +260,11 @@ async fn uptime_seconds() -> Option<u64> {
     let started: DateTime<Utc> = DateTime::parse_from_rfc3339(inspected.stdout().trim())
         .ok()?
         .with_timezone(&Utc);
-    let seconds = (Utc::now() - started).num_seconds().max(0);
+    let now = DateTime::<Utc>::from_timestamp_millis(
+        i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX),
+    )
+    .unwrap_or(DateTime::UNIX_EPOCH);
+    let seconds = (now - started).num_seconds().max(0);
 
     u64::try_from(seconds).ok()
 }

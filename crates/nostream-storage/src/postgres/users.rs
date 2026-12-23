@@ -82,11 +82,15 @@ where
 
 /// `upsert`: inserts the row or updates the fields the patch carries. `balance` and
 /// `created_at` are never touched.
-pub(crate) async fn upsert<'e, E>(executor: E, patch: &UserPatch) -> Result<u64, StorageError>
+pub(crate) async fn upsert<'e, E>(
+    executor: E,
+    patch: &UserPatch,
+    now: DateTime<Utc>,
+) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let (sql, args) = upsert_statement(patch);
+    let (sql, args) = upsert_statement(patch, now);
 
     Ok(EventQuery { sql, args }
         .into_query()
@@ -100,8 +104,7 @@ where
 /// A flag the patch leaves `Absent` is written `false` on the insert and left out of the
 /// merge: a caller that only needs the row to exist must not clear an admission or a vanish
 /// flag that is already there.
-fn upsert_statement(patch: &UserPatch) -> (String, Args) {
-    let now = Utc::now();
+fn upsert_statement(patch: &UserPatch, now: DateTime<Utc>) -> (String, Args) {
     let mut args = Args::default();
     let mut columns = vec![
         "pubkey",
@@ -184,11 +187,11 @@ pub(crate) async fn upsert_vanish_state<'e, E>(
     executor: E,
     pubkey: &Pubkey,
     vanished: bool,
+    now: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let pubkey_slot = args.push(Arg::Bytes(pubkey.as_bytes().to_vec()));
     let vanished_slot = args.push(Arg::Bool(vanished));
@@ -235,13 +238,14 @@ where
 pub(crate) async fn revoke_admission<'e, E>(
     executor: E,
     pubkey: &Pubkey,
+    now: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
     let mut args = Args::default();
     let pubkey_slot = args.push(Arg::Bytes(pubkey.as_bytes().to_vec()));
-    let now_slot = args.push(Arg::Timestamp(Utc::now()));
+    let now_slot = args.push(Arg::Timestamp(now));
     let sql = format!(
         "UPDATE users SET is_admitted = false, updated_at = {now_slot} WHERE pubkey = {pubkey_slot}"
     );
@@ -272,7 +276,10 @@ mod tests {
     /// An upsert that only needs the row to exist must not clear admission or a vanish flag.
     #[test]
     fn absent_flags_are_not_merged() {
-        let (sql, _args) = upsert_statement(&patch(FieldUpdate::Absent, FieldUpdate::Absent));
+        let (sql, _args) = upsert_statement(
+            &patch(FieldUpdate::Absent, FieldUpdate::Absent),
+            chrono::DateTime::UNIX_EPOCH,
+        );
 
         assert!(!sql.contains("is_admitted = excluded.is_admitted"), "{sql}");
         assert!(!sql.contains("is_vanished = excluded.is_vanished"), "{sql}");
@@ -290,7 +297,10 @@ mod tests {
     /// need.
     #[test]
     fn carried_flags_are_merged() {
-        let (sql, _args) = upsert_statement(&patch(FieldUpdate::Set(true), FieldUpdate::Set(true)));
+        let (sql, _args) = upsert_statement(
+            &patch(FieldUpdate::Set(true), FieldUpdate::Set(true)),
+            chrono::DateTime::UNIX_EPOCH,
+        );
 
         assert!(sql.contains("is_admitted = excluded.is_admitted"), "{sql}");
         assert!(sql.contains("is_vanished = excluded.is_vanished"), "{sql}");
