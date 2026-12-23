@@ -366,6 +366,18 @@ jobs:
             echo "the release dependency trees enable a testing feature ($edges edges)" >&2
             exit 1
           fi
+      # #1207: services is the higher layer and must reach no relay path, including dev
+      # edges and the `testing` feature.
+      - name: Services does not depend on the relay
+        run: |
+          set -eu
+          tree=$(cargo tree --locked -p nostream-services --all-features)
+          paths=$(printf '%s\n' "$tree" | grep -c 'nostream-relay' || true)
+          echo "nostream-services -> nostream-relay paths: $paths"
+          if [ "$paths" -ne 0 ]; then
+            printf '%s\n' "$tree" | grep 'nostream-relay' >&2
+            exit 1
+          fi
       - name: Release build
         run: cargo build --locked --workspace --all-features --release
       # The fuzz crate is its own workspace, so none of the checks above see it — the job's own

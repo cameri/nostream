@@ -1,14 +1,13 @@
 //! The NIP-05 rows the ops panel lists and the re-verification `POST …/:pubkey/reverify`
 //! runs. Mirrors `src/utils/admin-ops-nip05.ts` and `src/utils/nip05-reverification.ts`.
 
-use chrono::{DateTime, Utc};
 use nostream_config::Settings;
 use nostream_core::Pubkey;
 use nostream_core::nip05::{VerificationOutcome, verify};
 use nostream_storage::repositories::Nip05Verification;
 use serde::Serialize;
 
-use crate::error::AdminError;
+use crate::error::{AdminError, InternalFailure};
 use crate::state::{AdminState, format_utc};
 
 /// `DEFAULT_NIP05_VERIFY_EXPIRATION_MS` (`src/utils/nip05.ts:21`).
@@ -168,12 +167,7 @@ pub async fn reverify(
 ) -> Result<Nip05Verification, AdminError> {
     let outcome = verify(state.fetch(), &record.nip05, &record.pubkey.to_string()).await;
 
-    let now_ms = state.clock().now_ms();
-    let now = DateTime::<Utc>::from_timestamp(
-        i64::try_from(now_ms / 1000).unwrap_or(i64::MAX),
-        u32::try_from((now_ms % 1000) * 1_000_000).unwrap_or(0),
-    )
-    .unwrap_or_else(Utc::now);
+    let now = state.now_utc();
 
     let mut updated = record.clone();
     updated.last_checked_at = now;
@@ -200,7 +194,7 @@ pub async fn reverify(
     if matches!(outcome, VerificationOutcome::Verified) {
         Ok(updated)
     } else {
-        Err(AdminError::Internal("Re-verification failed".to_owned()))
+        Err(AdminError::Internal(InternalFailure::ReVerificationFailed))
     }
 }
 

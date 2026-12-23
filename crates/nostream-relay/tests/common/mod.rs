@@ -14,7 +14,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use nostream_core::clock::{Clock, TestClock};
 use nostream_core::lifecycle::ShutdownState;
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
+use nostream_relay::connection::Connection;
 use nostream_relay::testing::Fixture;
 use nostream_relay::{Relay, RelayConfig};
 use tokio::net::TcpListener;
@@ -94,6 +95,11 @@ impl Server {
             .to_owned();
 
         (client, challenge)
+    }
+
+    /// The relay's live connections, for a socket test that observes server-side state.
+    pub fn connections(&self) -> Vec<Arc<Connection>> {
+        self.relay.connections()
     }
 
     /// Begins draining; the serve task stops accepting and closes every connection.

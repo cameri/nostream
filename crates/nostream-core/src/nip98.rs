@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::constants::MAX_SAFE_INTEGER;
 use crate::crypto::{compute_event_id, verify_event_signature};
-use crate::error::CoreError;
+use crate::error::{CoreError, Nip98Error};
 use crate::event::{Kind, Pubkey, Tag};
 use crate::messages::decode_event_fields;
 
@@ -101,10 +101,11 @@ pub fn verify(
     now: i64,
 ) -> Result<HttpAuth, CoreError> {
     let value = decode_header(header)?;
-    let event = decode_event_fields(&value).map_err(|_| fail("invalid authorization event"))?;
+    let event =
+        decode_event_fields(&value).map_err(|_| invalid(Nip98Error::InvalidAuthorizationEvent))?;
 
     if event.kind != HTTP_AUTH_KIND {
-        return Err(fail("invalid: auth event must be kind 27235"));
+        return Err(invalid(Nip98Error::WrongKind));
     }
 
     let max_skew_seconds = if (0..=MAX_SAFE_INTEGER as i64).contains(&max_skew_seconds) {
@@ -114,31 +115,31 @@ pub fn verify(
     };
 
     if now.saturating_sub(event.created_at).saturating_abs() > max_skew_seconds {
-        return Err(fail("invalid: created_at is too far from the current time"));
+        return Err(invalid(Nip98Error::CreatedAtOutOfRange));
     }
 
     if compute_event_id(&event).ok() != Some(event.id) {
-        return Err(fail("invalid: event id does not match"));
+        return Err(invalid(Nip98Error::EventIdMismatch));
     }
 
     if verify_event_signature(&event).is_err() {
-        return Err(fail("invalid: event signature verification failed"));
+        return Err(invalid(Nip98Error::SignatureFailed));
     }
 
     let tags = auth_tags(&event.tags);
 
     let Some(tag_url) = tags.url else {
-        return Err(fail("invalid: missing u tag"));
+        return Err(invalid(Nip98Error::MissingUrlTag));
     };
     if tag_url != url {
-        return Err(fail("invalid: u tag does not match request url"));
+        return Err(invalid(Nip98Error::UrlTagMismatch));
     }
 
     let Some(tag_method) = tags.method else {
-        return Err(fail("invalid: missing method tag"));
+        return Err(invalid(Nip98Error::MissingMethodTag));
     };
     if tag_method != method {
-        return Err(fail("invalid: method tag does not match request method"));
+        return Err(invalid(Nip98Error::MethodTagMismatch));
     }
 
     if let Some(body) = body {
@@ -154,35 +155,35 @@ pub fn verify(
     })
 }
 
-fn fail(reason: &str) -> CoreError {
-    CoreError::InvalidNip98(reason.to_owned())
+fn invalid(error: Nip98Error) -> CoreError {
+    CoreError::InvalidNip98(error)
 }
 
 /// `decodeAuthorizationHeader`: the header's shape, then the token's encoding, then JSON.
 fn decode_header(header: &str) -> Result<Value, CoreError> {
     if header.is_empty() {
-        return Err(fail("missing authorization header"));
+        return Err(invalid(Nip98Error::MissingAuthorizationHeader));
     }
 
     if header.len() > DEFAULT_MAX_AUTHORIZATION_HEADER_LENGTH
         || !is_nostr_authorization_header(header)
     {
-        return Err(fail("invalid authorization header"));
+        return Err(invalid(Nip98Error::InvalidAuthorizationHeader));
     }
 
     let token = header.split_once(' ').map_or("", |(_, token)| token);
     let remainder = token.len() % 4;
 
     if remainder == 1 || (token.ends_with('=') && remainder != 0) {
-        return Err(fail("invalid authorization encoding"));
+        return Err(invalid(Nip98Error::InvalidAuthorizationEncoding));
     }
 
     let bytes = TOKEN
         .decode(token)
-        .map_err(|_| fail("invalid authorization encoding"))?;
+        .map_err(|_| invalid(Nip98Error::InvalidAuthorizationEncoding))?;
 
     serde_json::from_str(&String::from_utf8_lossy(&bytes))
-        .map_err(|_| fail("invalid authorization event json"))
+        .map_err(|_| invalid(Nip98Error::InvalidAuthorizationEventJson))
 }
 
 /// The first `u`, `method` and `payload` tags with a value (`extractAuthTags`).
@@ -217,7 +218,7 @@ fn verify_payload(
     }
 
     if policy == PayloadPolicy::RequireWhenBody && !body.is_empty() && payload.is_none() {
-        return Err(fail("invalid: missing payload tag"));
+        return Err(invalid(Nip98Error::MissingPayloadTag));
     }
 
     let Some(payload) = payload else {
@@ -233,7 +234,7 @@ fn verify_payload(
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'));
 
     if !is_digest || payload != hash_payload(body) {
-        return Err(fail("invalid: payload tag does not match request body"));
+        return Err(invalid(Nip98Error::PayloadTagMismatch));
     }
 
     Ok(())
@@ -301,7 +302,7 @@ mod tests {
             NOW,
         ) {
             Ok(_) => "ok".to_owned(),
-            Err(CoreError::InvalidNip98(reason)) => reason,
+            Err(CoreError::InvalidNip98(error)) => error.to_string(),
             Err(other) => format!("unexpected error: {other}"),
         }
     }
@@ -562,7 +563,7 @@ mod tests {
 
         assert!(matches!(
             result,
-            Err(CoreError::InvalidNip98(reason)) if reason == "invalid: event id does not match"
+            Err(CoreError::InvalidNip98(Nip98Error::EventIdMismatch))
         ));
     }
 

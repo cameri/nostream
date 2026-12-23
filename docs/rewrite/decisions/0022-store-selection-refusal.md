@@ -23,7 +23,7 @@ So one bad field anywhere in `settings.yaml` made an LMDB deployment resolve Pos
 and accept writes into the old Postgres store, while the data directory it was pointed at sat
 unused. `used_defaults` recorded that the substitution happened; nothing read it.
 
-The gate is the one place both doors pass (`crates/nostreamd/src/main.rs:122`, and
+The gate is the one place both doors pass (`crates/nostreamd/src/main.rs:145`, and
 `crates/nostreamd/src/mcp_stdio.rs:80` for `--mcp-stdio`), and it runs before the `--check` early
 return and before either door resolves a backend. `load` still has the user document in scope at
 its rejection arms, so it can report what the document selected even though it must not decide
@@ -92,8 +92,8 @@ verbatim, and seven writers put a finding on a human-facing stream through
 (`crates/nostreamd/src/settings_gate.rs:42`), the CLI's `config validate` and
 `effective_settings`'s failure (`crates/nostream-cli/src/config.rs`), `config set --validate`'s
 rejection list (the same file), the admin's two `tracing` events — the validation warning
-(`log_issues`, `crates/nostream-admin/src/state.rs:1144`) and the fallback's fit warning
-(`fn log_fit_issue`, `crates/nostream-admin/src/state.rs:1163`) — and the admin's backup-restore
+(`log_issues`, `crates/nostream-admin/src/state.rs:1145`) and the fallback's fit warning
+(`fn log_fit_issue`, `crates/nostream-admin/src/state.rs:1164`) — and the admin's backup-restore
 refusal (`crates/nostream-admin/src/controllers/post_settings_restore.rs`). Control,
 line-separator and bidi characters are therefore escaped and a literal backslash is doubled, so
 a finding renders exactly as `Display` would only when the text carries no control,
@@ -106,24 +106,24 @@ the backup-restore refusal escapes at its one consumer, the admin controller.
 `crates/nostream-config/src/store.rs` still joins the paths below `nostream-storage`, which is
 why the escaping type was not moved and `nostream-config` re-implements no predicate.
 #1536 closes the admin error class that this record left to a follow-up: the four `AdminError`
-log writers (`with_admin_controller_request_handler.rs:36`, `request_context.rs:43`/`:66` and
-state's `path_prefix` warning at `state.rs:540`) render through
+log writers (`with_admin_controller_request_handler.rs:43`, `request_context.rs:43`/`:66` and
+state's `path_prefix` warning at `state.rs:541`) render through
 `nostream_admin::EscapedAdminError`, which escapes
 each variant once — the transparent `Config` variant's `ConfigError` variants, `Io`'s path and
-the free-text variants — while `AdminError`'s own `Display` stays verbatim. The two payloads
-that were previously escaped at construction are now raw at their construction —
-`AdminState::settings`'s defaults finding and the moderation join
-(`crates/nostream-admin/src/utils/moderation.rs:104`) — so the writer is the one escaping layer;
-the moderation join has no caller, because both moderation controllers answer through
-`moderation_error_response`, whose `Validation` arm is the JSON writer `validation_failed_body`
-(`crates/nostream-admin/src/controllers/admin_json_body_middleware.rs:461`). The JSON writers
-are the other layer and are unchanged: `validation_failed_body` and `post_settings_validate`
-keep `path` and `message` as separate strings, whose control characters are `serde_json`'s
-business.
+the typed `Invalid`/`Internal` payloads — while `AdminError`'s own `Display` stays verbatim. The
+payload that was previously escaped at construction is now raw at its construction —
+`AdminState::settings`'s defaults finding — so the writer is the one escaping layer. The
+moderation controllers answer through `moderation_error_response`, whose `Validation` arm is the
+JSON writer `validation_failed_body`
+(`crates/nostream-admin/src/controllers/admin_json_body_middleware.rs:461`).
+#1212 removed the unused `From<ModerationError> for AdminError` conversion and moved `AdminError` free-text variants to typed payloads whose log writers still escape once.
+The JSON writers are the other
+layer and are unchanged: `validation_failed_body` and `post_settings_validate` keep `path` and
+`message` as separate strings, whose control characters are `serde_json`'s business.
 
 A refusal in `load` was rejected: `run` maps a
-`load` error to `DaemonError::Setup` (`crates/nostreamd/src/main.rs:120-121`), and every other
-error exits **1** (`crates/nostreamd/src/main.rs:106-109`), so `--check` would lose its exit-2
+`load` error to `DaemonError::Setup` (`crates/nostreamd/src/main.rs:143-144`), and every other
+error exits **1** (`crates/nostreamd/src/main.rs:115-118`), so `--check` would lose its exit-2
 contract. Detection belongs where the document is, the decision where the one gate is.
 
 ### D5 — The deliberate limitation

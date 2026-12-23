@@ -22,7 +22,9 @@ use std::env;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use nostream_config::Settings;
+use nostream_core::{Clock, SystemClock};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions};
 use sqlx::{Connection, Postgres, Transaction};
 
@@ -56,6 +58,7 @@ pub struct PostgresBackend {
     master: PgPool,
     reader: PgPool,
     settings: Option<Arc<Settings>>,
+    clock: Arc<dyn Clock>,
 }
 
 /// The connection settings one pool is built from, resolved from the environment exactly
@@ -122,6 +125,7 @@ impl PostgresBackend {
             master,
             reader,
             settings: None,
+            clock: Arc::new(SystemClock),
         })
     }
 
@@ -130,6 +134,20 @@ impl PostgresBackend {
     pub fn with_settings(mut self, settings: Arc<Settings>) -> Self {
         self.settings = Some(settings);
         self
+    }
+
+    /// Supplies the clock every repository call reads time from; the default is `SystemClock`.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub(crate) fn now(&self) -> DateTime<Utc> {
+        crate::backend::clock_now(self.clock.as_ref())
+    }
+
+    pub(crate) fn now_secs(&self) -> i64 {
+        self.clock.now_secs()
     }
 
     /// The master pool, for the migrator and for callers that own their own transactions.
@@ -164,6 +182,7 @@ impl PostgresBackend {
                 .await?;
             Ok(PostgresTransaction {
                 transaction: tokio::sync::Mutex::new(Some(transaction)),
+                clock: Arc::clone(&self.clock),
             })
         })
     }
@@ -269,6 +288,7 @@ impl PostgresBackend {
             master: master.clone(),
             reader: master,
             settings: None,
+            clock: Arc::new(SystemClock),
         })
     }
 
@@ -288,6 +308,7 @@ impl PostgresBackend {
             master: master_pool,
             reader: reader_pool,
             settings: None,
+            clock: Arc::new(SystemClock),
         })
     }
 }
@@ -297,9 +318,14 @@ impl PostgresBackend {
 /// absent, because a stream would hold the connection for its whole life.
 pub struct PostgresTransaction {
     transaction: tokio::sync::Mutex<Option<Transaction<'static, Postgres>>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl PostgresTransaction {
+    fn now(&self) -> DateTime<Utc> {
+        crate::backend::clock_now(self.clock.as_ref())
+    }
+
     /// Commits the transaction; dropping it rolls back.
     pub async fn commit(self) -> Result<(), StorageError> {
         let Some(transaction) = self.transaction.into_inner() else {

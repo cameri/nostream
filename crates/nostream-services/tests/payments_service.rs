@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 use nostream_config::settings::{FeeSchedule, FeeScheduleWhitelists, FeeSchedules, Payments};
+use nostream_core::PublishedEvent;
 use nostream_core::clock::{Clock, TestClock};
+use nostream_core::relay_key::RelayKeySource;
 use nostream_core::{Kind, Pubkey, SettingsPubkey};
-use nostream_relay::PublishedEvent;
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::invoice::{
     DEFAULT_INVOICE_EXPIRY_SECONDS, MAX_INVOICE_EXPIRY_SECONDS, is_expired_invoice,
     resolve_invoice_expiry, resolve_invoice_expiry_seconds,
@@ -82,7 +82,7 @@ fn build_over(
         notification_outbox: Arc::clone(&outbox)
             as Arc<dyn nostream_storage::repositories::NotificationOutboxRepository>,
         notification_delivery_log: testing::InMemoryDeliveryLogRepository::new(),
-        reports: nostream_relay::testing::InMemoryReportRepository::new(),
+        reports: testing::InMemoryReportRepository::new(),
     });
     let (hub, _receiver) = broadcast::channel(16);
     let clock = Arc::new(TestClock::new(NOW_MS));
@@ -407,7 +407,7 @@ fn fixture_with_only_whitelisted(payer: &nostream_core::Pubkey) -> Fixture {
 /// Payments on, NIP-43 on, and the membership-list publish gate on.
 fn publishing_settings(fees: Vec<FeeSchedule>) -> nostream_config::Settings {
     let mut settings = payments_settings(fees);
-    let mut nip43 = nostream_relay::testing::nip43_settings();
+    let mut nip43 = testing::nip43_settings();
     nip43.publish_membership_list = Some(true);
     settings.nip43 = Some(nip43);
 

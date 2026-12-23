@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 
 use crate::crypto::shared_secret_x;
-use crate::error::CoreError;
+use crate::error::{CoreError, Nip44Error};
 use crate::event::Pubkey;
 
 type Encryptor = cbc::Encryptor<Aes256>;
@@ -40,25 +40,25 @@ pub fn encrypt(
 pub fn decrypt(secret_key: &[u8; 32], peer: &Pubkey, payload: &str) -> Result<String, CoreError> {
     let (ciphertext, iv) = payload
         .split_once("?iv=")
-        .ok_or_else(|| CoreError::InvalidNip44("nip04 payload has no iv".to_owned()))?;
+        .ok_or_else(|| CoreError::InvalidNip44(Nip44Error::Nip04MissingIv))?;
 
     let ciphertext = STANDARD
         .decode(ciphertext)
-        .map_err(|error| CoreError::InvalidNip44(format!("nip04 ciphertext: {error}")))?;
+        .map_err(|source| CoreError::InvalidNip44(Nip44Error::Nip04Ciphertext { source }))?;
     let iv = STANDARD
         .decode(iv)
-        .map_err(|error| CoreError::InvalidNip44(format!("nip04 iv: {error}")))?;
+        .map_err(|source| CoreError::InvalidNip44(Nip44Error::Nip04Iv { source }))?;
     let iv: [u8; 16] = iv.try_into().map_err(|iv: Vec<u8>| {
-        CoreError::InvalidNip44(format!("nip04 iv is {} bytes", iv.len()))
+        CoreError::InvalidNip44(Nip44Error::Nip04IvLength { actual: iv.len() })
     })?;
 
     let key = shared_secret_x(secret_key, peer)?;
     let plaintext = Decryptor::new(&key.into(), &iv.into())
         .decrypt_padded_vec_mut::<Pkcs7>(&ciphertext)
-        .map_err(|error| CoreError::InvalidNip44(format!("nip04 plaintext: {error}")))?;
+        .map_err(|error| CoreError::InvalidNip44(Nip44Error::Nip04Decrypt { error }))?;
 
     String::from_utf8(plaintext)
-        .map_err(|error| CoreError::InvalidNip44(format!("nip04 plaintext: {error}")))
+        .map_err(|source| CoreError::InvalidNip44(Nip44Error::Nip04PlaintextUtf8 { source }))
 }
 
 #[cfg(test)]
@@ -81,6 +81,44 @@ mod tests {
         assert_eq!(
             decrypt(&bob, &alice_public, &payload).expect("decrypt"),
             "hello bob"
+        );
+    }
+
+    #[test]
+    fn nip04_reasons_render_exactly() {
+        let secret = [1u8; 32];
+        let peer = public_key(&[2u8; 32]).expect("peer pubkey");
+
+        assert_eq!(
+            decrypt(&secret, &peer, "no-separator")
+                .unwrap_err()
+                .to_string(),
+            "nip04 payload has no iv"
+        );
+        assert!(
+            decrypt(&secret, &peer, "!!!!?iv=AAAA")
+                .unwrap_err()
+                .to_string()
+                .starts_with("nip04 ciphertext: ")
+        );
+        assert!(
+            decrypt(&secret, &peer, "AAAA?iv=!!!!")
+                .unwrap_err()
+                .to_string()
+                .starts_with("nip04 iv: ")
+        );
+        assert_eq!(
+            decrypt(&secret, &peer, "AAAA?iv=AAAA")
+                .unwrap_err()
+                .to_string(),
+            "nip04 iv is 3 bytes"
+        );
+
+        let utf8 = String::from_utf8(vec![0xff]).expect_err("invalid utf-8");
+        assert!(
+            CoreError::InvalidNip44(Nip44Error::Nip04PlaintextUtf8 { source: utf8 })
+                .to_string()
+                .starts_with("nip04 plaintext: ")
         );
     }
 }

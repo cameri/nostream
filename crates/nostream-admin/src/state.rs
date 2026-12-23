@@ -25,7 +25,7 @@ use nostream_storage::repositories::EventPurgeCounts;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::{AdminError, EscapedAdminError};
+use crate::error::{AdminError, EscapedAdminError, InternalFailure};
 
 /// The heartbeat TTL every monitored row is judged against (`ADMIN_OPS_HEARTBEAT_TTL_SECONDS`,
 /// `src/utils/admin-ops-store.ts:9`).
@@ -454,8 +454,8 @@ impl AdminState {
             let files = Arc::clone(&state);
             let (payload, out) = tokio::task::spawn_blocking(move || work(&files))
                 .await
-                .map_err(|error| {
-                    AdminError::Internal(format!("a blocking admin task failed: {error}"))
+                .map_err(|source| {
+                    AdminError::Internal(InternalFailure::BlockingTaskJoin { source })
                 })?;
             if let Some(payload) = payload {
                 state.enqueue_settings_changed(payload).await;
@@ -463,7 +463,7 @@ impl AdminState {
             Ok::<T, AdminError>(out)
         })
         .await
-        .map_err(|error| AdminError::Internal(format!("an admin write task failed: {error}")))?
+        .map_err(|source| AdminError::Internal(InternalFailure::WriteTaskJoin { source }))?
     }
 
     /// The admin audit file: `<config>/admin-audit.jsonl` (D9).
@@ -517,8 +517,9 @@ impl AdminState {
                 log_fit_issue(&self.runtime, &issue);
                 // The defaults' finding is rendered verbatim here; the log writers escape
                 // `AdminError` once through `EscapedAdminError` (ADR 0022 D4).
-                fit(&defaults, &defaults)
-                    .map_err(|issue| AdminError::Internal(format!("settings do not fit: {issue}")))
+                fit(&defaults, &defaults).map_err(|issue| {
+                    AdminError::Internal(InternalFailure::SettingsDoNotFit { issue })
+                })
             }
         }
     }
@@ -765,14 +766,12 @@ impl AdminState {
         Ok(entry)
     }
 
-    /// The clock's current time in whole seconds (`Math.floor(Date.now() / 1000)`).
+    /// The clock's current instant, at the millisecond resolution `Clock` exposes.
     pub fn now_utc(&self) -> chrono::DateTime<chrono::Utc> {
-        let now_ms = self.clock.now_ms();
-        chrono::DateTime::<chrono::Utc>::from_timestamp(
-            i64::try_from(now_ms / 1000).unwrap_or(i64::MAX),
-            u32::try_from((now_ms % 1000) * 1_000_000).unwrap_or(0),
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX),
         )
-        .unwrap_or_else(chrono::Utc::now)
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
     }
 
     /// Writes the user settings document, copying the previous file into the backups
@@ -1188,6 +1187,42 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use nostream_core::clock::TestClock;
+    use nostream_services::ReqwestClient;
+
+    #[test]
+    fn now_utc_is_clock_derived_and_deterministic_out_of_range() {
+        let client = Arc::new(ReqwestClient::new().expect("an HTTP client"));
+        let http: Arc<dyn HttpClient> = client.clone();
+        let fetch: Arc<dyn Nip05Fetch> = client;
+        let config = |clock: Arc<dyn Clock>| AdminStateConfig {
+            paths: SettingsPaths::from_config_dir(Path::new("."), Path::new(".")),
+            resources_root: PathBuf::from("."),
+            secret: None,
+            stores: Arc::new(nostream_services::unavailable::stores()),
+            http: Arc::clone(&http),
+            fetch: Arc::clone(&fetch),
+            limiter: None,
+            login_verifier: None,
+            clock,
+            grafana: GrafanaSettings::default(),
+            metrics_interval: Duration::from_secs(1),
+            worker_type: "worker".to_owned(),
+            worker_index: None,
+            worker_count_override: None,
+            password_override: None,
+            metrics: None,
+        };
+
+        let state = AdminState::new(config(Arc::new(TestClock::new(1_700_000_000_123))));
+        assert_eq!(
+            state.now_utc(),
+            chrono::DateTime::from_timestamp_millis(1_700_000_000_123).expect("a date")
+        );
+
+        let out_of_range = AdminState::new(config(Arc::new(TestClock::new(u64::MAX))));
+        assert_eq!(out_of_range.now_utc(), chrono::DateTime::UNIX_EPOCH);
+    }
 
     #[test]
     fn iso8601_preserves_milliseconds_and_leaves_an_out_of_range_time_blank() {

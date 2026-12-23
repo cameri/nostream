@@ -3,10 +3,10 @@
 //! The daemon builds the bundle from the backend it opened (`ServiceStores::from`, #1206); the
 //! doubles below answer `NotImplemented` for tests and compositions that have no store.
 //!
-//! The relay has its own `Stores` (`nostream_relay::handlers::Stores`) for the six
-//! repositories its handlers call; this bundle carries the eight the door and the services
-//! reach, including the three the relay's bundle does not (invoices, outbox, delivery log) and
-//! `reports`, which only the MCP door's tools read. Every call reports
+//! The relay has its own `Stores` for the six repositories its handlers call; this bundle
+//! carries the eight the door and the services reach, including the three the relay's bundle
+//! does not (invoices, outbox, delivery log) and `reports`, which only the MCP door's tools
+//! read. Every call reports
 //! `StorageError::NotImplemented`, which is the workspace's convention for an unwired backend
 //! (`CLAUDE.md:148-151`).
 
@@ -15,11 +15,11 @@ use std::sync::Arc;
 use nostream_core::EventId;
 use nostream_storage::StorageError;
 use nostream_storage::repositories::{
-    DeliveryLogEntry, DeliveryLogFilters, DvmJob, DvmJobRepository, DvmJobUpdate, EventRecord,
-    EventRepository, Invoice, InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry,
-    Nip05Verification, Nip05VerificationRepository, NotificationDeliveryLogRepository,
-    NotificationOutboxRepository, OutboxMessage, OutboxPayload, QueryStream, ReportRepository,
-    StorageFuture as StoreFuture, User, UserPatch, UserRepository,
+    ActionableTarget, DeliveryLogEntry, DeliveryLogFilters, DvmJob, DvmJobRepository, DvmJobUpdate,
+    EventRecord, EventRepository, Invoice, InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry,
+    NewReport, Nip05Verification, Nip05VerificationRepository, NotificationDeliveryLogRepository,
+    NotificationOutboxRepository, OutboxMessage, OutboxPayload, QueryStream, Report,
+    ReportRepository, StorageFuture as StoreFuture, User, UserPatch, UserRepository,
 };
 
 /// The eight repositories the services read and write.
@@ -32,8 +32,7 @@ pub struct ServiceStores {
     pub dvm_jobs: Arc<dyn DvmJobRepository>,
     pub notification_outbox: Arc<dyn NotificationOutboxRepository>,
     pub notification_delivery_log: Arc<dyn NotificationDeliveryLogRepository>,
-    /// Read by the MCP door's `reports_action`; no services worker calls it, and
-    /// `nostream_relay`'s own `UnavailableReportRepository` is the double.
+    /// Read by the MCP door's `reports_action`; no services worker calls it.
     pub reports: Arc<dyn ReportRepository>,
 }
 
@@ -69,7 +68,7 @@ pub fn stores() -> ServiceStores {
         dvm_jobs: Arc::new(UnavailableDvmJobRepository),
         notification_outbox: Arc::new(UnavailableOutboxRepository),
         notification_delivery_log: Arc::new(UnavailableDeliveryLogRepository),
-        reports: Arc::new(nostream_relay::unavailable::UnavailableReportRepository),
+        reports: Arc::new(UnavailableReportRepository),
     }
 }
 
@@ -427,6 +426,40 @@ impl NotificationDeliveryLogRepository for UnavailableDeliveryLogRepository {
     fn delete_older_than<'a>(
         &'a self,
         _cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> StoreFuture<'a, u64> {
+        Box::pin(async { Err(unavailable()) })
+    }
+}
+
+/// The report store.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableReportRepository;
+
+impl ReportRepository for UnavailableReportRepository {
+    fn create<'a>(&'a self, _report: &'a NewReport) -> StoreFuture<'a, Report> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn create_many<'a>(&'a self, _reports: &'a [NewReport]) -> StoreFuture<'a, Vec<Report>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn find_by_event_id<'a>(&'a self, _event_id: &'a EventId) -> StoreFuture<'a, Vec<Report>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn find_actionable<'a>(&'a self, _limit: u64) -> StoreFuture<'a, Vec<Report>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn find_actionable_targets<'a>(&'a self) -> StoreFuture<'a, Vec<ActionableTarget>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn set_actionable<'a>(
+        &'a self,
+        _event_id: &'a EventId,
+        _actionable: bool,
     ) -> StoreFuture<'a, u64> {
         Box::pin(async { Err(unavailable()) })
     }

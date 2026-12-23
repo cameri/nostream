@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nostream_config::Settings;
+use nostream_core::wot::{WotFuture, WotGraph};
 use nostream_core::{Filter, Kind, Pubkey};
-use nostream_relay::wot::{WotFuture, WotGraph};
 use nostream_storage::repositories::EventRepository;
 use tokio::sync::Notify;
 

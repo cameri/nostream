@@ -5,7 +5,19 @@
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(feature = "lmdb", feature = "postgres"))]
+use chrono::{DateTime, Utc};
+#[cfg(any(feature = "lmdb", feature = "postgres"))]
+use nostream_core::Clock;
 use nostream_core::EventStoreBackend;
+
+/// The instant a backend clock reads, truncated to the millisecond resolution `Clock`
+/// exposes, falling back to the epoch when the clamped reading is outside chrono's range.
+#[cfg(any(feature = "lmdb", feature = "postgres"))]
+pub(crate) fn clock_now(clock: &dyn Clock) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(i64::try_from(clock.now_ms()).unwrap_or(i64::MAX))
+        .unwrap_or(DateTime::UNIX_EPOCH)
+}
 
 #[cfg(feature = "lmdb")]
 use heed::{Env, EnvFlags, EnvOpenOptions};

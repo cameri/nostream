@@ -1,4 +1,5 @@
-//! The CLI error type. `anyhow` lives in the binary; the library keeps its own type.
+//! The CLI error type. `anyhow` is the binary's process boundary (`main.rs`); the library keeps
+//! its own type.
 //!
 //! Three failure **shapes** and their exit codes are the capture's, not this crate's choice
 //! (`docs/rewrite/decisions/0015-cli-surface.md` D3): a failure thrown out of a command is

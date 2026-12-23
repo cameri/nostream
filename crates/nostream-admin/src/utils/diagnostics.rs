@@ -9,7 +9,7 @@ use nostream_config::notifications::{
 use nostream_config::redaction::redact_settings_secrets;
 use serde_json::{Value, json};
 
-use crate::error::AdminError;
+use crate::error::{AdminError, InternalFailure, JsonDocument};
 use crate::state::{AdminState, iso8601};
 use crate::utils::health;
 
@@ -19,8 +19,13 @@ pub async fn build(state: &AdminState) -> Result<Value, AdminError> {
     let (merged, _) = state.merged_document()?;
 
     let health = health::collect(state).await;
-    let settings_document = serde_json::to_value(redact_settings_secrets(&merged))
-        .map_err(|error| AdminError::Internal(format!("settings to JSON: {error}")))?;
+    let settings_document =
+        serde_json::to_value(redact_settings_secrets(&merged)).map_err(|source| {
+            AdminError::Internal(InternalFailure::Json {
+                document: JsonDocument::Settings,
+                source,
+            })
+        })?;
 
     let configured: Option<AdminNotificationsSettings> = settings
         .admin

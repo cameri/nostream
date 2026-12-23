@@ -3,7 +3,6 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use chrono::Utc;
 use futures_core::Stream;
 use nostream_core::{EventId, Filter, Kind, KindSelector, Pubkey};
 use sqlx::postgres::{PgRow, Postgres};
@@ -329,8 +328,9 @@ pub(crate) fn find_reconciliation_items<'a>(
     reader: &'a sqlx::PgPool,
     filter: &Filter,
     gates: &Gates,
+    now: i64,
 ) -> Result<QueryStream<'a, ReconciliationItem>, StorageError> {
-    let query = sql::find_reconciliation_items(filter, gates, Utc::now().timestamp())?;
+    let query = sql::find_reconciliation_items(filter, gates, now)?;
     Ok(Box::pin(ReconciliationStream {
         inner: query.into_query().fetch(reader),
     }))
@@ -341,11 +341,12 @@ pub(crate) async fn count_by_filters<'e, E>(
     executor: E,
     filters: &[Filter],
     gates: &Gates,
+    now: i64,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let query = sql::count_by_filters(filters, gates, Utc::now().timestamp())?;
+    let query = sql::count_by_filters(filters, gates, now)?;
     let row = query.into_query().fetch_one(executor).await?;
     let count: i64 = row.try_get("count")?;
     u64::try_from(count).map_err(|_| StorageError::ValueOutOfRange {
@@ -535,6 +536,7 @@ where
 pub(crate) async fn delete_expired_and_retained<'e, E>(
     executor: E,
     options: &EventRetentionOptions,
+    now: i64,
 ) -> Result<EventPurgeCounts, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
@@ -543,7 +545,6 @@ where
         return Ok(EventPurgeCounts::default());
     };
 
-    let now = Utc::now().timestamp();
     let retention_limit = now.saturating_sub(max_days.saturating_mul(86_400));
 
     let mut args = Args::default();

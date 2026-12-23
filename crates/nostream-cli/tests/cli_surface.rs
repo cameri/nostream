@@ -523,6 +523,38 @@ fn ac12_config_set_writes_and_reads_back() {
 }
 
 #[test]
+fn config_set_reports_malformed_json_before_touching_the_file() {
+    let work = Work::new();
+    let config = work.path().join("config");
+    fs::create_dir_all(&config).expect("the config directory");
+    let env = [("NOSTR_CONFIG_DIR", config.to_str().expect("a path"))];
+
+    let output = run_env(
+        work.path(),
+        &[
+            "config",
+            "set",
+            "nip05.domainWhitelist",
+            "[",
+            "--type",
+            "json",
+        ],
+        &env,
+    );
+    assert_eq!(code(&output), 1);
+    let reported = stderr(&output);
+    assert!(
+        reported.starts_with("Invalid JSON value: "),
+        "the typed InvalidJsonValue line is reported bare: {reported}"
+    );
+    assert!(
+        reported.contains("EOF while parsing a list"),
+        "the serde detail is kept: {reported}"
+    );
+    assert!(!config.join("settings.yaml").exists());
+}
+
+#[test]
 fn ac13_config_set_refuses_an_invalid_value_unless_told_not_to() {
     let work = Work::new();
     let config = work.path().join("config");
@@ -2759,6 +2791,25 @@ fn clean_dbs_store_refusal_carries_the_prefix() {
         stderr(&output),
         "Error: the lmdb backend needs --data-dir <path>\n"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_argument_is_an_error_line_not_a_panic() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let invalid = OsString::from_vec(vec![0xff, 0xfe]);
+    let output = Command::new(env!("CARGO_BIN_EXE_nostream-cli"))
+        .arg(invalid)
+        .output()
+        .expect("the binary runs");
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let stderr = stderr(&output);
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    assert!(stderr.starts_with("Error: "), "{stderr:?}");
+    assert!(!stderr.contains("panicked"), "{stderr:?}");
 }
 
 #[test]

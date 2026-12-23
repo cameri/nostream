@@ -14,6 +14,7 @@ use crate::controllers::admin_json_body_middleware::{
 use crate::controllers::admin_rate_limit_middleware::AdminRateLimited;
 use crate::controllers::request_context::ClientInfo;
 use crate::controllers::with_admin_controller_request_handler::{HandlerResult, json_response};
+use crate::error::{AdminError, InternalFailure};
 use crate::state::AdminState;
 
 pub async fn handle(
@@ -69,15 +70,19 @@ fn update_locked(
         nostream_config::notifications::get_merged_admin_notifications(configured.as_ref(), None);
     let next = nostream_config::notifications::merge_admin_notifications_patch(&current, patch);
 
-    let next_document = serde_yaml::to_value(&next).map_err(|error| {
-        crate::error::AdminError::Internal(format!("notifications to YAML: {error}"))
-    })?;
+    let next_document = serde_yaml::to_value(&next)
+        .map_err(|source| AdminError::Internal(InternalFailure::NotificationsYaml { source }))?;
     let user = nostream_config::path::set_by_path(
         &state.user_document()?,
         "admin.notifications",
         next_document,
     )
-    .map_err(|error| crate::error::AdminError::Internal(format!("admin.notifications: {error}")))?;
+    .map_err(|source| {
+        AdminError::Internal(InternalFailure::SettingsPath {
+            path: "admin.notifications".to_owned(),
+            source,
+        })
+    })?;
 
     let merged_next = nostream_config::merge(&defaults, &user);
     let issues = nostream_config::validate_document_and_fit(&merged_next, &defaults);

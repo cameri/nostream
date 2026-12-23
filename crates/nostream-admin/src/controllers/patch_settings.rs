@@ -20,6 +20,7 @@ use crate::controllers::admin_json_body_middleware::{
 use crate::controllers::admin_rate_limit_middleware::AdminRateLimited;
 use crate::controllers::request_context::ClientInfo;
 use crate::controllers::with_admin_controller_request_handler::{HandlerResult, json_response};
+use crate::error::{AdminError, InvalidRequest};
 use crate::state::AdminState;
 
 /// What one settings write produced: the controller's body, or its refusal with its status.
@@ -50,16 +51,28 @@ fn apply_changes(
     user: &serde_yaml::Value,
     defaults: &serde_yaml::Value,
     changes: &[SettingsChange],
-) -> Result<(serde_yaml::Value, serde_yaml::Value), String> {
+) -> Result<(serde_yaml::Value, serde_yaml::Value), AdminError> {
     let mut next_user = user.clone();
     for change in changes {
-        let value = serde_yaml::from_str::<serde_yaml::Value>(&change.value.to_string())
-            .map_err(|error| format!("{}: {error}", change.path))?;
+        let value = serde_yaml::from_str::<serde_yaml::Value>(&change.value.to_string()).map_err(
+            |source| AdminError::Invalid {
+                reason: InvalidRequest::YamlValue {
+                    path: change.path.clone(),
+                    source,
+                },
+            },
+        )?;
         // `null` is a value, not an absent one: the capture's schema is
         // `z.custom(v => v !== undefined)` (`admin-settings-schema.ts:6`), so it reaches the
         // validator and answers `400 Validation failed … Expected string, got null`.
-        next_user = nostream_config::path::set_by_path(&next_user, &change.path, value)
-            .map_err(|error| format!("{}: {error}", change.path))?;
+        next_user = nostream_config::path::set_by_path(&next_user, &change.path, value).map_err(
+            |source| AdminError::Invalid {
+                reason: InvalidRequest::SetPath {
+                    path: change.path.clone(),
+                    source,
+                },
+            },
+        )?;
     }
 
     // The merged document is the deep merge of the defaults with the saved document, never the
@@ -79,7 +92,7 @@ pub async fn apply(
     state: &Arc<AdminState>,
     body: &Map<String, Value>,
     remote_address: &str,
-) -> Result<SettingsWrite, crate::error::AdminError> {
+) -> Result<SettingsWrite, AdminError> {
     let Some(SettingsPatch { changes, list_form }) = settings_patch(body) else {
         return Ok(SettingsWrite::Refused {
             status: StatusCode::BAD_REQUEST,
@@ -108,7 +121,7 @@ fn write_locked(
     changes: &[SettingsChange],
     list_form: bool,
     remote_address: &str,
-) -> Result<(SettingsWrite, Option<Value>), crate::error::AdminError> {
+) -> Result<(SettingsWrite, Option<Value>), AdminError> {
     let defaults = state.defaults_document()?;
 
     // The path guards, before anything is written: a write-protected path first, then the
@@ -285,6 +298,56 @@ mod tests {
         assert_eq!(
             next_merged["info"]["description"],
             serde_yaml::Value::String("shipped".to_owned())
+        );
+    }
+
+    #[test]
+    fn apply_changes_reports_the_typed_yaml_and_path_refusals() {
+        let defaults: serde_yaml::Value = serde_yaml::from_str("info:\n  name: Old\n").unwrap();
+        let malformed = json!("\u{7f}");
+        let yaml_error = apply_changes(
+            &defaults,
+            &defaults,
+            &[SettingsChange {
+                path: "info.name".to_owned(),
+                value: malformed,
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            &yaml_error,
+            AdminError::Invalid {
+                reason: InvalidRequest::YamlValue { path, .. }
+            } if path == "info.name"
+        ));
+        assert!(
+            yaml_error
+                .to_string()
+                .starts_with("admin request is invalid: info.name: ")
+        );
+
+        let user = serde_yaml::Value::String("not a mapping".to_owned());
+        let path_error = apply_changes(
+            &user,
+            &defaults,
+            &[SettingsChange {
+                path: "info.name".to_owned(),
+                value: json!("New"),
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            &path_error,
+            AdminError::Invalid {
+                reason: InvalidRequest::SetPath {
+                    path,
+                    source: nostream_config::path::PathError::SetKeyOnNonObject(_),
+                }
+            } if path == "info.name"
+        ));
+        assert_eq!(
+            path_error.to_string(),
+            "admin request is invalid: info.name: Cannot set key info on non-object path"
         );
     }
 }

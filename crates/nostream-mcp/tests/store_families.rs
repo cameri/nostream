@@ -40,14 +40,14 @@ use chrono::{DateTime, Utc};
 use common::{Fixture, Grant, TestMcp, event, id_of, payload, text};
 use nostream_core::lifecycle::ShutdownState;
 use nostream_core::nip43::build_membership_list_event;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_core::{EventId, Filter, Kind, Pubkey};
 use nostream_mcp::{
     FORBIDDEN, MAX_ROWS_PER_SKIP, TOOL_INVOICES_GET, TOOL_INVOICES_LIST, TOOL_REPORTS_LIST,
     TOOL_USER_ADMIN, TOOL_USER_GET, audit_action,
 };
-use nostream_relay::nip43_membership::MembershipListPublisher;
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::workers::membership_list::MembershipListWorker;
+use nostream_storage::nip43_membership::MembershipListPublisher;
 use nostream_storage::repositories::{
     EventRecord, EventRepository, FieldUpdate, Invoice, InvoicePurpose, InvoiceRepository,
     InvoiceStatus, InvoiceUnit, NewReport, ReconciliationItem, Report, ReportRepository,

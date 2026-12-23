@@ -179,8 +179,9 @@ fn event_record(event: &Arc<Event>, context: &HandlerContext) -> EventRecord {
 }
 
 /// Hands the handler's shared event to the live fan-out — the one place an arm sends on the
-/// hub. The hub carries [`crate::PublishedEvent`], so a publish costs one reference count, not a
-/// clone of the event, and the body is encoded once per publish by the receiver (ADR 0034).
+/// hub. The hub carries [`nostream_core::PublishedEvent`], so a publish costs one reference
+/// count, not a clone of the event, and the body is encoded once per publish by the receiver
+/// (ADR 0034).
 /// The send itself is [`HandlerContext::publish`], so the hub field stays private to the
 /// handlers module (#1513 architecture F6).
 ///

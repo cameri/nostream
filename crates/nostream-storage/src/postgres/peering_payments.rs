@@ -88,11 +88,11 @@ where
 pub(crate) async fn save<'e, E>(
     executor: E,
     payment: &PeeringPayment,
+    now: DateTime<Utc>,
 ) -> Result<PeeringPayment, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let now = Utc::now();
     let mut args = Args::default();
     let status_slot = args.push(Arg::Text(payment.status.as_str().to_owned()));
     let current_invoice_slot = optional_text(&mut args, payment.current_invoice_id.as_deref());

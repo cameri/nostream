@@ -102,3 +102,6 @@ test rather than as drift between two copies.
   for equal timestamps, which keeps deterministic pages for tests that seed same-second rows.
 - `#1210`'s drift is closed; the remaining split is only between the relay and services
   modules' non-double test seams.
+
+**Amended by #1207**: D59's unified doubles moved to `nostream_storage::testing`, with
+`nostream_relay::testing` and `nostream_services::testing` re-exporting them.

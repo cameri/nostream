@@ -5,6 +5,7 @@
 use serde_yaml::{Mapping, Value};
 use thiserror::Error;
 
+use crate::error::ConfigError;
 use crate::issue::Issue;
 
 /// A parsed path element: a key or an array index.
@@ -331,6 +332,6 @@ fn is_integer_literal(value: &str) -> bool {
 }
 
 /// Parses a string in the editor's `json` mode.
-pub fn parse_typed_json(raw: &str) -> Result<Value, String> {
-    serde_json::from_str::<Value>(raw).map_err(|error| format!("Invalid JSON value: {error}"))
+pub fn parse_typed_json(raw: &str) -> Result<Value, ConfigError> {
+    serde_json::from_str::<Value>(raw).map_err(|source| ConfigError::InvalidJsonValue { source })
 }
