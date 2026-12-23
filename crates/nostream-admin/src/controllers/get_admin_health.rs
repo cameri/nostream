@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::controllers::admin_auth_middleware::Session;
 use crate::controllers::admin_rate_limit_middleware::AdminRateLimited;
 use crate::controllers::with_admin_controller_request_handler::{HandlerResult, json_response};
+use crate::error::{AdminError, InternalFailure, JsonDocument};
 use crate::state::AdminState;
 
 pub async fn handle(
@@ -22,7 +23,11 @@ pub async fn handle(
     _session: Session,
 ) -> HandlerResult {
     let health = crate::utils::health::collect(&state).await;
-    let health = serde_json::to_value(&health)
-        .map_err(|error| crate::error::AdminError::Internal(format!("health to JSON: {error}")))?;
+    let health = serde_json::to_value(&health).map_err(|source| {
+        AdminError::Internal(InternalFailure::Json {
+            document: JsonDocument::Health,
+            source,
+        })
+    })?;
     Ok(json_response(StatusCode::OK, &json!(health)))
 }

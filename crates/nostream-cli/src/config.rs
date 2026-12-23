@@ -11,12 +11,13 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use nostream_config::path::{get_by_path, parse_typed_json, parse_value, set_by_path};
 use nostream_config::store::save_with_backup;
 use nostream_config::{
     SettingsPaths, fit, load, load_defaults, load_user_settings, merge, validate_document_and_fit,
 };
+use nostream_core::{Clock, SystemClock};
 use nostream_storage::error::EscapedStr;
 use serde_yaml::{Number, Value};
 
@@ -332,7 +333,8 @@ pub fn set(
 
     let value = match value_type {
         ValueType::Inferred => parse_value(raw_value).to_value(),
-        ValueType::Json => parse_typed_json(raw_value).map_err(CliError::reported_line)?,
+        ValueType::Json => parse_typed_json(raw_value)
+            .map_err(|error| CliError::reported_line(error.to_string()))?,
     };
 
     let user = load_user_settings(&paths.config_base_dir)
@@ -372,7 +374,11 @@ pub fn set(
 
 /// Writes the settings document with a timestamped backup of the previous file.
 pub fn save(paths: &SettingsPaths, document: &Value) -> Result<(), CliError> {
-    save_with_backup(paths, document, Utc::now()).map_err(config_failure)
+    let now = DateTime::<Utc>::from_timestamp_millis(
+        i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX),
+    )
+    .unwrap_or(DateTime::UNIX_EPOCH);
+    save_with_backup(paths, document, now).map_err(config_failure)
 }
 
 /// `config env list`: the `.env` table, sorted by key, secrets masked unless `--show-secrets`.

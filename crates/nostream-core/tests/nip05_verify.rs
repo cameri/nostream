@@ -7,11 +7,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use nostream_core::CoreError;
+use nostream_core::error::FetchError;
 use nostream_core::nip05::{
     FetchOutcome, MAX_REDIRECTS, MAX_RESPONSE_BYTES, Nip05Fetch, VERIFICATION_TIMEOUT_MS,
     VerificationOutcome, parse_identifier, verify,
@@ -19,6 +21,23 @@ use nostream_core::nip05::{
 
 type FetchResult = Result<FetchOutcome, CoreError>;
 type FetchFuture<'a> = Pin<Box<dyn Future<Output = FetchResult> + Send + 'a>>;
+
+#[derive(Debug)]
+struct ScriptedFailure(String);
+
+impl fmt::Display for ScriptedFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ScriptedFailure {}
+
+fn scripted(message: impl Into<String>) -> CoreError {
+    CoreError::Fetch(FetchError::Transport {
+        source: Box::new(ScriptedFailure(message.into())),
+    })
+}
 
 #[derive(Default)]
 struct FakeFetch {
@@ -59,15 +78,16 @@ impl Nip05Fetch for FakeFetch {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push((url.to_owned(), timeout_ms, max_bytes, max_redirects));
 
-            self.response
+            match self
+                .response
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_ref()
-                .map(|result| match result {
-                    Ok(outcome) => Ok(outcome.clone()),
-                    Err(error) => Err(CoreError::Fetch(error.to_string())),
-                })
-                .unwrap_or_else(|| Err(CoreError::Fetch("no scripted response".to_owned())))
+                .take()
+            {
+                Some(Ok(outcome)) => Ok(outcome),
+                Some(Err(error)) => Err(error),
+                None => Err(scripted("no scripted response")),
+            }
         })
     }
 }
@@ -157,9 +177,7 @@ async fn a_body_over_the_cap_is_an_error_outcome() {
 // local HTTP fixture is worth carrying for the transport itself.
 #[tokio::test]
 async fn a_redirect_chain_beyond_the_budget_is_an_error_outcome() {
-    let fetch = FakeFetch::with(Err(CoreError::Fetch(
-        "too many redirects: 2 > 1".to_owned(),
-    )));
+    let fetch = FakeFetch::with(Err(CoreError::Fetch(FetchError::TooManyRedirects)));
 
     match verify(fetch.as_ref(), "alice@example.com", &pubkey(0x11)).await {
         VerificationOutcome::Error { reason } => {
@@ -177,9 +195,10 @@ async fn a_redirect_chain_beyond_the_budget_is_an_error_outcome() {
 
 #[tokio::test]
 async fn a_slow_endpoint_is_an_error_outcome() {
-    let fetch = FakeFetch::with(Err(CoreError::Fetch(
-        "request timed out after 10000 ms".to_owned(),
-    )));
+    let fetch = FakeFetch::with(Err(CoreError::Fetch(FetchError::Timeout {
+        url: "https://example.com/.well-known/nostr.json".to_owned(),
+        timeout_ms: 10_000,
+    })));
 
     match verify(fetch.as_ref(), "alice@example.com", &pubkey(0x11)).await {
         VerificationOutcome::Error { reason } => {

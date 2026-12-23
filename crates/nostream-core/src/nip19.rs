@@ -6,7 +6,7 @@
 //! here; `nsec`/`note`/`nprofile` are the relay's to add when a caller needs them, and adding one
 //! without a caller would be a decoder nobody has exercised.
 
-use crate::error::CoreError;
+use crate::error::{CoreError, MessageError};
 
 /// The 32 bytes a NIP-19 `npub` encodes.
 ///
@@ -14,22 +14,25 @@ use crate::error::CoreError;
 /// answer on purpose: the caller has one message for all three (`info.self npub did not decode to
 /// a 32-byte pubkey`), and a caller that needs to tell them apart does not exist.
 pub fn decode_npub(value: &str) -> Result<[u8; 32], CoreError> {
-    let (hrp, data) = bech32::decode(value).map_err(|error| {
-        CoreError::InvalidMessage(format!("nip19: `{value}` is not bech32: {error}"))
+    let (hrp, data) = bech32::decode(value).map_err(|source| {
+        CoreError::InvalidMessage(MessageError::Nip19NotBech32 {
+            value: value.to_owned(),
+            source: Box::new(source),
+        })
     })?;
 
     if !hrp.as_str().eq_ignore_ascii_case("npub") {
-        return Err(CoreError::InvalidMessage(format!(
-            "nip19: `{value}` is `{}`, not an npub",
-            hrp.as_str()
-        )));
+        return Err(CoreError::InvalidMessage(MessageError::Nip19NotNpub {
+            value: value.to_owned(),
+            hrp: hrp.as_str().to_owned(),
+        }));
     }
 
     data.try_into().map_err(|data: Vec<u8>| {
-        CoreError::InvalidMessage(format!(
-            "nip19: `{value}` decoded to {} bytes, not 32",
-            data.len()
-        ))
+        CoreError::InvalidMessage(MessageError::Nip19WrongLength {
+            value: value.to_owned(),
+            actual: data.len(),
+        })
     })
 }
 
@@ -41,21 +44,30 @@ pub fn decode_npub_hex(value: &str) -> Result<String, CoreError> {
 /// Encodes one lowercase hex pubkey as its `npub1…` form, the inverse of [`decode_npub_hex`].
 pub fn encode_npub(pubkey_hex: &str) -> Result<String, CoreError> {
     let bytes: [u8; 32] = hex::decode(pubkey_hex)
-        .map_err(|error| {
-            CoreError::InvalidMessage(format!("nip19: `{pubkey_hex}` is not hexadecimal: {error}"))
+        .map_err(|source| {
+            CoreError::InvalidMessage(MessageError::Nip19NotHex {
+                value: pubkey_hex.to_owned(),
+                source,
+            })
         })?
         .try_into()
         .map_err(|bytes: Vec<u8>| {
-            CoreError::InvalidMessage(format!(
-                "nip19: `{pubkey_hex}` decoded to {} bytes, not 32",
-                bytes.len()
-            ))
+            CoreError::InvalidMessage(MessageError::Nip19WrongLength {
+                value: pubkey_hex.to_owned(),
+                actual: bytes.len(),
+            })
         })?;
-    let hrp = bech32::Hrp::parse("npub")
-        .map_err(|error| CoreError::InvalidMessage(format!("nip19: npub prefix: {error}")))?;
+    let hrp = bech32::Hrp::parse("npub").map_err(|source| {
+        CoreError::InvalidMessage(MessageError::Nip19Prefix {
+            source: Box::new(source),
+        })
+    })?;
 
-    bech32::encode::<bech32::Bech32>(hrp, &bytes)
-        .map_err(|error| CoreError::InvalidMessage(format!("nip19: npub encode: {error}")))
+    bech32::encode::<bech32::Bech32>(hrp, &bytes).map_err(|source| {
+        CoreError::InvalidMessage(MessageError::Nip19Encode {
+            source: Box::new(source),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -91,13 +103,22 @@ mod tests {
             HEX,
             "the encoded form decodes back to the original hex"
         );
-        assert!(encode_npub("not-hex").is_err());
+        assert!(matches!(
+            encode_npub("not-hex"),
+            Err(CoreError::InvalidMessage(MessageError::Nip19NotHex { .. }))
+        ));
     }
 
     #[test]
     fn a_malformed_npub_is_refused() {
-        assert!(decode_npub("npub1invalid").is_err());
-        assert!(decode_npub("not-bech32").is_err());
+        for value in ["npub1invalid", "not-bech32"] {
+            assert!(matches!(
+                decode_npub(value),
+                Err(CoreError::InvalidMessage(
+                    MessageError::Nip19NotBech32 { .. }
+                ))
+            ));
+        }
     }
 
     #[test]
@@ -107,7 +128,13 @@ mod tests {
             &[1u8; 16],
         )
         .expect("the bytes encode");
-        assert!(decode_npub(&short).is_err());
+        assert!(matches!(
+            decode_npub(&short),
+            Err(CoreError::InvalidMessage(MessageError::Nip19WrongLength {
+                actual: 16,
+                ..
+            }))
+        ));
     }
 
     #[test]
@@ -117,6 +144,10 @@ mod tests {
             &[2u8; 32],
         )
         .expect("the bytes encode");
-        assert!(decode_npub(&note).is_err());
+        assert!(matches!(
+            decode_npub(&note),
+            Err(CoreError::InvalidMessage(MessageError::Nip19NotNpub { hrp, .. }))
+                if hrp == "note"
+        ));
     }
 }

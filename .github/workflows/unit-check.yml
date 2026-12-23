@@ -25,9 +25,9 @@ on:
       - 'crates/nostream-cli/tests/config_cli.rs'
       # The membership-list surface: the publisher, the reconcile worker, the daemon's
       # worker registration and the five targets their stories span.
-      - 'crates/nostream-relay/spec/nip43-membership.unit.toml'
-      - 'crates/nostream-relay/spec/nip43-membership.preview.yml'
-      - 'crates/nostream-relay/src/nip43_membership.rs'
+      - 'crates/nostream-storage/spec/nip43-membership.unit.toml'
+      - 'crates/nostream-storage/spec/nip43-membership.preview.yml'
+      - 'crates/nostream-storage/src/nip43_membership.rs'
       - 'crates/nostream-relay/tests/nip43_membership.rs'
       - 'crates/nostream-services/src/workers/membership_list.rs'
       - 'crates/nostream-services/src/services/payments_service.rs'
@@ -154,14 +154,14 @@ jobs:
 
       - name: Check the membership-list unit
         run: >-
-          cargo run -p nostream-unit -- check crates/nostream-relay/spec/nip43-membership.unit.toml
+          cargo run -p nostream-unit -- check crates/nostream-storage/spec/nip43-membership.unit.toml
           --test-list nip43_membership="$RUNNER_TEMP/membership-list-relay.txt"
           --test-list membership_list="$RUNNER_TEMP/membership-list-reconcile.txt"
           --test-list payments_service="$RUNNER_TEMP/membership-list-payments.txt"
           --test-list store_families="$RUNNER_TEMP/membership-list-sidecar.txt"
           --test-list nostreamd="$RUNNER_TEMP/membership-list-daemon.txt"
-          --source crates/nostream-relay/src/nip43_membership.rs
-          --preview crates/nostream-relay/spec/nip43-membership.preview.yml
+          --source crates/nostream-storage/src/nip43_membership.rs
+          --preview crates/nostream-storage/spec/nip43-membership.preview.yml
 
       - name: Check the admin settings unit
         run: >-

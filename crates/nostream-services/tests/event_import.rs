@@ -10,8 +10,8 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use nostream_core::nip09::{DeletionRefusal, deletion_targets};
 use nostream_core::{Event, Kind, Signature};
-use nostream_relay::strategies::delete::{DeletionRefusal, deletion_targets};
 use nostream_services::services::event_import_service::{
     EventBatchPersister, EventImportLineError, EventImportService, EventImportStats, ImportOptions,
     LineErrorSink, PersistedBatch, RepositoryEventPersister,

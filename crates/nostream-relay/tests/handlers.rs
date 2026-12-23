@@ -1,10 +1,9 @@
 //! The five handlers over a real socket. Carries the behaviour of
 //! `test/unit/handlers/event-message-handler.spec.ts` (200 cases),
 //! `subscribe-message-handler.spec.ts` (58), `count-message-handler.spec.ts` (10),
-//! `auth-message-handler.spec.ts` (12) and `unsubscribe-message-handler.spec.ts` (1). Two
-//! exceptions, `a_close_aborts_an_in_flight_read_without_a_frame` and
-//! `a_close_during_the_invite_mint_leaves_the_event_but_not_the_read`, drive the handlers
-//! directly so their `CLOSE` is ordered by program order, not a timer.
+//! `auth-message-handler.spec.ts` (12) and `unsubscribe-message-handler.spec.ts` (1). One
+//! exception, `a_close_aborts_an_in_flight_read_without_a_frame`, drives the handlers
+//! directly so its `CLOSE` is ordered by program order, not a timer.
 //!
 //! Every assertion is a frame as received, byte for byte, which is what makes these a port
 //! rather than an approximation. The EVENT pipeline's reason strings are pinned one test per
@@ -28,13 +27,18 @@ use nostream_core::Event;
 use nostream_core::clock::TestClock;
 use nostream_core::filter::Filter;
 use nostream_core::messages::{ClientMessage, SubscribeMessage, UnsubscribeMessage};
+use nostream_core::relay_key::RelayKeySource;
 use nostream_relay::connection::Connection;
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_relay::sink::FrameSink;
 use nostream_relay::testing::{
     Fixture, nip42_settings, nip43_settings, nip45_settings, nip50_settings, settings,
 };
 use nostream_storage::repositories::{EventRepository, SearchRule, User};
+
+/// How long the test waits for an observed server-side state change.
+const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the test listens for frames that must not follow the invite event.
+const SILENCE_WINDOW: Duration = Duration::from_millis(300);
 
 /// The relay's public key for [`RELAY_SECRET`].
 fn relay_pubkey() -> nostream_core::Pubkey {
@@ -1854,11 +1858,6 @@ async fn an_invite_request_mints_one_kind_28935_event_before_eose() {
 
 #[tokio::test]
 async fn a_close_during_the_invite_mint_leaves_the_event_but_not_the_read() {
-    // The `CLOSE` is a direct handler call: `unsubscribe::handle` is synchronous, so in this
-    // task the abort is a program-order predecessor of the gate release. A `CLOSE` over a
-    // socket is covered by `a_close_leaves_the_other_subscriptions_untouched` and `wire_parity`;
-    // after #978, `CLOSE` is a prefix running on the connection loop, so a wire test's timer
-    // could only say whether 50 ms was long enough, never whether the prefix ran.
     let mut settings = settings();
     settings.nip43 = Some(nip43_settings());
 
@@ -1868,84 +1867,57 @@ async fn a_close_during_the_invite_mint_leaves_the_event_but_not_the_read() {
         .seed_event(signed_event(&CLIENT_SECRET, 1, vec![], "stored", NOW_SECS))
         .await;
 
-    let (sink, mut frames) = FrameSink::channel(1024 * 1024, None);
-    let connection = Arc::new(Connection::new(
-        "127.0.0.1".to_owned(),
-        nostream_core::nip42::Nip42Session::with_challenge("challenge", 0),
-        Arc::new(nostream_relay::metrics::RelayMetrics::default()),
-    ));
-    // The invite mint is behind the NIP-42 identity check (`subscribe.rs:167-190`),
-    // so the test authenticates before it subscribes.
-    assert!(connection.authenticate(
-        nostream_core::crypto::public_key(&CLIENT_SECRET).expect("client public key"),
-        nostream_core::EventId::from_byte_array([3; 32]),
-        NOW_SECS,
-    ));
-    let context = Arc::new(fixture.context(
-        Arc::new(TestClock::new(NOW_MS)),
-        relay_keys(),
-        Arc::clone(&connection),
-        sink,
-    ));
+    let server = start(fixture).await;
+    let (mut client, challenge) = server.connect().await;
 
-    // The seam runs the handler's prefix on this task, so the subscription and its read are
-    // registered by the time `begin` returns; only the mint and the read are spawned.
-    let reading = tokio::spawn(
-        nostream_relay::handlers::subscribe::begin(
-            SubscribeMessage {
-                subscription_id: "invite".to_owned(),
-                filters: vec![Filter {
-                    kinds: Some(vec![nostream_core::Kind(28_935), nostream_core::Kind(1)]),
-                    ..Default::default()
-                }],
-            },
-            &context,
-        )
-        .expect("the subscription is accepted"),
+    let auth = auth_event(&challenge, NOW_SECS);
+    client
+        .send(&format!(
+            r#"["AUTH",{}]"#,
+            serde_json::to_string(&auth).expect("auth json")
+        ))
+        .await;
+    assert!(client.expect_frame().await.ends_with(r#"true,""]"#));
+
+    client.send(r#"["REQ","invite",{"kinds":[28935,1]}]"#).await;
+
+    // The mint's one `await` is held, which is the window a `CLOSE` lands in. The
+    // subscription and its in-flight read were registered before the mint started.
+    tokio::time::timeout(OBSERVATION_TIMEOUT, server.fixture.invites.create_started())
+        .await
+        .expect("the invite mint starts within five seconds");
+    assert_eq!(
+        server.fixture.invites.creates_started(),
+        1,
+        "the invite mint is in flight"
     );
 
+    let connections = server.connections();
+    assert_eq!(connections.len(), 1, "one live connection for one client");
+    let connection = Arc::clone(&connections[0]);
     assert!(
         connection.read_in_flight("invite"),
         "the read is registered before the mint starts"
     );
 
-    // The mint's one `await` is held, which is the window a `CLOSE` lands in.
-    tokio::time::timeout(Duration::from_secs(5), fixture.invites.create_started())
-        .await
-        .expect("the invite mint starts within five seconds");
+    client.send(r#"["CLOSE","invite"]"#).await;
 
-    assert_eq!(
-        fixture.invites.creates_started(),
-        1,
-        "the invite mint is in flight"
-    );
-
-    nostream_relay::handlers::unsubscribe::handle(
-        UnsubscribeMessage {
-            subscription_id: "invite".to_owned(),
-        },
-        &context,
-    );
-
-    // Nothing between the abort above and the release below suspends, so a read still
-    // registered here means either the `unsubscribe::handle` call was dropped or moved behind
-    // this assertion, or `abort_read` returned without removing the entry. The frames below
-    // decide whether the stored read streams; they cannot tell a cancellation that reached the
-    // read from the watch closing when the aborted entry's sender drops, which `fetch_and_send`
-    // also treats as cancelled.
-    assert!(
-        !connection.read_in_flight("invite"),
-        "the abort precedes the release of the mint"
-    );
+    // While the invite mint is held at `create`, `fetch_and_send`/`end_read` has not run,
+    // so the read can leave the table only through the abort on the connection loop when
+    // the CLOSE prefix runs.
+    tokio::time::timeout(OBSERVATION_TIMEOUT, async {
+        while connection.read_in_flight("invite") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the CLOSE aborts the in-flight read before the gate is released");
 
     gate.add_permits(1);
-    reading
-        .await
-        .expect("the handler finishes once the mint is released");
 
     // The capture emits the invite event for a subscription the client has closed
     // (`subscribe-message-handler.ts:111`), and that stays.
-    let first = frames.try_recv().expect("the invite event frame");
+    let first = client.expect_frame().await;
     assert!(first.starts_with(r#"["EVENT","invite","#), "{first}");
 
     let event: serde_json::Value = serde_json::from_str(
@@ -1959,11 +1931,22 @@ async fn a_close_during_the_invite_mint_leaves_the_event_but_not_the_read() {
 
     // Nothing else: the stored read was cancelled with the subscription, so no stored
     // event and no `EOSE`.
+    let trailing = frames_within(&mut client, SILENCE_WINDOW).await;
     assert!(
-        frames.try_recv().is_err(),
-        "a closed subscription streams nothing"
+        trailing.is_empty(),
+        "a closed subscription streams nothing: {trailing:?}"
     );
-    assert_eq!(fixture.invites.minted().len(), 1);
+    assert_eq!(server.fixture.invites.minted().len(), 1);
+
+    client.close().await;
+    drop(client);
+    tokio::time::timeout(OBSERVATION_TIMEOUT, async {
+        while !server.connections().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the ended socket leaves the registry");
 }
 
 #[tokio::test]

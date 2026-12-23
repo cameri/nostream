@@ -13,17 +13,17 @@ use chrono::DateTime;
 use tokio::sync::broadcast;
 
 use nostream_config::Settings;
+use nostream_core::PublishedEvent;
 use nostream_core::clock::TestClock;
 use nostream_core::lifecycle::ShutdownState;
 use nostream_core::nip43::build_membership_list_event;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_core::{Kind, Pubkey};
-use nostream_relay::PublishedEvent;
-use nostream_relay::nip43_membership::MembershipListPublisher;
-use nostream_relay::relay_key::RelayKeySource;
 use nostream_services::testing;
 use nostream_services::workers::membership_list::{
     MEMBERSHIP_LIST_RECONCILE_INTERVAL_MS, MembershipListWorker,
 };
+use nostream_storage::nip43_membership::MembershipListPublisher;
 use nostream_storage::repositories::{
     EventRecord, EventRepository, ReconciliationItem, UserRepository,
 };
@@ -46,7 +46,7 @@ struct Fixture {
 
 fn fixture(gate: Option<bool>, enabled: bool) -> Fixture {
     let mut settings = testing::settings();
-    let mut nip43 = nostream_relay::testing::nip43_settings();
+    let mut nip43 = testing::nip43_settings();
     nip43.enabled = enabled;
     nip43.publish_membership_list = gate;
     settings.nip43 = Some(nip43);

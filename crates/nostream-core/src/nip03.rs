@@ -16,6 +16,13 @@ use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use crate::constants::MAX_SAFE_INTEGER;
 use crate::event::EventId;
 
+/// The capture's verbatim wire reason for a rejected kind-1040 `.ots` proof.
+///
+/// Every rejection in this module is a reason string, and they are the capture's verbatim,
+/// because `crates/nostream-relay/src/strategies/timestamp.rs:34,107` sends them in the
+/// kind-1040 `OK` frame after `invalid: `.
+pub type OtsReason = String;
+
 /// The 31-byte magic header (`MAGIC_HEADER`, `src/utils/nip03.ts:27-30`).
 const MAGIC_HEADER: [u8; 31] = [
     0x00, 0x4f, 0x70, 0x65, 0x6e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61, 0x6d, 0x70, 0x73, 0x00,
@@ -113,7 +120,7 @@ pub struct OtsSummary {
 ///
 /// The capture never throws — it returns a result union — so every malformed input is an
 /// `Err` carrying the capture's reason.
-pub fn parse_ots_file(bytes: &[u8]) -> Result<OtsSummary, String> {
+pub fn parse_ots_file(bytes: &[u8]) -> Result<OtsSummary, OtsReason> {
     if bytes.is_empty() {
         return Err("empty ots file".to_owned());
     }
@@ -171,7 +178,10 @@ const LENIENT: GeneralPurpose = GeneralPurpose::new(
 /// file hash, a digest equal to the attested event id, and at least one Bitcoin attestation.
 /// The capture's sixth check — that the target id is 32 hex bytes — is carried by
 /// [`EventId`]'s type here, so it has no runtime form.
-pub fn validate_ots_proof(base64_content: &str, target_event_id: &EventId) -> Result<(), String> {
+pub fn validate_ots_proof(
+    base64_content: &str,
+    target_event_id: &EventId,
+) -> Result<(), OtsReason> {
     if base64_content.is_empty() {
         return Err("content is empty; expected base64-encoded ots file".to_owned());
     }
@@ -226,7 +236,7 @@ impl<'a> Reader<'a> {
         self.bytes.len() - self.offset
     }
 
-    fn read_bytes(&mut self, count: usize) -> Result<&'a [u8], String> {
+    fn read_bytes(&mut self, count: usize) -> Result<&'a [u8], OtsReason> {
         let end = self
             .offset
             .checked_add(count)
@@ -245,13 +255,13 @@ impl<'a> Reader<'a> {
         Ok(slice)
     }
 
-    fn read_byte(&mut self) -> Result<u8, String> {
+    fn read_byte(&mut self) -> Result<u8, OtsReason> {
         Ok(self.read_bytes(1)?[0])
     }
 
     /// A LEB128 varuint, little-endian base-128 with an MSB continuation bit
     /// (`readVarUint`, `src/utils/nip03.ts:140-158`).
-    fn read_varuint(&mut self) -> Result<u64, String> {
+    fn read_varuint(&mut self) -> Result<u64, OtsReason> {
         let mut value: u64 = 0;
         let mut shift = 0;
 
@@ -277,7 +287,7 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
-    fn read_varbytes(&mut self) -> Result<&'a [u8], String> {
+    fn read_varbytes(&mut self) -> Result<&'a [u8], OtsReason> {
         let length = self.read_varuint()?;
 
         let Ok(length) = usize::try_from(length) else {
@@ -297,7 +307,7 @@ impl<'a> Reader<'a> {
 }
 
 /// `parseFileHashOp` (`src/utils/nip03.ts:279-292`).
-fn parse_file_hash_op(op: u8) -> Result<FileHashOp, String> {
+fn parse_file_hash_op(op: u8) -> Result<FileHashOp, OtsReason> {
     match op {
         OP_SHA1 => Ok(FileHashOp::Sha1),
         OP_RIPEMD160 => Ok(FileHashOp::Ripemd160),
@@ -324,7 +334,7 @@ fn classify_attestation(tag: &[u8]) -> OtsAttestationKind {
 
 /// `readAttestation` (`src/utils/nip03.ts:185-210`): the type tag, then the length-prefixed
 /// payload, whose first varuint is the block height for the three block-header chains.
-fn read_attestation(reader: &mut Reader<'_>) -> Result<OtsAttestation, String> {
+fn read_attestation(reader: &mut Reader<'_>) -> Result<OtsAttestation, OtsReason> {
     let tag = reader.read_bytes(8)?;
     let kind = classify_attestation(tag);
     let payload = reader.read_varbytes()?;
@@ -340,7 +350,7 @@ fn read_attestation(reader: &mut Reader<'_>) -> Result<OtsAttestation, String> {
 }
 
 /// `readOpArgIfAny` (`src/utils/nip03.ts:227-239`).
-fn skip_op_argument(reader: &mut Reader<'_>, op: u8) -> Result<(), String> {
+fn skip_op_argument(reader: &mut Reader<'_>, op: u8) -> Result<(), OtsReason> {
     if op == OP_APPEND || op == OP_PREPEND {
         // A binary op carries one length-prefixed argument, which the validator skips over;
         // `read_varbytes` still enforces the length ceiling.
@@ -365,7 +375,7 @@ fn read_timestamp(
     reader: &mut Reader<'_>,
     attestations: &mut Vec<OtsAttestation>,
     depth: usize,
-) -> Result<(), String> {
+) -> Result<(), OtsReason> {
     if depth > MAX_RECURSION_DEPTH {
         return Err(format!("timestamp tree too deep (>{MAX_RECURSION_DEPTH})"));
     }
@@ -390,7 +400,7 @@ fn read_sub_item(
     tag: u8,
     attestations: &mut Vec<OtsAttestation>,
     depth: usize,
-) -> Result<(), String> {
+) -> Result<(), OtsReason> {
     if tag == TAG_ATTESTATION {
         attestations.push(read_attestation(reader)?);
 

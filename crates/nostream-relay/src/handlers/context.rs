@@ -7,19 +7,19 @@ use tokio::sync::broadcast;
 
 use nostream_config::settings::Settings;
 use nostream_core::Event;
+use nostream_core::PublishedEvent;
 use nostream_core::adaptive_pow::AdaptivePowState;
 use nostream_core::clock::Clock;
 use nostream_core::random::RandomSource;
+use nostream_core::relay_key::RelayKeySource;
+use nostream_core::wot::WotGraph;
+use nostream_storage::nip43_membership::MembershipCache;
 
 use crate::connection::Connection;
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
 use crate::metrics::RelayMetrics;
-use crate::nip43_membership::MembershipCache;
-use crate::relay::PublishedEvent;
-use crate::relay_key::RelayKeySource;
 use crate::sink::FrameSink;
-use crate::wot::WotGraph;
 
 use super::Stores;
 
@@ -37,7 +37,7 @@ pub struct HandlerContext {
     pub connection: Arc<Connection>,
     pub stores: Arc<Stores>,
     /// The trust graph `contact_list` and `report` reach for, best-effort. A service the relay
-    /// owns rather than a store (`wot.rs`), held here beside `limits`.
+    /// owns rather than a store (`nostream_core::wot`), held here beside `limits`.
     pub wot: Arc<dyn WotGraph>,
     pub limits: Arc<RateLimits>,
     pub hidden: Arc<HiddenContentCache>,
@@ -101,8 +101,8 @@ impl HandlerContext {
     }
 
     /// The live fan-out sender, for the relay's own publisher that outlives one socket
-    /// ([`MembershipListPublisher`](crate::nip43_membership::MembershipListPublisher)). It is
-    /// not a handler's admission path; a handler calls [`publish`](Self::publish).
+    /// ([`MembershipListPublisher`](nostream_storage::nip43_membership::MembershipListPublisher)).
+    /// It is not a handler's admission path; a handler calls [`publish`](Self::publish).
     pub(crate) fn broadcast_sender(&self) -> broadcast::Sender<Arc<PublishedEvent>> {
         self.broadcast.clone()
     }

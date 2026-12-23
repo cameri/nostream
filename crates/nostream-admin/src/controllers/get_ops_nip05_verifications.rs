@@ -14,6 +14,7 @@ use crate::controllers::request_context::{RequestSettings, parse_bool_query};
 use crate::controllers::with_admin_controller_request_handler::{
     HandlerResult, error_message, json_response,
 };
+use crate::error::{AdminError, InternalFailure, JsonDocument};
 use crate::state::AdminState;
 use crate::utils::nip05::ListQuery;
 
@@ -70,8 +71,12 @@ pub async fn handle(
     );
 
     let (rows, total) = crate::utils::nip05::list_for_admin(&state, &settings, &list_query).await?;
-    let verifications = serde_json::to_value(rows)
-        .map_err(|error| crate::error::AdminError::Internal(format!("rows to JSON: {error}")))?;
+    let verifications = serde_json::to_value(rows).map_err(|source| {
+        AdminError::Internal(InternalFailure::Json {
+            document: JsonDocument::Rows,
+            source,
+        })
+    })?;
     let verify_expiration_ms = crate::utils::nip05::verify_expiration_ms(&settings);
 
     Ok(json_response(

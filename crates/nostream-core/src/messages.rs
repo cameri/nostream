@@ -23,14 +23,18 @@
 //!   `filter::KIND_DOES_NOT_FIT` and `validate_limit` own the two wordings (ADR 0002,
 //!   `docs/rewrite/decisions/0002-core-crypto-and-negentropy.md:125-136`).
 //!
-//! Open, so the capture is authoritative and this decoder is the defect (`CLAUDE.md`
-//! §"Porting discipline"): zod separates a branch that aborted from one that recorded an
-//! issue, and this decoder reports the issue either way. Where a member of the capture's
-//! `z.union` (`src/schemas/message-schema.ts:61`) aborts, the union reports one
-//! `invalid_union` issue whose message is `Invalid input`, and this decoder reports the
-//! field's own message instead; a frame that is both over-long and carries a dirty element
-//! likewise answers the element's message here and the tuple's `Array must contain at most N
-//! element(s)` there (`["CLOSE","","junk"]`). Tracked in #979.
+//! Matched, so these follow the capture's zod model rather than diverging from it:
+//!
+//! - `z.union` (`src/schemas/message-schema.ts:61`) reports one `invalid_union` issue with
+//!   message `Invalid input` when every branch aborts on an `invalid_type` finding (a
+//!   wrong-typed or missing required field, or a wrong container type), and reports the
+//!   recorded issues of a branch that parsed far enough otherwise. Event and filter findings
+//!   are classified that way here; constraints (hex alphabet and length, `min(0)`, `Invalid
+//!   timestamp`, `.strict()` unknown keys, filter custom issues) keep their own message.
+//! - A fixed tuple's over-long `Array must contain at most N element(s)` issue precedes
+//!   recorded field issues, while an aborted field still answers `Invalid input`
+//!   (`["CLOSE","","junk"]` is the tuple's, `["CLOSE",42,"junk"]` is `Invalid input`).
+//!   `REQ`/`COUNT` `.superRefine` length issues follow the filter parse.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -38,8 +42,10 @@ use serde_json::{Number, Value};
 #[cfg(any(test, feature = "testing"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::event::{Event, EventId, Pubkey};
-use crate::filter::{Filter, KIND_DOES_NOT_FIT, SubscriptionId, U64_RANGE_END, validate_filter};
+use crate::event::{Event, EventId, Pubkey, Signature};
+use crate::filter::{
+    Filter, KIND_DOES_NOT_FIT, SubscriptionId, U64_RANGE_END, validate_filter_issues,
+};
 use crate::validation::CREATED_AT_LIMIT;
 
 /// The wire message kinds (`src/@types/messages.ts` `MessageType`).
@@ -453,6 +459,32 @@ impl std::fmt::Display for WireError {
     }
 }
 
+/// Findings from decoding one frame option: the first recorded issue's message in zod
+/// order, and whether an `invalid_type` finding aborted the branch (the union then reports
+/// `Invalid input`).
+#[derive(Default)]
+struct Findings {
+    aborted: bool,
+    first: Option<String>,
+}
+
+impl Findings {
+    fn record(&mut self, message: impl Into<String>) {
+        if self.first.is_none() {
+            self.first = Some(message.into());
+        }
+    }
+
+    fn abort(&mut self, message: impl Into<String>) {
+        self.aborted = true;
+        self.record(message);
+    }
+
+    fn first_message(&self) -> &str {
+        self.first.as_deref().unwrap_or("Invalid input")
+    }
+}
+
 /// Decodes one client frame: `attemptValidation(messageSchema)(JSON.parse(text))`
 /// (`src/schemas/message-schema.ts:46`, `web-socket-adapter.ts:199`).
 pub fn decode(text: &str) -> Result<ClientMessage, WireError> {
@@ -467,10 +499,7 @@ pub fn decode(text: &str) -> Result<ClientMessage, WireError> {
 
     match verb {
         Some("EVENT") => {
-            let event = items.get(1).ok_or_else(|| invalid("Invalid input"))?;
-            let event = validate_event_value(event)?;
-
-            exactly(&items, 2)?;
+            let event = decode_event_frame(&items)?;
 
             Ok(ClientMessage::Event(event))
         }
@@ -491,25 +520,22 @@ pub fn decode(text: &str) -> Result<ClientMessage, WireError> {
             }))
         }
         Some("CLOSE") => {
-            let Value::String(subscription_id) = items.get(1).unwrap_or(&Value::Null) else {
+            let Some(Value::String(subscription_id)) = items.get(1) else {
                 return Err(invalid("Invalid input"));
             };
+
+            exactly(&items, 2)?;
 
             if subscription_id.is_empty() {
                 return Err(invalid("String must contain at least 1 character(s)"));
             }
-
-            exactly(&items, 2)?;
 
             Ok(ClientMessage::Unsubscribe(UnsubscribeMessage {
                 subscription_id: subscription_id.clone(),
             }))
         }
         Some("AUTH") => {
-            let event = items.get(1).ok_or_else(|| invalid("Invalid input"))?;
-            let event = validate_event_value(event)?;
-
-            exactly(&items, 2)?;
+            let event = decode_event_frame(&items)?;
 
             Ok(ClientMessage::Auth(AuthMessage { event }))
         }
@@ -523,9 +549,9 @@ pub fn decode(text: &str) -> Result<ClientMessage, WireError> {
 /// each arm's own `Invalid input` — what an aborted union answers for a missing element — so
 /// this never reports one.
 ///
-/// Call it after the arm's element checks: an element's own message answers before the length
-/// one, which is what the capture's aborted union does, so `["CLOSE",42,"junk"]` stays
-/// `Invalid input` while `["CLOSE","c1","junk"]` is refused here.
+/// The capture records the `too_big` issue before parsing the elements, so a recorded
+/// element constraint answers after it (`["CLOSE","","junk"]` is this message), while an
+/// element that aborts answers `Invalid input` first (`["CLOSE",42,"junk"]`).
 fn exactly(items: &[Value], expected: usize) -> Result<(), WireError> {
     if items.len() > expected {
         return Err(invalid(&format!(
@@ -536,76 +562,107 @@ fn exactly(items: &[Value], expected: usize) -> Result<(), WireError> {
     Ok(())
 }
 
-/// `reqMessageSchema`/`countMessageSchema`: the id, then one to eleven filters.
-fn decode_request(items: &[Value], verb: &str) -> Result<(String, Vec<Filter>), WireError> {
-    let Value::String(subscription_id) = items.get(1).unwrap_or(&Value::Null) else {
+/// `eventMessageSchema`/`authMessageSchema`: `["<verb>", <event>]`, a fixed two-element
+/// tuple whose over-long issue precedes recorded field issues but not an aborted field.
+fn decode_event_frame(items: &[Value]) -> Result<Event, WireError> {
+    let Some(value) = items.get(1) else {
         return Err(invalid("Invalid input"));
     };
 
+    let parsed = decode_event_fields_issues(value);
+
+    if let Err(findings) = &parsed
+        && findings.aborted
+    {
+        return Err(invalid("Invalid input"));
+    }
+
+    exactly(items, 2)?;
+
+    let event = match parsed {
+        Ok(event) => event,
+        Err(findings) => return Err(invalid(findings.first_message())),
+    };
+
+    crate::validation::validate_event(&event)
+        .map_err(|error| invalid(&strip_invalid_event(&error.to_string())))?;
+
+    Ok(event)
+}
+
+/// `reqMessageSchema`/`countMessageSchema`: the id, then one to eleven filters. The tuple's
+/// `.rest` parses every filter before `.superRefine` records the length issue, and any
+/// aborted filter makes the whole branch abort.
+fn decode_request(items: &[Value], verb: &str) -> Result<(String, Vec<Filter>), WireError> {
+    let Some(Value::String(subscription_id)) = items.get(1) else {
+        return Err(invalid("Invalid input"));
+    };
+
+    let mut findings = Findings::default();
     let length = subscription_id.encode_utf16().count();
 
     if length == 0 {
-        return Err(invalid("String must contain at least 1 character(s)"));
+        findings.record("String must contain at least 1 character(s)");
     }
 
     if length > 256 {
-        return Err(invalid("String must contain at most 256 character(s)"));
+        findings.record("String must contain at most 256 character(s)");
+    }
+
+    let mut filters = Vec::with_capacity(items.len().saturating_sub(2));
+
+    for value in &items[2..] {
+        match validate_filter_issues(value) {
+            Ok(filter) => filters.push(filter),
+            Err(failure) if failure.aborted => return Err(invalid("Invalid input")),
+            Err(failure) => {
+                if let Some(issue) = failure.issues.first() {
+                    findings.record(&issue.message);
+                }
+            }
+        }
     }
 
     if items.len() < 3 {
-        return Err(invalid(&format!(
-            "{verb} message must contain at least one filter"
-        )));
+        findings.record(format!("{verb} message must contain at least one filter"));
+    } else if items.len() > 12 {
+        findings.record(format!("{verb} message must contain at most 12 elements"));
     }
 
-    if items.len() > 12 {
-        return Err(invalid(&format!(
-            "{verb} message must contain at most 12 elements"
-        )));
-    }
-
-    let mut filters = Vec::with_capacity(items.len() - 2);
-
-    for value in &items[2..] {
-        match validate_filter(value) {
-            Ok(filter) => filters.push(filter),
-            Err(issues) => {
-                let message = issues
-                    .first()
-                    .map(|issue| issue.message.clone())
-                    .unwrap_or_else(|| "Invalid input".to_owned());
-
-                return Err(invalid(&message));
-            }
-        }
+    if let Some(message) = findings.first {
+        return Err(invalid(&message));
     }
 
     Ok((subscription_id.clone(), filters))
 }
 
 /// `z.number().int().min(0)` for an event's numeric fields (`src/schemas/base-schema.ts:17`),
-/// in zod's order: a fractional value answers `Expected integer, received float`, then a
-/// negative one answers `Number must be greater than or equal to 0`. A zero-fraction float
+/// in zod's order: a fractional value records `Expected integer, received float`, then a
+/// negative one records `Number must be greater than or equal to 0`. A zero-fraction float
 /// spelling is the integer it denotes — JavaScript has no float/int distinction after
-/// `JSON.parse`, so the capture admits `1700000000.0` — and a value that is not a number
-/// aborts the union with `Invalid input`.
+/// `JSON.parse`, so the capture admits `1700000000.0`.
 ///
 /// The value comes back as an `f64`; each caller bounds its own domain and casts only after
 /// that check, which is what keeps the cast exact.
-fn integer_value(number: &Number) -> Result<f64, WireError> {
+fn integer_value(number: &Number, findings: &mut Findings) -> Option<f64> {
     let Some(value) = number.as_f64() else {
-        return Err(invalid("Invalid input"));
+        findings.abort("Invalid input");
+        return None;
     };
 
+    let mut valid = true;
+
     if value.fract() != 0.0 {
-        return Err(invalid("Expected integer, received float"));
+        findings.record("Expected integer, received float");
+        valid = false;
     }
 
     if value < 0.0 {
-        return Err(invalid("Number must be greater than or equal to 0"));
+        findings.record("Number must be greater than or equal to 0");
+        valid = false;
     }
 
-    Ok(value)
+    if valid { Some(value) } else { None }
 }
 
 /// `eventSchema.parse` at the value level: the shape checks in field order, the `.strict()`
@@ -627,163 +684,216 @@ pub fn validate_event_value(value: &Value) -> Result<Event, WireError> {
 /// kind-7/17/10002/geohash refinements. NIP-98 parses its event with exactly these
 /// (`nip98EventSchema`, `src/utils/nip98.ts:24-35`).
 pub(crate) fn decode_event_fields(value: &Value) -> Result<Event, WireError> {
+    decode_event_fields_issues(value).map_err(|findings| invalid(findings.first_message()))
+}
+
+/// [`decode_event_fields`] keeping the zod distinction between a recorded issue and an
+/// aborted (`invalid_type`) one, which a `z.union` branch collapses to `Invalid input`.
+fn decode_event_fields_issues(value: &Value) -> Result<Event, Findings> {
     let Value::Object(object) = value else {
-        return Err(invalid(&format!(
-            "Expected object, received {}",
-            json_type(value)
-        )));
+        let mut findings = Findings::default();
+        findings.abort(format!("Expected object, received {}", json_type(value)));
+        return Err(findings);
     };
 
-    for key in object.keys() {
-        if !matches!(
-            key.as_str(),
-            "id" | "pubkey" | "created_at" | "kind" | "tags" | "content" | "sig"
-        ) {
-            return Err(invalid(&format!("Unrecognized key(s) in object: '{key}'")));
-        }
-    }
+    let mut findings = Findings::default();
 
-    validate_hex_field(object.get("id"), 64)?;
-    validate_hex_field(object.get("pubkey"), 64)?;
-    validate_hex_field(object.get("sig"), 128)?;
-
-    // `id` and `pubkey` come back as `Result`s above; `sig` too. Rebuild the typed event
-    // only once every field has a schema-clean value.
-    let Some(id) = object.get("id").and_then(Value::as_str) else {
-        return Err(invalid("Invalid input"));
-    };
-    let Some(pubkey) = object.get("pubkey").and_then(Value::as_str) else {
-        return Err(invalid("Invalid input"));
-    };
-    let Some(sig) = object.get("sig").and_then(Value::as_str) else {
-        return Err(invalid("Invalid input"));
-    };
-    let Some(content) = object.get("content").and_then(Value::as_str) else {
-        return Err(invalid(&format!(
-            "Expected string, received {}",
-            json_type(object.get("content").unwrap_or(&Value::Null))
-        )));
-    };
+    // The schema's field order (`src/schemas/event-schema.ts:30-41`): every recorded issue
+    // keeps that order, and any invalid_type later in the object still aborts the branch.
+    let id = validate_hex_field(object.get("id"), 64, &mut findings);
+    let pubkey = validate_hex_field(object.get("pubkey"), 64, &mut findings);
 
     let created_at = match object.get("created_at") {
-        Some(Value::Number(number)) => {
-            let value = integer_value(number)?;
-
-            if value >= CREATED_AT_LIMIT as f64 {
-                return Err(invalid("Invalid timestamp"));
+        Some(Value::Number(number)) => match integer_value(number, &mut findings) {
+            Some(value) if value >= CREATED_AT_LIMIT as f64 => {
+                findings.record("Invalid timestamp");
+                None
             }
-
-            value as i64
-        }
+            Some(value) => Some(value as i64),
+            None => None,
+        },
         other => {
-            return Err(invalid(&format!(
-                "Expected number, received {}",
-                json_type(other.unwrap_or(&Value::Null))
-            )));
+            findings.abort(type_error("number", other));
+            None
         }
     };
 
     let kind = match object.get("kind") {
         Some(Value::Number(number)) => match number.as_u64() {
-            Some(value) => crate::event::Kind(value),
-            None => {
-                let value = integer_value(number)?;
-
-                if value >= U64_RANGE_END {
-                    return Err(invalid(KIND_DOES_NOT_FIT));
+            Some(value) => Some(crate::event::Kind(value)),
+            None => match integer_value(number, &mut findings) {
+                Some(value) if value >= U64_RANGE_END => {
+                    findings.record(KIND_DOES_NOT_FIT);
+                    None
                 }
-
-                crate::event::Kind(value as u64)
-            }
+                Some(value) => Some(crate::event::Kind(value as u64)),
+                None => None,
+            },
         },
         other => {
-            return Err(invalid(&format!(
-                "Expected number, received {}",
-                json_type(other.unwrap_or(&Value::Null))
-            )));
+            findings.abort(type_error("number", other));
+            None
         }
     };
 
-    let tags = validate_tags(object.get("tags"))?;
+    let tags = validate_tags(object.get("tags"), &mut findings);
 
-    let event = Event {
-        id: id
-            .parse()
-            .map_err(|error: crate::error::CoreError| invalid(&error.to_string()))?,
-        pubkey: pubkey
-            .parse()
-            .map_err(|error: crate::error::CoreError| invalid(&error.to_string()))?,
+    let content = match object.get("content") {
+        Some(Value::String(text)) => Some(text.clone()),
+        other => {
+            findings.abort(type_error("string", other));
+            None
+        }
+    };
+
+    let sig = validate_hex_field(object.get("sig"), 128, &mut findings);
+
+    // `ZodObject._parse` records `.strict()`'s unrecognized_keys issue after the shape
+    // fields have parsed.
+    let unknown: Vec<&String> = object
+        .keys()
+        .filter(|key| {
+            !matches!(
+                key.as_str(),
+                "id" | "pubkey" | "created_at" | "kind" | "tags" | "content" | "sig"
+            )
+        })
+        .collect();
+
+    if !unknown.is_empty() {
+        let keys = unknown
+            .iter()
+            .map(|key| format!("'{key}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        findings.record(format!("Unrecognized key(s) in object: {keys}"));
+    }
+
+    if findings.first.is_some() {
+        return Err(findings);
+    }
+
+    // Every `None` above recorded a finding, so these are `Some` whenever the findings are
+    // empty; the let-else keeps the library free of `unwrap`.
+    let (
+        Some(id),
+        Some(pubkey),
+        Some(created_at),
+        Some(kind),
+        Some(tags),
+        Some(content),
+        Some(sig),
+    ) = (id, pubkey, created_at, kind, tags, content, sig)
+    else {
+        return Err(findings);
+    };
+
+    let id: EventId = match id.parse() {
+        Ok(value) => value,
+        Err(error) => {
+            findings.record(error.to_string());
+            return Err(findings);
+        }
+    };
+    let pubkey: Pubkey = match pubkey.parse() {
+        Ok(value) => value,
+        Err(error) => {
+            findings.record(error.to_string());
+            return Err(findings);
+        }
+    };
+    let sig: Signature = match sig.parse() {
+        Ok(value) => value,
+        Err(error) => {
+            findings.record(error.to_string());
+            return Err(findings);
+        }
+    };
+
+    Ok(Event {
+        id,
+        pubkey,
         created_at,
         kind,
         tags,
-        content: content.to_owned(),
-        sig: sig
-            .parse()
-            .map_err(|error: crate::error::CoreError| invalid(&error.to_string()))?,
-    };
-
-    Ok(event)
+        content,
+        sig,
+    })
 }
 
-fn validate_hex_field(value: Option<&Value>, length: usize) -> Result<(), WireError> {
+/// `invalid_type`'s message, with zod's `Required` wording for a missing key.
+fn type_error(expected: &str, value: Option<&Value>) -> String {
+    match value {
+        None => "Required".to_owned(),
+        Some(value) => format!("Expected {expected}, received {}", json_type(value)),
+    }
+}
+
+fn validate_hex_field(
+    value: Option<&Value>,
+    length: usize,
+    findings: &mut Findings,
+) -> Option<String> {
     let Some(Value::String(text)) = value else {
-        return Err(invalid(&format!(
-            "Expected string, received {}",
-            json_type(value.unwrap_or(&Value::Null))
-        )));
+        findings.abort(type_error("string", value));
+        return None;
     };
+
+    let mut valid = true;
 
     if !text
         .bytes()
         .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
         || text.is_empty()
     {
-        return Err(invalid("Invalid"));
+        findings.record("Invalid");
+        valid = false;
     }
 
     if text.chars().count() != length {
-        return Err(invalid(&format!(
-            "String must contain exactly {length} character(s)"
-        )));
+        findings.record(format!("String must contain exactly {length} character(s)"));
+        valid = false;
     }
 
-    Ok(())
+    if valid { Some(text.clone()) } else { None }
 }
 
-fn validate_tags(value: Option<&Value>) -> Result<Vec<Vec<String>>, WireError> {
+fn validate_tags(value: Option<&Value>, findings: &mut Findings) -> Option<Vec<Vec<String>>> {
     let Some(Value::Array(tags)) = value else {
-        return Err(invalid(&format!(
-            "Expected array, received {}",
-            json_type(value.unwrap_or(&Value::Null))
-        )));
+        findings.abort(type_error("array", value));
+        return None;
     };
 
     let mut parsed = Vec::with_capacity(tags.len());
+    let mut valid = true;
 
     for tag in tags {
         let Value::Array(elements) = tag else {
-            return Err(invalid(&format!(
-                "Expected array, received {}",
-                json_type(tag)
-            )));
+            findings.abort(format!("Expected array, received {}", json_type(tag)));
+            valid = false;
+            continue;
         };
 
+        // `tagSchema` is `z.tuple([z.string().min(1)]).rest(z.string())`: an empty array is
+        // the tuple's too_small abort, while an empty first element is a recorded min issue.
         if elements.is_empty() {
-            return Err(invalid("Array must contain at least 1 element(s)"));
+            findings.abort("Array must contain at least 1 element(s)");
+            valid = false;
+            continue;
         }
 
         let mut parsed_tag = Vec::with_capacity(elements.len());
 
         for (index, element) in elements.iter().enumerate() {
             let Value::String(text) = element else {
-                return Err(invalid(&format!(
-                    "Expected string, received {}",
-                    json_type(element)
-                )));
+                findings.abort(format!("Expected string, received {}", json_type(element)));
+                valid = false;
+                continue;
             };
 
             if index == 0 && text.is_empty() {
-                return Err(invalid("String must contain at least 1 character(s)"));
+                findings.record("String must contain at least 1 character(s)");
+                valid = false;
             }
 
             parsed_tag.push(text.clone());
@@ -792,7 +902,7 @@ fn validate_tags(value: Option<&Value>) -> Result<Vec<Vec<String>>, WireError> {
         parsed.push(parsed_tag);
     }
 
-    Ok(parsed)
+    if valid { Some(parsed) } else { None }
 }
 
 fn json_type(value: &Value) -> &'static str {

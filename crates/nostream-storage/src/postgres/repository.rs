@@ -50,7 +50,7 @@ impl EventRepository for PostgresBackend {
     fn count_by_filters<'a>(&'a self, filters: &'a [Filter]) -> StorageFuture<'a, u64> {
         Box::pin(async move {
             let gates = self.gates();
-            events::count_by_filters(&self.reader, filters, &gates).await
+            events::count_by_filters(&self.reader, filters, &gates, self.now_secs()).await
         })
     }
 
@@ -60,7 +60,7 @@ impl EventRepository for PostgresBackend {
     ) -> StorageFuture<'a, QueryStream<'a, ReconciliationItem>> {
         Box::pin(async move {
             let gates = self.gates();
-            events::find_reconciliation_items(&self.reader, filter, &gates)
+            events::find_reconciliation_items(&self.reader, filter, &gates, self.now_secs())
         })
     }
 
@@ -140,7 +140,9 @@ impl EventRepository for PostgresBackend {
         &'a self,
         options: &'a EventRetentionOptions,
     ) -> StorageFuture<'a, EventPurgeCounts> {
-        Box::pin(async move { events::delete_expired_and_retained(&self.master, options).await })
+        Box::pin(async move {
+            events::delete_expired_and_retained(&self.master, options, self.now_secs()).await
+        })
     }
 
     fn scan_live<'a>(
@@ -148,9 +150,7 @@ impl EventRepository for PostgresBackend {
         after: Option<ScanCursor>,
         limit: u64,
     ) -> StorageFuture<'a, QueryStream<'a, EventRecord>> {
-        Box::pin(async move {
-            events::scan_live(&self.reader, after, limit, chrono::Utc::now().timestamp())
-        })
+        Box::pin(async move { events::scan_live(&self.reader, after, limit, self.now_secs()) })
     }
 
     // On the **master**, where `delete_by_criteria` writes: the reader may lag, and a dry run's
@@ -178,7 +178,7 @@ impl InvoiceRepository for PostgresBackend {
     }
 
     fn upsert<'a>(&'a self, invoice: &'a Invoice) -> StorageFuture<'a, u64> {
-        Box::pin(async move { invoices::upsert(&self.master, invoice).await })
+        Box::pin(async move { invoices::upsert(&self.master, invoice, self.now()).await })
     }
 
     fn update_status<'a>(
@@ -186,7 +186,7 @@ impl InvoiceRepository for PostgresBackend {
         id: &'a str,
         status: InvoiceStatus,
     ) -> StorageFuture<'a, Option<Invoice>> {
-        Box::pin(async move { invoices::update_status(&self.master, id, status).await })
+        Box::pin(async move { invoices::update_status(&self.master, id, status, self.now()).await })
     }
 
     fn confirm_invoice<'a>(
@@ -230,7 +230,7 @@ impl PeeringPaymentRepository for PostgresBackend {
     }
 
     fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
-        Box::pin(async move { peering_payments::save(&self.master, payment).await })
+        Box::pin(async move { peering_payments::save(&self.master, payment, self.now()).await })
     }
 
     fn settle_invoice<'a>(
@@ -335,7 +335,7 @@ impl UserRepository for PostgresBackend {
         })
     }
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
-        Box::pin(async move { users::upsert(&self.master, user).await })
+        Box::pin(async move { users::upsert(&self.master, user, self.now()).await })
     }
 
     fn get_balance_by_pubkey<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, i64> {
@@ -351,13 +351,15 @@ impl UserRepository for PostgresBackend {
                 return Ok(user.is_vanished);
             }
             let vanished = events::has_active_request_to_vanish(&self.master, pubkey).await?;
-            users::upsert_vanish_state(&self.master, pubkey, vanished).await?;
+            users::upsert_vanish_state(&self.master, pubkey, vanished, self.now()).await?;
             Ok(vanished)
         })
     }
 
     fn set_vanished<'a>(&'a self, pubkey: &'a Pubkey, vanished: bool) -> StorageFuture<'a, u64> {
-        Box::pin(async move { users::upsert_vanish_state(&self.master, pubkey, vanished).await })
+        Box::pin(async move {
+            users::upsert_vanish_state(&self.master, pubkey, vanished, self.now()).await
+        })
     }
 
     fn admit_user<'a>(
@@ -377,7 +379,7 @@ impl UserRepository for PostgresBackend {
     }
 
     fn revoke_admission<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, u64> {
-        Box::pin(async move { users::revoke_admission(&self.master, pubkey).await })
+        Box::pin(async move { users::revoke_admission(&self.master, pubkey, self.now()).await })
     }
 }
 
@@ -390,7 +392,9 @@ impl Nip05VerificationRepository for PostgresBackend {
     }
 
     fn upsert<'a>(&'a self, verification: &'a Nip05Verification) -> StorageFuture<'a, u64> {
-        Box::pin(async move { metadata::nip05_upsert(&self.master, verification).await })
+        Box::pin(
+            async move { metadata::nip05_upsert(&self.master, verification, self.now()).await },
+        )
     }
 
     fn find_pending_verifications<'a>(
@@ -400,8 +404,14 @@ impl Nip05VerificationRepository for PostgresBackend {
         limit: u64,
     ) -> StorageFuture<'a, Vec<Nip05Verification>> {
         Box::pin(async move {
-            metadata::nip05_find_pending(&self.master, update_frequency_ms, max_failures, limit)
-                .await
+            metadata::nip05_find_pending(
+                &self.master,
+                update_frequency_ms,
+                max_failures,
+                limit,
+                self.now(),
+            )
+            .await
         })
     }
 
@@ -420,7 +430,9 @@ impl InviteCodeRepository for PostgresBackend {
         code: &'a str,
         options: &'a CreateInviteCodeOptions,
     ) -> StorageFuture<'a, InviteCode> {
-        Box::pin(async move { metadata::invite_create(&self.master, code, options).await })
+        Box::pin(
+            async move { metadata::invite_create(&self.master, code, options, self.now()).await },
+        )
     }
 
     fn find_by_code<'a>(&'a self, code: &'a str) -> StorageFuture<'a, Option<InviteCode>> {
@@ -428,15 +440,19 @@ impl InviteCodeRepository for PostgresBackend {
     }
 
     fn claim_code<'a>(&'a self, code: &'a str, pubkey: &'a Pubkey) -> StorageFuture<'a, bool> {
-        Box::pin(async move { metadata::invite_claim_code(&self.master, code, pubkey).await })
+        Box::pin(async move {
+            metadata::invite_claim_code(&self.master, code, pubkey, self.now()).await
+        })
     }
 
     fn find_active_codes<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<InviteCode>> {
-        Box::pin(async move { metadata::invite_find_active_codes(&self.master, limit).await })
+        Box::pin(async move {
+            metadata::invite_find_active_codes(&self.master, limit, self.now()).await
+        })
     }
 
     fn delete_expired_codes<'a>(&'a self) -> StorageFuture<'a, u64> {
-        Box::pin(async move { metadata::invite_delete_expired(&self.master).await })
+        Box::pin(async move { metadata::invite_delete_expired(&self.master, self.now()).await })
     }
 }
 
@@ -447,7 +463,9 @@ impl DvmJobRepository for PostgresBackend {
         requester: &'a Pubkey,
         kind: Kind,
     ) -> StorageFuture<'a, DvmJob> {
-        Box::pin(async move { metadata::dvm_create(&self.master, id, requester, kind).await })
+        Box::pin(async move {
+            metadata::dvm_create(&self.master, id, requester, kind, self.now()).await
+        })
     }
 
     fn find_by_id<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<DvmJob>> {
@@ -455,11 +473,13 @@ impl DvmJobRepository for PostgresBackend {
     }
 
     fn assign_worker<'a>(&'a self, id: &'a EventId, worker_index: i32) -> StorageFuture<'a, bool> {
-        Box::pin(async move { metadata::dvm_assign_worker(&self.master, id, worker_index).await })
+        Box::pin(async move {
+            metadata::dvm_assign_worker(&self.master, id, worker_index, self.now()).await
+        })
     }
 
     fn update_status<'a>(&'a self, update: &'a DvmJobUpdate) -> StorageFuture<'a, Option<DvmJob>> {
-        Box::pin(async move { metadata::dvm_update_status(&self.master, update).await })
+        Box::pin(async move { metadata::dvm_update_status(&self.master, update, self.now()).await })
     }
 
     fn find_pending_jobs<'a>(
@@ -473,7 +493,7 @@ impl DvmJobRepository for PostgresBackend {
 
 impl ReportRepository for PostgresBackend {
     fn create<'a>(&'a self, report: &'a NewReport) -> StorageFuture<'a, Report> {
-        Box::pin(async move { metadata::report_create(&self.master, report).await })
+        Box::pin(async move { metadata::report_create(&self.master, report, self.now()).await })
     }
 
     fn create_many<'a>(&'a self, reports: &'a [NewReport]) -> StorageFuture<'a, Vec<Report>> {
@@ -481,10 +501,11 @@ impl ReportRepository for PostgresBackend {
             if reports.is_empty() {
                 return Ok(Vec::new());
             }
+            let now = self.now();
             let mut transaction = self.master.begin().await?;
             let mut created = Vec::with_capacity(reports.len());
             for report in reports {
-                created.push(metadata::report_create(&mut *transaction, report).await?);
+                created.push(metadata::report_create(&mut *transaction, report, now).await?);
             }
             transaction.commit().await?;
             Ok(created)
@@ -516,7 +537,7 @@ impl ReportRepository for PostgresBackend {
 
 impl NotificationDeliveryLogRepository for PostgresBackend {
     fn append<'a>(&'a self, entry: &'a NewDeliveryLogEntry) -> StorageFuture<'a, ()> {
-        Box::pin(async move { notifications::append(&self.master, entry).await })
+        Box::pin(async move { notifications::append(&self.master, entry, self.now()).await })
     }
 
     fn find_recent<'a>(
@@ -550,15 +571,17 @@ impl NotificationOutboxRepository for PostgresBackend {
         event_type: &'a str,
         payload: &'a OutboxPayload,
     ) -> StorageFuture<'a, OutboxMessage> {
-        Box::pin(async move { notifications::enqueue(&self.master, event_type, payload).await })
+        Box::pin(async move {
+            notifications::enqueue(&self.master, event_type, payload, self.now()).await
+        })
     }
 
     fn claim_batch<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<OutboxMessage>> {
-        Box::pin(async move { notifications::claim_batch(&self.master, limit).await })
+        Box::pin(async move { notifications::claim_batch(&self.master, limit, self.now()).await })
     }
 
     fn mark_delivered<'a>(&'a self, id: &'a str) -> StorageFuture<'a, ()> {
-        Box::pin(async move { notifications::mark_delivered(&self.master, id).await })
+        Box::pin(async move { notifications::mark_delivered(&self.master, id, self.now()).await })
     }
 
     fn mark_failed<'a>(
@@ -577,6 +600,7 @@ impl NotificationOutboxRepository for PostgresBackend {
                 attempt_count,
                 max_attempts,
                 base_delay_ms,
+                self.now(),
             )
             .await
         })
@@ -632,8 +656,9 @@ impl UserRepository for PostgresTransaction {
 
     fn upsert<'a>(&'a self, user: &'a UserPatch) -> StorageFuture<'a, u64> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                users::upsert(&mut **transaction, user).await
+                users::upsert(&mut **transaction, user, now).await
             })
         })
     }
@@ -648,13 +673,14 @@ impl UserRepository for PostgresTransaction {
 
     fn is_vanished<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, bool> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
                 if let Some(user) = users::find_by_pubkey(&mut **transaction, pubkey).await? {
                     return Ok(user.is_vanished);
                 }
                 let vanished =
                     events::has_active_request_to_vanish(&mut **transaction, pubkey).await?;
-                users::upsert_vanish_state(&mut **transaction, pubkey, vanished).await?;
+                users::upsert_vanish_state(&mut **transaction, pubkey, vanished, now).await?;
                 Ok(vanished)
             })
         })
@@ -662,8 +688,9 @@ impl UserRepository for PostgresTransaction {
 
     fn set_vanished<'a>(&'a self, pubkey: &'a Pubkey, vanished: bool) -> StorageFuture<'a, u64> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                users::upsert_vanish_state(&mut **transaction, pubkey, vanished).await
+                users::upsert_vanish_state(&mut **transaction, pubkey, vanished, now).await
             })
         })
     }
@@ -682,8 +709,9 @@ impl UserRepository for PostgresTransaction {
 
     fn revoke_admission<'a>(&'a self, pubkey: &'a Pubkey) -> StorageFuture<'a, u64> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                users::revoke_admission(&mut **transaction, pubkey).await
+                users::revoke_admission(&mut **transaction, pubkey, now).await
             })
         })
     }
@@ -700,8 +728,9 @@ impl InvoiceRepository for PostgresTransaction {
 
     fn upsert<'a>(&'a self, invoice: &'a Invoice) -> StorageFuture<'a, u64> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                invoices::upsert(&mut **transaction, invoice).await
+                invoices::upsert(&mut **transaction, invoice, now).await
             })
         })
     }
@@ -712,8 +741,9 @@ impl InvoiceRepository for PostgresTransaction {
         status: InvoiceStatus,
     ) -> StorageFuture<'a, Option<Invoice>> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                invoices::update_status(&mut **transaction, id, status).await
+                invoices::update_status(&mut **transaction, id, status, now).await
             })
         })
     }
@@ -777,8 +807,9 @@ impl PeeringPaymentRepository for PostgresTransaction {
 
     fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                peering_payments::save(&mut **transaction, payment).await
+                peering_payments::save(&mut **transaction, payment, now).await
             })
         })
     }
@@ -851,23 +882,26 @@ impl NotificationOutboxRepository for PostgresTransaction {
         payload: &'a OutboxPayload,
     ) -> StorageFuture<'a, OutboxMessage> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                notifications::enqueue(&mut **transaction, event_type, payload).await
+                notifications::enqueue(&mut **transaction, event_type, payload, now).await
             })
         })
     }
 
     fn claim_batch<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<OutboxMessage>> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                notifications::claim_batch_in(transaction, limit).await
+                notifications::claim_batch_in(transaction, limit, now).await
             })
         })
     }
     fn mark_delivered<'a>(&'a self, id: &'a str) -> StorageFuture<'a, ()> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
-                notifications::mark_delivered(&mut **transaction, id).await
+                notifications::mark_delivered(&mut **transaction, id, now).await
             })
         })
     }
@@ -881,6 +915,7 @@ impl NotificationOutboxRepository for PostgresTransaction {
         base_delay_ms: i64,
     ) -> StorageFuture<'a, ()> {
         Box::pin(async move {
+            let now = self.now();
             with_transaction!(self, |transaction| {
                 notifications::mark_failed(
                     &mut **transaction,
@@ -889,6 +924,7 @@ impl NotificationOutboxRepository for PostgresTransaction {
                     attempt_count,
                     max_attempts,
                     base_delay_ms,
+                    now,
                 )
                 .await
             })

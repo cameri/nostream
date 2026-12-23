@@ -9,7 +9,7 @@ use std::sync::Arc;
 use chrono::DateTime;
 use nostream_config::settings::{FeeSchedules, Payments};
 use nostream_core::clock::TestClock;
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_services::payments::InvoiceUpdate;
 use nostream_services::services::payments_service::PaymentsService;
 use nostream_services::testing;
@@ -43,7 +43,7 @@ fn build(with_key: bool) -> Fixture {
         notification_outbox: Arc::clone(&outbox)
             as Arc<dyn nostream_storage::repositories::NotificationOutboxRepository>,
         notification_delivery_log: testing::InMemoryDeliveryLogRepository::new(),
-        reports: nostream_relay::testing::InMemoryReportRepository::new(),
+        reports: testing::InMemoryReportRepository::new(),
     });
     let (hub, _receiver) = broadcast::channel(16);
     let mut settings = testing::settings();

@@ -987,9 +987,9 @@ async fn a_caller_chosen_name_cannot_size_or_forge_the_log() {
     // that logs before it refuses.
     std::fs::remove_file(&prepared.token).expect("the token file is the fixture's");
 
-    // Wide enough that a line carrying it is unmistakably the caller's, short enough that the
-    // write itself cannot fill an undrained stderr pipe: at 200 000 characters the log write
-    // blocks the daemon before it answers at all, which is the same sink measured a second way.
+    // Wide enough that a line carrying it is unmistakably the caller's; telemetry buffers each
+    // event off the emitting thread, so its size cannot fill an undrained stderr pipe and block
+    // the answer before the redaction check runs.
     let long = "n".repeat(4_000);
     let refused = daemon.call(&long, json!({})).await;
     let forged = "probe\nWARN forged line";

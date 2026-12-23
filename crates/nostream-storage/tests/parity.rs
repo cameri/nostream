@@ -1252,3 +1252,314 @@ async fn page_of_pg(
     .await
     .expect("the stream")
 }
+
+/// The Postgres arm of the fixed-clock boundary tests in `tests/clock_threading.rs`: the
+/// resolvers receive `now` from the backend clock, so expiry, purge, invite and outbox
+/// boundaries move with the injected instant.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn postgres_expiry_boundaries_follow_the_injected_clock() {
+    use chrono::{DateTime, Duration, Utc};
+    use nostream_core::clock::TestClock;
+    use nostream_core::{Event, EventId, Filter, Kind, Pubkey, Signature};
+    use nostream_storage::repositories::{
+        CreateInviteCodeOptions, EventRecord, EventRepository, EventRetentionOptions, FieldUpdate,
+        InviteCodeRepository, NotificationOutboxRepository, collect_records, collect_scan,
+    };
+
+    const CLOCK_DATABASE: &str = "nostream_parity_clock_threading";
+    const NOW_SECS: i64 = 1_700_000_000;
+    const NOW_MS: u64 = 1_700_000_000_000;
+
+    fn pg_event(secret: u8, created_at: i64, content: &str) -> EventRecord {
+        let mut event = Event {
+            id: EventId::from_byte_array([0; 32]),
+            pubkey: Pubkey::from_byte_array([0; 32]),
+            created_at,
+            kind: Kind(1),
+            tags: Vec::new(),
+            content: content.to_owned(),
+            sig: Signature::from_byte_array([0; 64]),
+        };
+        nostream_core::crypto::sign_event(&[secret; 32], &mut event).expect("the event signs");
+        EventRecord::from_event(&event)
+    }
+
+    let admin_url = admin_url();
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {CLOCK_DATABASE} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE {CLOCK_DATABASE}"
+        )))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let clock = Arc::new(TestClock::new(NOW_MS));
+    let backend = PostgresBackend::connect(&with_database(&admin_url, CLOCK_DATABASE))
+        .await
+        .expect("the scratch database is reachable")
+        .with_clock(clock.clone());
+    backend.migrate().await.expect("the schema migrates");
+
+    let rows = [
+        pg_event(1, NOW_SECS, "minus").with_expires_at(NOW_SECS - 1),
+        pg_event(2, NOW_SECS, "at").with_expires_at(NOW_SECS),
+        pg_event(3, NOW_SECS, "plus").with_expires_at(NOW_SECS + 1),
+        pg_event(4, NOW_SECS, "none"),
+    ];
+    EventRepository::create_many(&backend, &rows)
+        .await
+        .expect("the rows store");
+    let all = [Filter::default()];
+    assert_eq!(
+        EventRepository::count_by_filters(&backend, &all)
+            .await
+            .unwrap(),
+        2
+    );
+    let scanned = collect_scan(
+        EventRepository::scan_live(&backend, None, 100)
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(scanned.len(), 2);
+    let page = collect_records(
+        EventRepository::find_by_filters(&backend, &all)
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        page.len(),
+        4,
+        "find_by_filters withholds expired rows on neither backend"
+    );
+    let reconciliation = common::collect(
+        EventRepository::find_reconciliation_items(&backend, &Filter::default())
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reconciliation.len(), 2);
+
+    clock.advance(1000);
+    assert_eq!(
+        EventRepository::count_by_filters(&backend, &all)
+            .await
+            .unwrap(),
+        1
+    );
+    let scanned = collect_scan(
+        EventRepository::scan_live(&backend, None, 100)
+            .await
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(scanned.len(), 1);
+
+    EventRepository::delete_all_events(&backend).await.unwrap();
+    clock.set(NOW_MS);
+    let expired = pg_event(10, NOW_SECS, "expired").with_expires_at(NOW_SECS - 1);
+    let at_now = pg_event(11, NOW_SECS, "at now").with_expires_at(NOW_SECS);
+    let after_now = pg_event(12, NOW_SECS, "after now").with_expires_at(NOW_SECS + 1);
+    let at_limit = pg_event(13, NOW_SECS - 86_400, "at retention limit");
+    let past_limit = pg_event(14, NOW_SECS - 86_401, "past retention limit");
+    EventRepository::create_many(
+        &backend,
+        &[
+            expired.clone(),
+            at_now.clone(),
+            after_now.clone(),
+            at_limit.clone(),
+            past_limit.clone(),
+        ],
+    )
+    .await
+    .expect("the rows store");
+
+    for max_days in [Some(0), None] {
+        let counts = EventRepository::delete_expired_and_retained(
+            &backend,
+            &EventRetentionOptions {
+                max_days,
+                kind_whitelist: None,
+                pubkey_whitelist: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((counts.deleted, counts.expired, counts.retained), (0, 0, 0));
+    }
+    let counts = EventRepository::delete_expired_and_retained(
+        &backend,
+        &EventRetentionOptions {
+            max_days: Some(1),
+            kind_whitelist: None,
+            pubkey_whitelist: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (counts.deleted, counts.expired, counts.retained),
+        (0, 1, 1),
+        "expires_at < now and created_at < retention limit are strict"
+    );
+    for survivor in [&at_now, &after_now, &at_limit] {
+        assert!(
+            EventRepository::find_stored(&backend, &survivor.event.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    for removed in [&expired, &past_limit] {
+        assert!(
+            EventRepository::find_stored(&backend, &removed.event.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    clock.set(NOW_MS);
+    let pubkey = Pubkey::from_byte_array([5; 32]);
+    let options = |seconds: i64| CreateInviteCodeOptions {
+        expires_at: Some(DateTime::<Utc>::from_timestamp(seconds, 0).expect("a whole second")),
+        remaining_uses: FieldUpdate::Set(5),
+        created_by: None,
+    };
+    InviteCodeRepository::create(&backend, "pg-at-now", &options(NOW_SECS))
+        .await
+        .unwrap();
+    InviteCodeRepository::create(&backend, "pg-after-now", &options(NOW_SECS + 1))
+        .await
+        .unwrap();
+    assert!(
+        !InviteCodeRepository::claim_code(&backend, "pg-at-now", &pubkey)
+            .await
+            .unwrap()
+    );
+    assert!(
+        InviteCodeRepository::claim_code(&backend, "pg-after-now", &pubkey)
+            .await
+            .unwrap()
+    );
+    let active = InviteCodeRepository::find_active_codes(&backend, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        active
+            .iter()
+            .map(|code| code.code.as_str())
+            .collect::<Vec<_>>(),
+        vec!["pg-after-now"]
+    );
+    assert_eq!(
+        InviteCodeRepository::delete_expired_codes(&backend)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        InviteCodeRepository::find_by_code(&backend, "pg-at-now")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        InviteCodeRepository::find_by_code(&backend, "pg-after-now")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    clock.advance(1000);
+    assert!(
+        !InviteCodeRepository::claim_code(&backend, "pg-after-now", &pubkey)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        InviteCodeRepository::delete_expired_codes(&backend)
+            .await
+            .unwrap(),
+        1
+    );
+
+    clock.set(NOW_MS);
+    let instant = DateTime::<Utc>::from_timestamp_millis(NOW_MS as i64).expect("an instant");
+    let message = NotificationOutboxRepository::enqueue(
+        &backend,
+        "note.created",
+        &json!({ "id": "pg-clock" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(message.created_at, instant);
+    assert_eq!(message.available_at, instant);
+    assert_eq!(message.updated_at, instant);
+    let claimed = NotificationOutboxRepository::claim_batch(&backend, 10)
+        .await
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, message.id);
+    assert_eq!(claimed[0].updated_at, instant);
+    NotificationOutboxRepository::mark_failed(&backend, &message.id, "boom", 1, 5, 1000)
+        .await
+        .unwrap();
+    assert!(
+        NotificationOutboxRepository::claim_batch(&backend, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    clock.advance(1000);
+    let due = NotificationOutboxRepository::claim_batch(&backend, 10)
+        .await
+        .unwrap();
+    assert_eq!(due.len(), 1, "available_at <= now at exactly +1000 ms");
+    assert_eq!(due[0].available_at, instant + Duration::milliseconds(1000));
+    assert_eq!(due[0].updated_at, instant + Duration::milliseconds(1000));
+    clock.advance(300_000);
+    assert!(
+        NotificationOutboxRepository::claim_batch(&backend, 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "updated_at == now - lease is not reclaimed (strict <)"
+    );
+    clock.advance(1);
+    assert_eq!(
+        NotificationOutboxRepository::claim_batch(&backend, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    backend.master().close().await;
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {CLOCK_DATABASE} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin.close().await;
+}
