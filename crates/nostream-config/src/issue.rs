@@ -13,8 +13,8 @@ use std::fmt;
 /// finding occupies one physical line whatever bytes the document's key or message carry.
 ///
 /// The admin's `AdminError` renderers are a sibling class: their log writers
-/// (`with_admin_controller_request_handler.rs:36`, `request_context.rs:43`/`:66` and
-/// `state.rs:540`'s `path_prefix` warning) render the error through
+/// (`with_admin_controller_request_handler.rs:43-46`, `request_context.rs:43`/`:66` and
+/// `state.rs:541`'s `path_prefix` warning) render the error through
 /// `nostream_admin::EscapedAdminError`, which escapes each typed variant once —
 /// `Config`'s `ConfigError` variants, `Io`'s path and the `Invalid`/`Internal` payloads
 /// included — while `AdminError`'s own `Display` stays verbatim. The payload that used to be

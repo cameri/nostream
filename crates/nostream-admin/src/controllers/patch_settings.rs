@@ -300,4 +300,54 @@ mod tests {
             serde_yaml::Value::String("shipped".to_owned())
         );
     }
+
+    #[test]
+    fn apply_changes_reports_the_typed_yaml_and_path_refusals() {
+        let defaults: serde_yaml::Value = serde_yaml::from_str("info:\n  name: Old\n").unwrap();
+        let malformed = json!("\u{7f}");
+        let yaml_error = apply_changes(
+            &defaults,
+            &defaults,
+            &[SettingsChange {
+                path: "info.name".to_owned(),
+                value: malformed,
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            &yaml_error,
+            AdminError::Invalid {
+                reason: InvalidRequest::YamlValue { path, .. }
+            } if path == "info.name"
+        ));
+        assert!(
+            yaml_error
+                .to_string()
+                .starts_with("admin request is invalid: info.name: ")
+        );
+
+        let user = serde_yaml::Value::String("not a mapping".to_owned());
+        let path_error = apply_changes(
+            &user,
+            &defaults,
+            &[SettingsChange {
+                path: "info.name".to_owned(),
+                value: json!("New"),
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            &path_error,
+            AdminError::Invalid {
+                reason: InvalidRequest::SetPath {
+                    path,
+                    source: nostream_config::path::PathError::SetKeyOnNonObject(_),
+                }
+            } if path == "info.name"
+        ));
+        assert_eq!(
+            path_error.to_string(),
+            "admin request is invalid: info.name: Cannot set key info on non-object path"
+        );
+    }
 }

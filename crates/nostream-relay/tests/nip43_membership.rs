@@ -33,7 +33,7 @@ use nostream_storage::repositories::{
     CreateInviteCodeOptions, EventRepository, FieldUpdate, InviteCodeRepository, StorageFuture,
     User, UserPatch, UserRepository,
 };
-use nostream_storage::{LmdbBackend, Repositories};
+use nostream_storage::{LmdbBackend, Repositories, StorageError};
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -779,6 +779,7 @@ struct LatchingUsers {
     release: Mutex<Option<oneshot::Receiver<()>>>,
     calls: AtomicUsize,
     answered: Mutex<Vec<usize>>,
+    fail_admitted: bool,
 }
 
 impl LatchingUsers {
@@ -833,6 +834,13 @@ impl UserRepository for LatchingUsers {
 
     /// The first call latches and answers a fixed set; later calls delegate.
     fn find_admitted_pubkeys<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<Pubkey>> {
+        if self.fail_admitted {
+            return Box::pin(async {
+                Err(StorageError::InvalidArgument {
+                    message: "admitted scan failed",
+                })
+            });
+        }
         Box::pin(async move {
             let call = self.calls.fetch_add(1, Ordering::SeqCst);
             let _ = self.entries.send(());
@@ -880,6 +888,7 @@ async fn concurrent_publishes_are_serialised() {
         release: Mutex::new(Some(release_rx)),
         calls: AtomicUsize::new(0),
         answered: Mutex::new(Vec::new()),
+        fail_admitted: false,
     });
 
     let users: Arc<dyn UserRepository> = stub.clone();
@@ -937,6 +946,43 @@ async fn concurrent_publishes_are_serialised() {
     assert!(next_event(&mut hub).is_ok(), "the first frame");
     assert!(next_event(&mut hub).is_ok(), "the second frame");
     assert!(next_event(&mut hub).is_err(), "exactly two frames");
+}
+
+#[tokio::test]
+async fn an_admitted_scan_failure_skips_the_publish() {
+    let fixture = Fixture::new(publish_settings(Some(true), true));
+    let (entry_tx, _entry_rx) = mpsc::unbounded_channel();
+    let stub = Arc::new(LatchingUsers {
+        inner: Arc::clone(&fixture.users),
+        first_members: Vec::new(),
+        entries: entry_tx,
+        release: Mutex::new(None),
+        calls: AtomicUsize::new(0),
+        answered: Mutex::new(Vec::new()),
+        fail_admitted: true,
+    });
+    let stores = Stores {
+        events: Arc::clone(&fixture.stores.events),
+        users: stub.clone(),
+        nip05: Arc::clone(&fixture.stores.nip05),
+        invites: Arc::clone(&fixture.stores.invites),
+        dvm_jobs: Arc::clone(&fixture.stores.dvm_jobs),
+        reports: Arc::clone(&fixture.stores.reports),
+    };
+    let mut context = publishing_context(&fixture);
+    context.stores = Arc::new(stores);
+    let mut hub = hub_receiver(&fixture.hub);
+
+    publish_membership_list(&context).await;
+
+    assert!(
+        fixture.events.events().is_empty(),
+        "an admitted scan failure publishes no membership list"
+    );
+    assert!(
+        next_event(&mut hub).is_err(),
+        "an admitted scan failure broadcasts nothing"
+    );
 }
 
 #[tokio::test]
