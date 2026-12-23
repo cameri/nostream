@@ -12,14 +12,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
-
 use crate::Pubkey;
 use crate::crypto::public_key;
 use crate::error::CoreError;
-
-type HmacSha256 = Hmac<Sha256>;
+use crate::secret::derive_from_secret;
 
 /// The environment variables the relay key reads. `RELAY_PRIVATE_KEY` wins over `SECRET`.
 #[derive(Debug, Clone, Default)]
@@ -68,7 +64,8 @@ impl RelayKeySource {
 
         let key = match (&self.relay_private_key, &self.secret) {
             (Some(private_key), _) => parse_secret_key(private_key)?,
-            (None, Some(secret)) => derive_from_secret(secret, relay_url)?,
+            (None, Some(secret)) => derive_from_secret(secret, relay_url)
+                .map_err(|error| CoreError::Configuration(format!("SECRET: {error}")))?,
             (None, None) => {
                 return Err(CoreError::Configuration(
                     "SECRET environment variable not set".to_owned(),
@@ -130,16 +127,6 @@ fn parse_secret_key(value: &str) -> Result<[u8; 32], CoreError> {
     })
 }
 
-/// `HMAC-SHA256(SECRET, purpose)` (`hmacSha256`, `src/utils/secret.ts:10-13`).
-fn derive_from_secret(secret: &str, purpose: &str) -> Result<[u8; 32], CoreError> {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .map_err(|error| CoreError::Configuration(format!("SECRET: {error}")))?;
-
-    mac.update(purpose.as_bytes());
-
-    Ok(mac.finalize().into_bytes().into())
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -158,6 +145,11 @@ mod tests {
             .expect("the memoised key");
         let other = source.resolve("wss://two.example").expect("a key");
 
+        // The capture's deriveFromSecret("wss://one.example") with SECRET=operator-secret.
+        assert_eq!(
+            hex::encode(first.secret_key),
+            "36cd087bee42ce01f7803761ad8d9e51873d82e84d025b1d2115e0892e0d3598"
+        );
         assert_eq!(first, again);
         assert_ne!(
             first.public_key, other.public_key,

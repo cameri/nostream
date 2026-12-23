@@ -1,6 +1,18 @@
-//! Secrets held in settings. Mirrors `src/utils/secret.ts` / `src/@types/base.ts` `Secret`.
+//! Settings secrets and key derivation. Mirrors `src/utils/secret.ts` and `src/@types/base.ts`.
 
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+use crate::error::CoreError;
+
+/// `deriveFromSecret(purpose)`: HMAC-SHA256 over the purpose with the supplied `SECRET`.
+pub fn derive_from_secret(secret: &str, purpose: &str) -> Result<[u8; 32], CoreError> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(CoreError::InvalidHmacKey)?;
+    mac.update(purpose.as_bytes());
+    Ok(mac.finalize().into_bytes().into())
+}
 
 /// A value that must not reach a log or an error message.
 ///
