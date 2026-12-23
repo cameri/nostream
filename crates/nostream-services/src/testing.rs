@@ -1142,3 +1142,31 @@ pub fn signed_event(
 pub fn pubkey(byte: u8) -> Pubkey {
     Pubkey::from_byte_array([byte; 32])
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use nostream_core::CoreError;
+
+    #[tokio::test]
+    async fn fake_nip05_fail_and_absent_script_are_typed_fetch_errors() {
+        let fetch = FakeNip05Fetch::new();
+
+        let error = fetch.get("https://example.com", 1, 2, 3).await.unwrap_err();
+        assert!(matches!(
+            error,
+            CoreError::Fetch(FetchError::Transport { .. })
+        ));
+        assert_eq!(error.to_string(), "no scripted response");
+
+        fetch.fail("connection reset");
+        let error = fetch.get("https://example.com", 1, 2, 3).await.unwrap_err();
+        assert!(matches!(
+            error,
+            CoreError::Fetch(FetchError::Transport { .. })
+        ));
+        assert_eq!(error.to_string(), "connection reset");
+    }
+}

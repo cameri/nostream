@@ -132,4 +132,17 @@ mod tests {
             session::DEFAULT_ADMIN_SESSION_TTL_SECONDS
         );
     }
+
+    #[test]
+    fn mint_without_a_secret_is_the_typed_internal_failure() {
+        let error = AuthSettings::default()
+            .mint(None, 1_700_000_000)
+            .unwrap_err();
+
+        assert!(matches!(
+            &error,
+            AdminError::Internal(InternalFailure::MissingSignerSecret)
+        ));
+        assert_eq!(error.to_string(), "the admin session signer has no SECRET");
+    }
 }

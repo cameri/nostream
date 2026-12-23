@@ -219,6 +219,20 @@ mod tests {
     }
 
     #[test]
+    fn invite_limits_refuse_zero_remaining_uses() {
+        let error = resolve_invite_limits(Some(0), None, 1_700_000_000).unwrap_err();
+
+        assert!(matches!(
+            error,
+            CoreError::InvalidMessage(MessageError::InviteRemainingUsesNotPositive)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "invalid message: remainingUses must be a positive integer"
+        );
+    }
+
+    #[test]
     fn the_claim_tag_is_the_first_one_with_a_value() {
         let event = event_with(vec![vec!["claim"], vec!["-,", "x"], vec!["claim", "code"]]);
 

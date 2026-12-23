@@ -154,6 +154,20 @@ mod tests {
     }
 
     #[test]
+    fn a_non_number_rate_is_a_typed_refusal() {
+        let error = compute_difficulty(&CONFIG, f64::NAN).unwrap_err();
+
+        assert!(matches!(
+            error,
+            CoreError::InvalidMessage(MessageError::AdaptivePowRateNotNumber)
+        ));
+        assert_eq!(
+            error.to_string(),
+            "invalid message: adaptive pow: the event rate is not a number"
+        );
+    }
+
+    #[test]
     fn a_zero_target_never_scales() {
         let config = AdaptivePowConfig {
             target_events_per_second: 0.0,

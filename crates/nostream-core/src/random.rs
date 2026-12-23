@@ -162,15 +162,32 @@ mod tests {
         assert_eq!(random.bytes(4).expect("a draw"), vec![1, 2, 3, 4]);
         assert_eq!(random.bytes(2).expect("a draw"), vec![5, 6]);
         assert_eq!(random.remaining(), 0);
-        assert!(random.bytes(4).is_err());
-        assert!(random.bytes(2).is_err(), "and it stays exhausted");
+        assert!(matches!(
+            random.bytes(4),
+            Err(CoreError::InvalidMessage(MessageError::NoRecordedDraw))
+        ));
+        assert!(
+            matches!(
+                random.bytes(2),
+                Err(CoreError::InvalidMessage(MessageError::NoRecordedDraw))
+            ),
+            "and it stays exhausted"
+        );
     }
 
     #[test]
     fn a_recorded_draw_of_the_wrong_length_is_an_error() {
         let random = RecordedRandom::new(vec![vec![1, 2, 3]]);
 
-        assert!(random.bytes(4).is_err());
+        assert!(matches!(
+            random.bytes(4),
+            Err(CoreError::InvalidMessage(
+                MessageError::RecordedDrawLength {
+                    actual: 3,
+                    requested: 4
+                }
+            ))
+        ));
     }
 
     #[test]

@@ -663,8 +663,9 @@ mod tests {
 
     use tokio::io::{AsyncRead, ReadBuf};
 
-    use super::{ArrayStream, EventImportRejection};
+    use super::{ArrayStream, EventImportRejection, validate};
     use crate::error::ServicesError;
+    use nostream_core::{CoreError, Event, EventId, Kind, Pubkey, Signature};
 
     /// Hands out its input one byte per read, so every element boundary falls between reads.
     struct OneByteAtATime<'a>(&'a [u8]);
@@ -707,6 +708,24 @@ mod tests {
             EventImportRejection::SignatureInvalid.to_string(),
             "invalid: event signature verification failed"
         );
+        let event = Event {
+            id: EventId::from_byte_array([0u8; 32]),
+            pubkey: Pubkey::from_byte_array([1u8; 32]),
+            created_at: -1,
+            kind: Kind(1),
+            tags: Vec::new(),
+            content: String::new(),
+            sig: Signature::from_byte_array([2u8; 64]),
+        };
+        let rejection = validate(event).unwrap_err();
+        assert!(matches!(
+            rejection,
+            EventImportRejection::Validation(CoreError::InvalidEvent(
+                nostream_core::error::EventError::Schema(
+                    nostream_core::error::SchemaViolation::CreatedAtBeforeEpoch
+                )
+            ))
+        ));
     }
 
     /// An array whose one element is far larger than the 8 KiB read size.

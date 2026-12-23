@@ -103,13 +103,22 @@ mod tests {
             HEX,
             "the encoded form decodes back to the original hex"
         );
-        assert!(encode_npub("not-hex").is_err());
+        assert!(matches!(
+            encode_npub("not-hex"),
+            Err(CoreError::InvalidMessage(MessageError::Nip19NotHex { .. }))
+        ));
     }
 
     #[test]
     fn a_malformed_npub_is_refused() {
-        assert!(decode_npub("npub1invalid").is_err());
-        assert!(decode_npub("not-bech32").is_err());
+        for value in ["npub1invalid", "not-bech32"] {
+            assert!(matches!(
+                decode_npub(value),
+                Err(CoreError::InvalidMessage(
+                    MessageError::Nip19NotBech32 { .. }
+                ))
+            ));
+        }
     }
 
     #[test]
@@ -119,7 +128,13 @@ mod tests {
             &[1u8; 16],
         )
         .expect("the bytes encode");
-        assert!(decode_npub(&short).is_err());
+        assert!(matches!(
+            decode_npub(&short),
+            Err(CoreError::InvalidMessage(MessageError::Nip19WrongLength {
+                actual: 16,
+                ..
+            }))
+        ));
     }
 
     #[test]
@@ -129,6 +144,10 @@ mod tests {
             &[2u8; 32],
         )
         .expect("the bytes encode");
-        assert!(decode_npub(&note).is_err());
+        assert!(matches!(
+            decode_npub(&note),
+            Err(CoreError::InvalidMessage(MessageError::Nip19NotNpub { hrp, .. }))
+                if hrp == "note"
+        ));
     }
 }

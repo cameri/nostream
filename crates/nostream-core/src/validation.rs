@@ -129,3 +129,78 @@ fn is_valid_url(value: &str) -> bool {
         Err(_) => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::event::{EventId, Pubkey, Signature};
+
+    fn event(created_at: i64, kind: Kind, tags: Vec<Vec<&str>>) -> Event {
+        Event {
+            id: EventId::from_byte_array([0u8; 32]),
+            pubkey: Pubkey::from_byte_array([1u8; 32]),
+            created_at,
+            kind,
+            tags: tags
+                .into_iter()
+                .map(|tag| tag.into_iter().map(str::to_owned).collect())
+                .collect(),
+            content: String::new(),
+            sig: Signature::from_byte_array([2u8; 64]),
+        }
+    }
+
+    #[test]
+    fn validate_event_maps_each_shape_fault_to_its_typed_violation() {
+        assert!(matches!(
+            validate_event(&event(-1, Kind::TEXT_NOTE, Vec::new())),
+            Err(CoreError::InvalidEvent(EventError::Schema(
+                SchemaViolation::CreatedAtBeforeEpoch
+            )))
+        ));
+        assert!(matches!(
+            validate_event(&event(CREATED_AT_LIMIT, Kind::TEXT_NOTE, Vec::new())),
+            Err(CoreError::InvalidEvent(EventError::Schema(
+                SchemaViolation::InvalidTimestamp
+            )))
+        ));
+        assert!(matches!(
+            validate_event(&event(1, Kind::TEXT_NOTE, vec![Vec::new()])),
+            Err(CoreError::InvalidEvent(EventError::Schema(
+                SchemaViolation::EmptyTag
+            )))
+        ));
+        assert!(matches!(
+            validate_event(&event(1, Kind::TEXT_NOTE, vec![vec![""]])),
+            Err(CoreError::InvalidEvent(EventError::Schema(
+                SchemaViolation::EmptyTagName
+            )))
+        ));
+        assert!(matches!(
+            validate_event(&event(1, REACTION_KIND, Vec::new())),
+            Err(CoreError::InvalidEvent(EventError::Schema(
+                SchemaViolation::ReactionMissingTarget
+            )))
+        ));
+        assert!(matches!(
+            validate_event(&event(1, EXTERNAL_CONTENT_REACTION_KIND, Vec::new())),
+            Err(CoreError::InvalidEvent(EventError::Schema(
+                SchemaViolation::ExternalContentReactionMissingTags
+            )))
+        ));
+        assert!(matches!(
+            validate_event(&event(1, RELAY_LIST_KIND, vec![vec!["r", "not a url"]])),
+            Err(CoreError::InvalidEvent(EventError::Schema(
+                SchemaViolation::InvalidRelayUrl
+            )))
+        ));
+        assert!(matches!(
+            validate_event(&event(1, Kind::TEXT_NOTE, vec![vec!["g", "INVALID"]])),
+            Err(CoreError::InvalidEvent(EventError::Schema(
+                SchemaViolation::InvalidGeohash
+            )))
+        ));
+    }
+}

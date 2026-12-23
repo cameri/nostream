@@ -1500,6 +1500,11 @@ mod tests {
         );
 
         let error = parse_proxy("socks5://127.0.0.1:1080").expect_err("socks is refused");
+        assert!(matches!(
+            &error,
+            nostream_core::CoreError::Fetch(nostream_core::error::FetchError::UnsupportedProxyScheme { scheme })
+                if scheme == "socks5"
+        ));
         assert_eq!(
             error.to_string(),
             "unsupported proxy protocol socks5: for NIP-05"

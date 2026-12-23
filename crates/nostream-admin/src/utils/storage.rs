@@ -124,8 +124,19 @@ mod tests {
 
     #[test]
     fn kinds_are_required() {
-        assert!(parse_query(None, None, None, NOW).is_err());
-        assert!(parse_query(Some("  "), None, None, NOW).is_err());
+        for raw in [None, Some("  ")] {
+            let error = parse_query(raw, None, None, NOW).unwrap_err();
+            assert!(matches!(
+                &error,
+                AdminError::Invalid {
+                    reason: InvalidRequest::MissingKinds
+                }
+            ));
+            assert_eq!(
+                error.to_string(),
+                "admin request is invalid: kinds query parameter is required (comma-separated event kinds)"
+            );
+        }
     }
 
     #[test]
@@ -148,8 +159,19 @@ mod tests {
 
     #[test]
     fn a_kind_out_of_range_is_refused() {
-        assert!(parse_query(Some("65536"), None, None, NOW).is_err());
-        assert!(parse_query(Some("-1"), None, None, NOW).is_err());
+        for raw in ["65536", "-1"] {
+            let error = parse_query(Some(raw), None, None, NOW).unwrap_err();
+            assert!(matches!(
+                &error,
+                AdminError::Invalid {
+                    reason: InvalidRequest::MalformedKinds
+                }
+            ));
+            assert_eq!(
+                error.to_string(),
+                "admin request is invalid: kinds must be a comma-separated list of integers between 0 and 65535"
+            );
+        }
     }
 
     #[test]

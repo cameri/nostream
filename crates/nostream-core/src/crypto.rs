@@ -189,7 +189,11 @@ mod tests {
     #[test]
     fn an_unreachable_secret_key_is_an_invalid_event() {
         let zero = [0u8; 32];
+        let error = public_key(&zero).unwrap_err();
 
-        assert!(public_key(&zero).is_err());
+        assert!(matches!(
+            error,
+            CoreError::InvalidEvent(EventError::SecretKey { .. })
+        ));
     }
 }

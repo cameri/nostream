@@ -510,14 +510,30 @@ mod tests {
     fn id_rejects_uppercase_hex() {
         let error = parse_id(&ID.to_uppercase()).unwrap_err();
 
+        assert!(matches!(
+            error,
+            CoreError::InvalidEvent(EventError::NotLowercaseHex { field: "id" })
+        ));
         assert!(error.to_string().contains("lowercase"), "{error}");
     }
 
     #[test]
     fn id_rejects_63_and_65_character_values() {
-        assert!(parse_id(&ID[..63]).is_err());
-        assert!(parse_id(&format!("{ID}0")).is_err());
-        assert!(parse_id(&ID[..64 - 1]).is_err());
+        for value in [
+            ID[..63].to_owned(),
+            format!("{ID}0"),
+            ID[..64 - 1].to_owned(),
+        ] {
+            let error = parse_id(&value).unwrap_err();
+            assert!(matches!(
+                error,
+                CoreError::InvalidEvent(EventError::HexLength {
+                    field: "id",
+                    expected: 64,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

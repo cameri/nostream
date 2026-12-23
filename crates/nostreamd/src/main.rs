@@ -98,29 +98,29 @@ struct Cli {
 fn main() -> ExitCode {
     match process() {
         Ok(code) => code,
-        Err(error) => report_error(&error, &mut std::io::stderr()),
+        Err(error) => report_error(&error, &mut |line| eprintln!("{line}")),
     }
 }
 
-/// Writes a process error to `stderr` and returns the exit code the daemon contract gives it.
-fn report_error(error: &anyhow::Error, stderr: &mut impl std::io::Write) -> ExitCode {
+/// Emits a process error line and returns the exit code the daemon contract gives it.
+fn report_error(error: &anyhow::Error, emit: &mut impl FnMut(&str)) -> ExitCode {
     if let Some(daemon_error) = error.downcast_ref::<DaemonError>() {
         match daemon_error {
             DaemonError::InvalidSettings { count } => {
-                let _ = writeln!(stderr, "settings invalid: {count} issues");
+                emit(&format!("settings invalid: {count} issues"));
                 return ExitCode::from(2);
             }
             DaemonError::NotImplemented { module } => {
-                let _ = writeln!(stderr, "not implemented in Phase 1 (job 005): {module}");
+                emit(&format!("not implemented in Phase 1 (job 005): {module}"));
                 return ExitCode::from(1);
             }
             other => {
-                let _ = writeln!(stderr, "{other}");
+                emit(&format!("{other}"));
                 return ExitCode::from(1);
             }
         }
     }
-    let _ = writeln!(stderr, "{error}");
+    emit(&format!("{error}"));
     ExitCode::from(1)
 }
 
@@ -470,9 +470,12 @@ mod tests {
     use super::*;
 
     fn report(error: anyhow::Error) -> (ExitCode, String) {
-        let mut output = Vec::new();
-        let exit = report_error(&error, &mut output);
-        (exit, String::from_utf8(output).unwrap())
+        let mut output = String::new();
+        let exit = report_error(&error, &mut |line| {
+            output.push_str(line);
+            output.push('\n');
+        });
+        (exit, output)
     }
 
     #[test]
