@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use nostream_config::settings::{Dvm, DvmWorker};
 use nostream_core::Kind;
+use nostream_core::PublishedEvent;
 use nostream_core::lifecycle::ShutdownState;
-use nostream_relay::PublishedEvent;
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
 use nostream_services::testing;
 use nostream_services::unavailable::ServiceStores;
 use nostream_services::workers::dvm_orchestrator::{
@@ -98,7 +98,7 @@ fn build_all(
         dvm_jobs: Arc::clone(&jobs) as Arc<dyn nostream_storage::repositories::DvmJobRepository>,
         notification_outbox: testing::InMemoryOutboxRepository::new(),
         notification_delivery_log: testing::InMemoryDeliveryLogRepository::new(),
-        reports: nostream_relay::testing::InMemoryReportRepository::new(),
+        reports: testing::InMemoryReportRepository::new(),
     });
     let (hub, _receiver) = broadcast::channel(16);
     let mut settings = testing::settings();

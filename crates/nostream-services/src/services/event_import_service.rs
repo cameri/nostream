@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReade
 use nostream_core::CoreError;
 use nostream_core::Event;
 use nostream_core::crypto::{compute_event_id, verify_event_signature};
-use nostream_relay::strategies::delete::{DeletionTargets, deletion_targets};
+use nostream_core::nip09::{DeletionTargets, deletion_targets};
 use nostream_scan::ElementEnd;
 use nostream_storage::repositories::{EventRecord, EventRepository};
 

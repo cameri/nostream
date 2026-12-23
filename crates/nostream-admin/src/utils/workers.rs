@@ -1,8 +1,7 @@
 //! The worker rows `GET /ops/workers` reports. Mirrors `src/utils/admin-ops-config.ts`.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use nostream_config::Settings;
+use nostream_core::{Clock, SystemClock};
 use serde::{Deserialize, Serialize};
 
 use crate::state::{AdminState, HEARTBEAT_TTL_SECONDS, WorkerHeartbeat, heartbeat_key};
@@ -139,10 +138,7 @@ pub fn rows(state: &AdminState, settings: &Settings) -> Vec<WorkerRow> {
 
 /// The daemon's process start, for a caller that wants a monotonic reading.
 pub fn system_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
+    SystemClock.now_ms()
 }
 
 #[cfg(test)]

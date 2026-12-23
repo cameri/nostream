@@ -360,8 +360,8 @@ and `target_type` spellings need no code: they are typed enums parsed by `column
 an invalid spelling cannot reach the writer.
 
 Every `DateTime<Utc>` is truncated to microseconds before encoding, because every column it
-lands in is a PostgreSQL `timestamp`; a call takes one `Utc::now()` and uses it for every row
-it writes, standing in for the statements' `CURRENT_TIMESTAMP`.
+lands in is a PostgreSQL `timestamp`; a call reads the backend's `Clock` once and uses that
+instant for every row it writes, standing in for the statements' `CURRENT_TIMESTAMP`.
 
 `admit_user` and `confirm_invoice` are Rust in one write transaction each, following the
 schema functions they replace. `confirm_invoice` scales by `sats × 1000`, `msats × 1`,

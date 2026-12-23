@@ -1867,7 +1867,7 @@
     },
     {
       "file": "test/unit/utils/shutdown-state.spec.ts",
-      "test": "crates/nostream-relay/src/transport.rs::drain_timeout_resolution_matches_the_capture",
+      "test": "crates/nostream-core/src/lifecycle.rs::drain_timeout_resolution_matches_the_capture",
       "titles": [
         "shutdown-state defaults WS drain timeout to 30s",
         "shutdown-state falls back to default for invalid WS drain timeout",

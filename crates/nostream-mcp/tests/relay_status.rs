@@ -24,8 +24,8 @@ mod common;
 use std::path::Path;
 
 use common::{Fixture, Grant, PASSWORD_HASH, SECRET, TestMcp, payload, text};
+use nostream_core::relay_key::RelayKeySource;
 use nostream_mcp::TOOL_RELAY_STATUS;
-use nostream_relay::relay_key::RelayKeySource;
 use serde_json::{Value, json};
 
 /// `NOW_MS` as the document's `generatedAt`.

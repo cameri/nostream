@@ -23,7 +23,7 @@ So one bad field anywhere in `settings.yaml` made an LMDB deployment resolve Pos
 and accept writes into the old Postgres store, while the data directory it was pointed at sat
 unused. `used_defaults` recorded that the substitution happened; nothing read it.
 
-The gate is the one place both doors pass (`crates/nostreamd/src/main.rs:141`, and
+The gate is the one place both doors pass (`crates/nostreamd/src/main.rs:145`, and
 `crates/nostreamd/src/mcp_stdio.rs:80` for `--mcp-stdio`), and it runs before the `--check` early
 return and before either door resolves a backend. `load` still has the user document in scope at
 its rejection arms, so it can report what the document selected even though it must not decide
@@ -122,8 +122,8 @@ layer and are unchanged: `validation_failed_body` and `post_settings_validate` k
 `message` as separate strings, whose control characters are `serde_json`'s business.
 
 A refusal in `load` was rejected: `run` maps a
-`load` error to `DaemonError::Setup` (`crates/nostreamd/src/main.rs:139-140`), and every other
-error exits **1** (`crates/nostreamd/src/main.rs:113-116`), so `--check` would lose its exit-2
+`load` error to `DaemonError::Setup` (`crates/nostreamd/src/main.rs:143-144`), and every other
+error exits **1** (`crates/nostreamd/src/main.rs:115-118`), so `--check` would lose its exit-2
 contract. Detection belongs where the document is, the decision where the one gate is.
 
 ### D5 — The deliberate limitation

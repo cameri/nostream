@@ -138,3 +138,6 @@ unmapped tests carry the success halves those exemptions would otherwise leave u
 the join admits and answers with the welcome, the leave revokes.
 
 ADR 0004's census section is corrected to the same figures.
+
+**Amended by #1207**: the web-of-trust seam moved to `nostream_core::wot::WotGraph`;
+`nostream-relay` and `nostream-services` both import it from core.

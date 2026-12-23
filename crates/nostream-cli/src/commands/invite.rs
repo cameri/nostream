@@ -7,15 +7,15 @@
 //!
 //! `createdBy` is the relay's derived signing key: `RELAY_PRIVATE_KEY`, else
 //! `HMAC-SHA256(SECRET, relay_url)`, resolved exactly as `info` resolves it for NIP-11's
-//! `self` ([`nostream_relay::relay_key::RelayKeySource`]). With neither set the invite has
+//! `self` ([`nostream_core::relay_key::RelayKeySource`]). With neither set the invite has
 //! no key to record and answers `createdBy: null` — NIP-11 likewise advertises no `self`.
 
 use std::path::PathBuf;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use nostream_core::EventStoreBackend;
 use nostream_core::nip43::{generate_invite_code, resolve_invite_limits};
-use nostream_relay::relay_key::RelayKeySource;
+use nostream_core::relay_key::RelayKeySource;
+use nostream_core::{Clock, EventStoreBackend, SystemClock};
 use nostream_storage::repositories::{CreateInviteCodeOptions, FieldUpdate, InviteCode};
 
 use crate::app::Context;
@@ -155,7 +155,10 @@ async fn create(
         context.env.get("SECRET"),
     )
     .try_public_key(&settings.info.relay_url);
-    let now = Utc::now();
+    let now = DateTime::<Utc>::from_timestamp_millis(
+        i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX),
+    )
+    .unwrap_or(DateTime::UNIX_EPOCH);
     let nip43 = settings.nip43.as_ref();
     let limits = resolve_invite_limits(
         nip43.and_then(|nip43| nip43.default_max_uses),

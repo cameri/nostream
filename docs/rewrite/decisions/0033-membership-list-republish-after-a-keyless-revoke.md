@@ -160,3 +160,5 @@ to keep true, and could still be lost with the process.
   the import scan covers `nip43_membership.rs` only, and the two call sites in
   `nostream-services` and `nostream-mcp` are pinned by their stories' tests, not by the layer
   rule.
+
+**Amended by #1207**: D40's publisher moved to `nostream_storage::nip43_membership::MembershipListPublisher`, shared by the relay, services and MCP.

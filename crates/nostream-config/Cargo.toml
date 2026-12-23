@@ -16,6 +16,10 @@ serde_yaml.workspace = true
 thiserror.workspace = true
 url.workspace = true
 
+[features]
+# The shared test settings documents, off by default and on for the relay and services tests.
+testing = []
+
 [dev-dependencies]
 tempfile.workspace = true
 

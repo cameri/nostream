@@ -5,9 +5,9 @@
 //! `cfg(test)` covers this crate's own unit tests, and the `testing` feature covers the
 //! integration tests and `nostreamd`'s wiring test, which link the crate as a dependency and
 //! enable the feature from their `[dev-dependencies]`. The feature forwards
-//! `nostream-relay/testing`, which is where the doubles this module reuses live — the same
-//! reason `nostream_relay::testing` exists (ADR 0034, D45). No database, no network and
-//! no Tor daemon is needed by anything here.
+//! `nostream-config/testing` and `nostream-storage/testing`, where the shared doubles and
+//! fixtures this module reuses live (ADR 0034, D45; ADR 0037, D59). No database, no network
+//! and no Tor daemon is needed by anything here.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -35,15 +35,11 @@ use crate::http::{HttpClient, HttpFuture, HttpResponse};
 use crate::scheduler::WorkerSpec;
 use crate::services::event_import_service::PersistedBatch;
 
-pub use nostream_relay::testing::{
+pub use nostream_config::testing::{nip43_settings, settings, settings_with_ewma};
+pub use nostream_storage::testing::{
     InMemoryDvmJobRepository, InMemoryEventRepository, InMemoryNip05Repository,
-    InMemoryUserRepository, Trace, UpsertFailure,
+    InMemoryReportRepository, InMemoryUserRepository, Trace, UpsertFailure,
 };
-
-/// The relay's test settings document, which the services read the same way.
-pub fn settings() -> Settings {
-    nostream_relay::testing::settings()
-}
 
 /// A settings document with payments enabled and one admission fee.
 pub fn payments_settings(processor: nostream_config::settings::Processor) -> Settings {
@@ -1096,7 +1092,7 @@ pub fn context(settings: nostream_config::Settings) -> crate::context::ServiceCo
         settings: Arc::new(settings),
         clock: clock(1_700_000_000_000),
         random: Arc::new(nostream_core::random::SeededRandom::new(7)),
-        keys: Arc::new(nostream_relay::relay_key::RelayKeySource::from_values(
+        keys: Arc::new(nostream_core::relay_key::RelayKeySource::from_values(
             None, None,
         )),
         stores: Arc::new(crate::unavailable::ServiceStores {
@@ -1107,7 +1103,7 @@ pub fn context(settings: nostream_config::Settings) -> crate::context::ServiceCo
             dvm_jobs: InMemoryDvmJobRepository::new(),
             notification_outbox: InMemoryOutboxRepository::new(),
             notification_delivery_log: InMemoryDeliveryLogRepository::new(),
-            reports: nostream_relay::testing::InMemoryReportRepository::new(),
+            reports: InMemoryReportRepository::new(),
         }),
         hub,
         http,
