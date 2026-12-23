@@ -358,9 +358,19 @@ build reads both. An older binary accepts only version 1: it can still inspect e
 rows, but refuses a version-2 value before its `save` can rewrite the row without
 `settled_invoice_ids`, so binary rollback cannot silently drop settlement history and let a
 later head treat an older paid invoice as new. Its seller-ledger `list` returns an error at the
-first version-2 row rather than skipping it, so use a current build for inspection/recovery
-when any history row exists instead of treating the older binary as a read-only fallback
-(#1609 tracks a dedicated compatible read-only inspector). Rows
+first version-2 row rather than skipping it, so do not use the older binary as a read-only
+fallback when any history row exists.
+
+Use the current build's read-only seller-ledger inspector instead:
+
+```
+$ nostream-cli peering ledger --data-dir <store-root>
+```
+
+It opens the retained LMDB store through `LmdbBackend::open_existing`, lists every seller-side
+row (including both version-1 empty-history rows and version-2 rows with
+`settled_invoice_ids`), and writes no rows; `--json` prints the same rows as JSON. It works
+with the relay stopped and does not require the older binary or a writable store open. Rows
 written before settlement history existed carry only `last_settled_invoice_id`; an invoice
 older than that displaced summary cannot be recovered from the store, so the replay guarantee
 covers history recorded after upgrade (and the legacy summary id). See ADR 0011 and `docs/PEERING.md`.

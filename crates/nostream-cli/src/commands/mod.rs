@@ -1,6 +1,7 @@
 //! The CLI commands, one module per group the capture names: `config` (all six variants),
 //! `start`/`stop`/`update` over the compose seam, `info`, `export`, `clean-db`, `clean`, `seed`,
-//! `invite`, `setup` and `import`. Only `tui` remains a labelled stub.
+//! `invite`, `setup`, `import` and the read-only `peering ledger` inspector. Only `tui`
+//! remains a labelled stub.
 
 pub mod clean;
 pub mod clean_db;
@@ -16,6 +17,7 @@ pub mod migrate;
 #[cfg(not(unix))]
 #[path = "migrate_unsupported.rs"]
 pub mod migrate;
+pub mod peering;
 pub mod seed;
 pub mod setup;
 pub mod start;

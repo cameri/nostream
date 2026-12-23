@@ -132,6 +132,18 @@ written before the upgrade only carry `last_settled_invoice_id`, so an older inv
 displaced from that summary before the upgrade cannot be recovered from the store; the replay
 guarantee covers history recorded after upgrade (and the legacy summary id).
 
+## Read-only seller-ledger inspection after a binary rollback (#1609)
+
+The seller-ledger inspector is `nostream-cli peering ledger --data-dir <store-root>` (with
+`--json` for the machine-readable listing). It opens the retained store through
+`LmdbBackend::open_existing` and calls `PeeringPaymentRepository::list`, so it reads both
+version-1 empty-history rows and version-2 rows with `settled_invoice_ids` intact, while
+creating and mutating no rows and requiring no writable store open. It works with the relay
+stopped and does not depend on the older binary's format-1-only decoder. As with every
+read-only LMDB open, the environment can recreate `lock.mdb`; the data rows and the rest of
+the store tree are untouched. The command is the rollback-time inspection path named in
+`docs/rewrite/migrating.md`; `docs/PEERING.md` records the operator-facing contract.
+
 ## An event value is a 55-byte header, then JSON
 
 `events` holds `1 + 54 = 55` bytes of header, then `serde_json` of `EventRecord` (D5):
