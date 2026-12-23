@@ -8,12 +8,13 @@
 //! choice is made at initialisation, not bolted on afterwards — the subscriber is installed with
 //! `try_init`, so a second one is a silent no-op that reports `Err`.
 //!
-//! Delivery is bounded and non-blocking: the installed writer hands each formatted record to a
-//! dedicated writer thread through a queue of at most `LOG_QUEUE_CAPACITY` records, so a relay
-//! thread never waits on `stdout`/`stderr`. Records are dropped when the queue is full or the
-//! destination blocks or errors; a write error drops that record and later records are still
-//! attempted. Normal exit performs one bounded drain wait of at most `LOG_FLUSH_TIMEOUT`
-//! ([`flush`]) so a drained destination receives the records queued before the process exits.
+//! Delivery is bounded and non-blocking: each event is buffered as one complete record through
+//! its per-event writer and handed to a dedicated writer thread through a queue of at most
+//! `LOG_QUEUE_CAPACITY` records, so a relay thread never waits on `stdout`/`stderr`. Records are
+//! dropped when the queue is full or the destination blocks or errors; a write error drops that
+//! record and later records are still attempted. Normal exit performs one bounded drain wait of
+//! at most `LOG_FLUSH_TIMEOUT` ([`flush`]) so a drained destination receives the records queued
+//! before the process exits.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -92,6 +93,15 @@ impl Queue {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Enqueues one complete record unless the queue is closed or already at capacity.
+    fn push(&self, record: Vec<u8>) {
+        let mut state = self.lock();
+        if !state.closed && state.pending() < LOG_QUEUE_CAPACITY {
+            state.records.push_back(record);
+            self.available.notify_one();
+        }
+    }
+
     /// Writes queued records in order until the queue is closed and empty. Destination errors
     /// drop that record and leave the thread running for the next one.
     fn run<W: Write>(&self, destination: &mut W) {
@@ -122,23 +132,39 @@ impl Queue {
     }
 }
 
-/// The writer `init` installs: formatting threads enqueue, and one thread owns the destination.
+/// The writer `init` installs: each event's writer enqueues one complete record, and one thread
+/// owns the destination.
 #[derive(Clone)]
 struct BoundedWriter {
     queue: Arc<Queue>,
 }
 
 impl BoundedWriter {
-    fn spawn<W>(mut destination: W) -> io::Result<Self>
+    fn new() -> Self {
+        Self {
+            queue: Arc::new(Queue::new()),
+        }
+    }
+
+    fn start<W>(&self, mut destination: W) -> io::Result<()>
     where
         W: Write + Send + 'static,
     {
-        let queue = Arc::new(Queue::new());
-        let worker = Arc::clone(&queue);
+        let worker = Arc::clone(&self.queue);
         thread::Builder::new()
             .name("telemetry-writer".to_owned())
             .spawn(move || worker.run(&mut destination))?;
-        Ok(Self { queue })
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn spawn<W>(destination: W) -> io::Result<Self>
+    where
+        W: Write + Send + 'static,
+    {
+        let writer = Self::new();
+        writer.start(destination)?;
+        Ok(writer)
     }
 
     /// Closes the queue and waits for the writer thread to drain it, for at most `timeout`.
@@ -164,13 +190,25 @@ impl BoundedWriter {
     }
 }
 
-impl Write for BoundedWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut state = self.queue.lock();
-        if !state.closed && state.pending() < LOG_QUEUE_CAPACITY {
-            state.records.push_back(bytes.to_vec());
-            self.queue.available.notify_one();
+/// One event's formatted bytes; the formatter writes it in fragments and it enters the queue
+/// as one complete record when the per-event writer is dropped.
+struct PendingRecord {
+    queue: Arc<Queue>,
+    bytes: Vec<u8>,
+}
+
+impl PendingRecord {
+    fn new(queue: Arc<Queue>) -> Self {
+        Self {
+            queue,
+            bytes: Vec::new(),
         }
+    }
+}
+
+impl Write for PendingRecord {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -179,11 +217,19 @@ impl Write for BoundedWriter {
     }
 }
 
+impl Drop for PendingRecord {
+    fn drop(&mut self) {
+        if !self.bytes.is_empty() {
+            self.queue.push(std::mem::take(&mut self.bytes));
+        }
+    }
+}
+
 impl<'a> MakeWriter<'a> for BoundedWriter {
-    type Writer = BoundedWriter;
+    type Writer = PendingRecord;
 
     fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
+        PendingRecord::new(Arc::clone(&self.queue))
     }
 }
 
@@ -254,8 +300,9 @@ where
 /// Installs the global subscriber from the settings, writing where `writer` says.
 ///
 /// Both `LogWriter` arms pass the process's std handle through [`BoundedWriter`], so emitting
-/// threads only enqueue formatted records: a full queue or a blocked or erroring destination
-/// drops lines instead of stalling the relay. [`flush`] performs the bounded normal-exit drain.
+/// threads only enqueue complete formatted records: a full queue or a blocked or erroring
+/// destination drops lines instead of stalling the relay. [`flush`] performs the bounded
+/// normal-exit drain.
 /// The resolved `filter` is capped at INFO for the `rmcp` target here — after
 /// `resolve_filter` has picked flag/`LOG_LEVEL`/`RUST_LOG`/default — so the SDK's
 /// request-argument DEBUG lines never reach the writer whatever raised the level.
@@ -271,14 +318,15 @@ pub fn init(settings: &Settings, filter: EnvFilter, writer: LogWriter) -> Result
             return init_otlp();
         }
     }
-    let bounded = match writer {
-        LogWriter::Stdout => BoundedWriter::spawn(std::io::stdout()),
-        LogWriter::Stderr => BoundedWriter::spawn(std::io::stderr()),
-    }
-    .map_err(|error| DaemonError::Setup(format!("telemetry writer: {error}")))?;
+    let bounded = BoundedWriter::new();
     subscriber(filter, bounded.clone())
         .try_init()
         .map_err(|error| DaemonError::Setup(format!("telemetry: {error}")))?;
+    match writer {
+        LogWriter::Stdout => bounded.start(std::io::stdout()),
+        LogWriter::Stderr => bounded.start(std::io::stderr()),
+    }
+    .map_err(|error| DaemonError::Setup(format!("telemetry writer: {error}")))?;
     let _ = ACTIVE_WRITER.set(bounded);
     Ok(())
 }
@@ -440,12 +488,19 @@ mod bounded_writer {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
+    use tracing_subscriber::fmt::MakeWriter;
+
     use super::{BoundedWriter, LOG_FLUSH_TIMEOUT, LOG_QUEUE_CAPACITY};
 
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn emit(writer: &BoundedWriter, bytes: &[u8]) -> io::Result<()> {
+        let mut event = writer.make_writer();
+        event.write_all(bytes)
     }
 
     #[derive(Default)]
@@ -553,7 +608,7 @@ mod bounded_writer {
     fn blocked_sink_does_not_block_emission_and_drops_excess() -> io::Result<()> {
         let gate = Arc::new(Gate::default());
         let written = Arc::new(Mutex::new(Vec::new()));
-        let mut writer = BoundedWriter::spawn(GatedSink {
+        let writer = BoundedWriter::spawn(GatedSink {
             gate: Arc::clone(&gate),
             written: Arc::clone(&written),
         })?;
@@ -561,7 +616,7 @@ mod bounded_writer {
         let emitted = LOG_QUEUE_CAPACITY + 512;
         let start = Instant::now();
         for index in 0..emitted {
-            writer.write_all(format!("line {index}\n").as_bytes())?;
+            emit(&writer, format!("line {index}\n").as_bytes())?;
         }
         let elapsed = start.elapsed();
         assert!(
@@ -585,13 +640,13 @@ mod bounded_writer {
     fn broken_pipe_once_is_ignored_and_later_records_are_attempted() -> io::Result<()> {
         let attempts = Arc::new(AtomicUsize::new(0));
         let written = Arc::new(Mutex::new(Vec::new()));
-        let mut writer = BoundedWriter::spawn(FailingOnceSink {
+        let writer = BoundedWriter::spawn(FailingOnceSink {
             attempts: Arc::clone(&attempts),
             written: Arc::clone(&written),
         })?;
 
-        writer.write_all(b"first\n")?;
-        writer.write_all(b"second\n")?;
+        emit(&writer, b"first\n")?;
+        emit(&writer, b"second\n")?;
         writer.flush_bounded(Duration::from_secs(2));
 
         assert_eq!(
@@ -607,12 +662,12 @@ mod bounded_writer {
     #[test]
     fn drained_sink_receives_records_in_order_after_flush() -> io::Result<()> {
         let written = Arc::new(Mutex::new(Vec::new()));
-        let mut writer = BoundedWriter::spawn(RecordingSink {
+        let writer = BoundedWriter::spawn(RecordingSink {
             written: Arc::clone(&written),
         })?;
 
         for index in 0..32 {
-            writer.write_all(format!("line {index}\n").as_bytes())?;
+            emit(&writer, format!("line {index}\n").as_bytes())?;
         }
         writer.flush_bounded(Duration::from_secs(2));
 
@@ -626,12 +681,12 @@ mod bounded_writer {
     fn flush_returns_within_the_bound_against_a_blocked_sink() -> io::Result<()> {
         let gate = Arc::new(Gate::default());
         let written = Arc::new(Mutex::new(Vec::new()));
-        let mut writer = BoundedWriter::spawn(GatedSink {
+        let writer = BoundedWriter::spawn(GatedSink {
             gate: Arc::clone(&gate),
             written: Arc::clone(&written),
         })?;
 
-        writer.write_all(b"blocked\n")?;
+        emit(&writer, b"blocked\n")?;
         assert!(
             gate.wait_until_entered(Duration::from_secs(2)),
             "the writer thread reached the blocked sink"
@@ -644,6 +699,69 @@ mod bounded_writer {
             "flush returned after {elapsed:?}"
         );
         gate.open();
+        Ok(())
+    }
+
+    #[test]
+    fn one_event_is_enqueued_as_one_record_however_many_fragments_the_formatter_writes()
+    -> io::Result<()> {
+        let gate = Arc::new(Gate::default());
+        gate.open();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let writer = BoundedWriter::spawn(GatedSink {
+            gate: Arc::clone(&gate),
+            written: Arc::clone(&written),
+        })?;
+
+        let mut event = writer.make_writer();
+        event.write_all(b"2026-12-23T")?;
+        event.write_all(b" INFO ")?;
+        event.write_all(b"relay line")?;
+        event.write_all(b"\n")?;
+        drop(event);
+        writer.flush_bounded(Duration::from_secs(2));
+
+        let records = lock(&written);
+        assert_eq!(records.len(), 1, "one event is one record");
+        assert_eq!(
+            String::from_utf8_lossy(&records[0]),
+            "2026-12-23T INFO relay line\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn fragmented_events_fill_whole_queue_slots_and_drop_whole_lines() -> io::Result<()> {
+        let gate = Arc::new(Gate::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let writer = BoundedWriter::spawn(GatedSink {
+            gate: Arc::clone(&gate),
+            written: Arc::clone(&written),
+        })?;
+
+        let emitted = LOG_QUEUE_CAPACITY + 3;
+        for index in 0..emitted {
+            let mut event = writer.make_writer();
+            event.write_all(format!("line {index} ").as_bytes())?;
+            event.write_all(b"tail\n")?;
+        }
+        gate.open();
+        writer.flush_bounded(Duration::from_secs(2));
+
+        let records = lock(&written);
+        assert_eq!(
+            records.len(),
+            LOG_QUEUE_CAPACITY,
+            "fragments must not consume queue slots"
+        );
+        assert!(records.len() < emitted, "excess whole records were dropped");
+        assert!(
+            records.iter().all(|record| {
+                let text = String::from_utf8_lossy(record);
+                text.starts_with("line ") && text.ends_with(" tail\n")
+            }),
+            "every queued record is a whole line"
+        );
         Ok(())
     }
 }
