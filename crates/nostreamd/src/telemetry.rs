@@ -118,9 +118,6 @@ impl Queue {
             let _ = destination.flush();
             let mut state = self.lock();
             state.in_flight = false;
-            if state.records.is_empty() {
-                self.drained.notify_all();
-            }
         }
     }
 }
@@ -288,6 +285,7 @@ pub fn init(settings: &Settings, filter: EnvFilter, writer: LogWriter) -> Result
 
 /// Drains queued records for at most `LOG_FLUSH_TIMEOUT` before the process exits.
 ///
+/// It closes the active queue to later records first, so it belongs at normal process exit.
 /// It is a no-op when `init` never installed a writer (`--check` and startup refusals), and
 /// returns within the bound even when the destination blocks.
 pub fn flush() {

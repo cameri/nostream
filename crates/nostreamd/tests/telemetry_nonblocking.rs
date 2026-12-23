@@ -5,6 +5,7 @@
 //! | undrained stdout: flood and HTTP probe finish within their deadlines, SIGINT exits 0 | `undrained_stdout_does_not_block_the_relay` |
 //! | drained stdout baseline: same flood and probe, normal exit flushes `drained; exiting` | `drained_stdout_still_delivers_the_normal_exit_line` |
 //! | broken stdout pipe: same flood and probe, process alive and no panic on stderr | `broken_stdout_pipe_does_not_panic_or_stop_service` |
+//! | exit flush: queued records behind a full stdout pipe wait for the bounded exit drain | `exit_flush_drains_records_queued_behind_a_full_stdout_pipe` |
 //!
 //! These targets may unwrap and assert by panicking: a failed assertion is a failed test.
 
@@ -20,6 +21,10 @@ use std::time::{Duration, Instant};
 
 /// The measured recon flood size.
 const FLOOD_CONNECTIONS: usize = 1_500;
+/// Enough debug lines to fill a 64 KiB stdout pipe while leaving queue room for exit lines.
+const EXIT_FLUSH_CONNECTIONS: usize = 1_100;
+/// The quiet gap before reading stdout during SIGINT, so an exit without flush loses the queue.
+const EXIT_FLUSH_DRAIN_DELAY: Duration = Duration::from_millis(250);
 /// How long the daemon has to answer before the flood starts.
 const READY_DEADLINE: Duration = Duration::from_secs(20);
 /// The probe deadline after the flood.
@@ -180,14 +185,23 @@ fn wait_ready(port: u16, deadline: Duration) -> bool {
 
 /// Opens [`FLOOD_CONNECTIONS`] raw TCP connections writing non-HTTP bytes, bounded by `deadline`.
 fn flood(port: u16, deadline: Duration) -> Result<Duration, String> {
+    flood_connections(port, FLOOD_CONNECTIONS, deadline)
+}
+
+/// Opens `connections` raw TCP connections writing non-HTTP bytes, bounded by `deadline`.
+fn flood_connections(
+    port: u16,
+    connections: usize,
+    deadline: Duration,
+) -> Result<Duration, String> {
     let start = Instant::now();
     let until = start + deadline;
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    for index in 0..FLOOD_CONNECTIONS {
+    for index in 0..connections {
         let remaining = until.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(format!(
-                "flood timed out after {index} of {FLOOD_CONNECTIONS} connections"
+                "flood timed out after {index} of {connections} connections"
             ));
         }
         let mut stream = TcpStream::connect_timeout(&address, remaining)
@@ -445,6 +459,60 @@ fn broken_stdout_pipe_does_not_panic_or_stop_service() {
         daemon.stderr_text()
     );
     daemon.join_stderr();
+    let stderr = daemon.stderr_text();
+    assert!(!stderr.contains("panicked"), "no panic on stderr: {stderr}");
+}
+
+#[test]
+fn exit_flush_drains_records_queued_behind_a_full_stdout_pipe() {
+    let port = free_port();
+    let (_temp, config_dir, data_dir) = scratch_config(port);
+    let mut daemon = Daemon::spawn(port, &config_dir, &data_dir);
+    assert!(
+        wait_ready(port, READY_DEADLINE),
+        "the daemon answered before the flood: {}",
+        daemon.stderr_text()
+    );
+    let flood_result = flood_connections(port, EXIT_FLUSH_CONNECTIONS, FLOOD_DEADLINE);
+    assert!(
+        flood_result.is_ok(),
+        "the flood completed within {FLOOD_DEADLINE:?}: {flood_result:?}"
+    );
+    assert!(daemon.is_alive(), "the daemon is alive after the flood");
+
+    assert!(
+        wait_drainable(daemon.child.id(), READY_DEADLINE),
+        "the daemon installed its SIGINT handler"
+    );
+    send_sigint(daemon.child.id());
+    // Keep stdout unread while the daemon drains and enters its exit flush: the writer thread
+    // is blocked on the full pipe and `drained; exiting` is still queued.
+    std::thread::sleep(EXIT_FLUSH_DRAIN_DELAY);
+    let stdout = daemon.stdout.take().expect("stdout is piped");
+    daemon.stdout_thread = Some(std::thread::spawn(move || {
+        let mut stdout = stdout;
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    }));
+
+    let status = daemon
+        .wait_exit(SHUTDOWN_DEADLINE)
+        .unwrap_or_else(|| panic!("the daemon exited within {SHUTDOWN_DEADLINE:?} after SIGINT"));
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "exit code after SIGINT: {}",
+        daemon.stderr_text()
+    );
+    daemon.join_stderr();
+    let stdout = daemon.join_stdout();
+    let stdout = String::from_utf8_lossy(&stdout);
+    assert!(
+        stdout.contains("drained; exiting"),
+        "the exit flush delivered queued records ({} bytes read)",
+        stdout.len()
+    );
     let stderr = daemon.stderr_text();
     assert!(!stderr.contains("panicked"), "no panic on stderr: {stderr}");
 }
