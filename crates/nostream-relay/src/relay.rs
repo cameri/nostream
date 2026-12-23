@@ -10,6 +10,7 @@
 //! the per-socket handler set. Accepted events fan out to this process's connections through
 //! one broadcast channel (cross-worker fan-out stays a stub).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -187,8 +188,40 @@ pub struct Relay {
     pow: Arc<Mutex<AdaptivePowState>>,
     frame_budget: Arc<FrameBudget>,
     connection_cap: Arc<ConnectionCap>,
+    connections: Mutex<HashMap<usize, Arc<Connection>>>,
     metrics: Arc<RelayMetrics>,
     config: RelayConfig,
+}
+
+/// Removes a connection from [`Relay::connections`] when its socket task ends, however it
+/// ends — normal close, drain, or an aborted task.
+struct ConnectionRegistration {
+    relay: Arc<Relay>,
+    key: usize,
+}
+
+impl ConnectionRegistration {
+    /// Publishes `connection` and returns the guard that unpublishes it on drop.
+    fn publish(relay: Arc<Relay>, connection: &Arc<Connection>) -> Self {
+        let key = Arc::as_ptr(connection) as usize;
+        relay
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, Arc::clone(connection));
+
+        Self { relay, key }
+    }
+}
+
+impl Drop for ConnectionRegistration {
+    fn drop(&mut self) {
+        self.relay
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.key);
+    }
 }
 
 impl std::fmt::Debug for Relay {
@@ -238,6 +271,7 @@ impl Relay {
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
             frame_budget,
             connection_cap,
+            connections: Mutex::new(HashMap::new()),
             metrics: Arc::new(RelayMetrics::default()),
             config,
         })
@@ -268,6 +302,18 @@ impl Relay {
     /// The live-connection cap per source address, and its refusal counter.
     pub fn connection_cap(&self) -> &Arc<ConnectionCap> {
         &self.connection_cap
+    }
+
+    /// The per-socket state of every live connection. The socket tests read it to observe a
+    /// connection from outside its task, like [`Relay::hidden_content`] and
+    /// [`Relay::frame_budget`]; nothing else in the workspace calls this.
+    pub fn connections(&self) -> Vec<Arc<Connection>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// The process-wide counters the scrape endpoint renders.
@@ -484,6 +530,10 @@ impl Relay {
                 return;
             }
         };
+
+        // Published after the accept succeeds and before the loop can write the queued NIP-42
+        // challenge; the guard removes it on every exit from here on, including task abort.
+        let _registration = ConnectionRegistration::publish(Arc::clone(&self), &connection);
 
         // The one counter that moves after the frame it answers: the NIP-42 challenge is
         // queued inside `Connection::accept`, and a socket the cap, the attempt limiter or the
