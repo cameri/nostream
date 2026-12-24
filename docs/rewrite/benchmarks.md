@@ -1,6 +1,6 @@
-# Benchmarks: the LMDB store on the rig's workload
+# Benchmarks: the LMDB and TypeScript/Postgres baselines on the rig's workload
 
-The numbers in the three measurement tables — the two LMDB number tables and the store table —
+The numbers in the three LMDB measurement tables — the two LMDB number tables and the store table —
 come from one command on one host and from the artifact it wrote,
 `docs/rewrite/benchmarks/lmdb-50k-seed7.json`, committed beside this document. The run table's
 `Date` and `Command` rows record the invocation and its free-disk row is a `df -h /` reading;
@@ -9,9 +9,11 @@ closing section) are named where they are used and none is this run's output. Th
 `crates/nostream-storage/examples/bench.rs`: one workload, held as named constants there and
 echoed into the artifact's `workload` object, run through `Arc<dyn EventRepository>`.
 
-Two columns are deliberately absent, and the sections below say why: the Rust/Postgres column,
-which needs a database this host does not have, and the TypeScript/Postgres column, which is
-#1132's job. Neither carries a figure here.
+The TypeScript/Postgres column is recorded in D7 from the committed artifact
+`docs/rewrite/benchmarks/ts-pg-50k-seed7.json` and its metadata sidecar
+`docs/rewrite/benchmarks/ts-pg-50k-seed7.meta.json`, produced by a dispatched GitHub-hosted
+runner job (`TypeScript/Postgres baseline` in `.github/workflows/checks.yml`). One column is
+still unmeasured, and D6 says why: the Rust/Postgres column.
 
 ## The recorded run
 
@@ -234,14 +236,72 @@ PARITY_ADMIN_URL=postgres://postgres:postgres@host:5432/postgres \
 The Postgres arm drops and recreates the scratch database `nostream_bench_rust` on the server
 that URL names, so it belongs only where that name is expendable.
 
-### D7 The TypeScript/Postgres column: not measured
+### D7 The TypeScript/Postgres column: measured through the 030 workload
 
-The baseline implementation is `src/` on `main`, and this branch's `src/` is not it: the tree has
-already lost the modules the Rust crates replaced, so a run from this worktree would measure
-neither implementation. This host also has no `node_modules` and no Docker, so neither the relay
-nor the Postgres it needs can be started here. That column, and the side-by-side comparison the
-gate reads, is filed as #1132 and must be run from a checkout of `origin/main` on a host with a
-Docker daemon.
+The baseline implementation is `src/` on `main` at commit
+`a0a01ef82fd105cc0ef7f29f170e247a74b95e22` (package 3.19.0), measured on a GitHub-hosted
+`ubuntu-latest` runner (image `ubuntu26 20261214.36.1`) on 2026-12-24 through the dispatched
+`TypeScript/Postgres baseline` job in `.github/workflows/checks.yml`. The job checks out
+`origin/main` into `baseline`, installs its dependencies under Node 24.14.1, runs its knex
+migrations against a `postgres:16-alpine` service, copies `scripts/ts-pg-bench.ts` into the
+baseline checkout and runs the 030 workload with 50,000 events, seed 7 and three repeats. The
+artifact is `docs/rewrite/benchmarks/ts-pg-50k-seed7.json` and its run metadata sidecar is
+`docs/rewrite/benchmarks/ts-pg-50k-seed7.meta.json`; the artifact's `workload` and `shapes`
+equal the LMDB artifact's, the in-job parity check that both columns describe the same events
+and reads. Every repeat starts with `events` and `event_tags` emptied, the corpus generation
+sits outside the timed repository calls, and the harness verifies the read-back and row totals
+before the job uploads the files.
+
+| | |
+|---|---|
+| Date | 2026-12-24 |
+| Runner image | ubuntu26 20261214.36.1 |
+| Commit | a0a01ef82fd105cc0ef7f29f170e247a74b95e22 |
+| Machine | 4 CPUs, `Intel(R) Xeon(R) 6975P-C` |
+| Node | 24.14.1 |
+| Repeats | 3 |
+| Command | `node -r ts-node/register scripts/ts-pg-bench.ts --events 50000 --seed 7 --repeats 3 --out /tmp/ts-pg-50k-seed7.json` (run from `baseline/`) |
+| Artifact | `docs/rewrite/benchmarks/ts-pg-50k-seed7.json` |
+
+**Within one run.** One row per shape, from the artifact's `shapes` and the first repeat's
+`volatile.timings`.
+
+| shape | count | rows | p50 (ms) | p95 (ms) | p99 (ms) | per_second | rows_per_second |
+|---|---|---|---|---|---|---|---|
+| `create_many` | 98 | 49000 | 44.3 | 54.8 | 117.0 | 21 | 10570 |
+| `create` | 1000 | 1000 | 1.2 | 5.4 | 10.0 | 461 | 461 |
+| `by_id` | 200 | 200 | 0.4 | 0.6 | 0.9 | 2578 | 2578 |
+| `author_kind` | 200 | 20000 | 1.1 | 1.4 | 1.5 | 909 | 90937 |
+| `kind_since` | 200 | 99602 | 10.3 | 18.0 | 20.5 | 94 | 47051 |
+| `tag` | 200 | 20000 | 6.7 | 7.1 | 7.5 | 148 | 14885 |
+| `count` | 50 | 1020000 | 7.0 | 7.9 | 10.5 | 139 | 2843387 |
+| `read_back` | 1 | 50000 | 11.9 | 11.9 | 11.9 | 84 | 4218341 |
+
+The columns follow the LMDB within-run table: counts, rows and rates are the artifact's
+integers as-is; the three percentile columns are the first repeat's microsecond fields printed
+in milliseconds with one decimal, rounding half-up. `read_back` is the single unbounded count
+the corpus is read back with, its `rows` is `event_count_read_back`, and its `count` is the
+one operation in `volatile.timings.read_back.ops`.
+
+**Across the three repeats.** One row per shape, from `volatile.repeats`, in the same columns
+as the LMDB across-repeats table.
+
+| shape | per_second median | p10 | p90 | rows_per_second median | p10 | p90 | p95 (ms) median | p10 | p90 |
+|---|---|---|---|---|---|---|---|---|---|
+| `create_many` | 21 | 21 | 21 | 10688 | 10570 | 10698 | 54.8 | 54.5 | 57.3 |
+| `create` | 2237 | 461 | 2293 | 2237 | 461 | 2293 | 0.7 | 0.7 | 5.4 |
+| `by_id` | 3877 | 2578 | 5424 | 3877 | 2578 | 5424 | 0.4 | 0.3 | 0.6 |
+| `author_kind` | 1026 | 909 | 1035 | 102691 | 90937 | 103509 | 1.2 | 1.2 | 1.4 |
+| `kind_since` | 96 | 94 | 96 | 48185 | 47051 | 48255 | 17.5 | 17.4 | 18.0 |
+| `tag` | 153 | 148 | 163 | 15337 | 14885 | 16374 | 7.0 | 7.0 | 7.1 |
+| `count` | 140 | 139 | 140 | 2856646 | 2843387 | 2863382 | 7.9 | 7.6 | 7.9 |
+| `read_back` | 106 | 84 | 107 | 5333902 | 4218341 | 5357334 | 9.4 | 9.3 | 11.9 |
+
+Every figure is the artifact's integer as-is except the three `p95` columns, which are
+`volatile.repeats.<shape>.p95_us` in milliseconds under the same one-decimal half-up rounding.
+The first repeat's `create` calls carry a slow tail (`p95` 5.4 ms) that the later repeats do
+not, which is why its band runs from 461 to 2237 per second while the median sits at the fast
+end; the three-repeat band is the reading, not the first point.
 
 ### D8 The cutover gate, and the rule it applies
 
@@ -292,22 +352,25 @@ item and 2 with one `bench-gate: refused: <detail>` line when it cannot decide; 
 The board's 50 000 events/s figure is a target tracked in #864, not a measurement, and the gate
 does not compare with it.
 
-Until a Postgres artifact exists the gate refuses rather than passing: it never fabricates a
-baseline and never falls back to the LMDB band. No Postgres artifact is committed — every artifact
-in the tree is LMDB — and CI writes `/tmp/bench-postgres.json` at 2000 events with one repeat and
-discards it. With one LMDB artifact and no Postgres artifact the gate can only refuse. Run against
-the committed 50000-event artifact, the gate stops at the corpus check:
+One Postgres artifact is committed: the 50,000-event TypeScript/Postgres baseline recorded in D7,
+`docs/rewrite/benchmarks/ts-pg-50k-seed7.json`. The gate still refuses the committed 50,000-event
+pair at its corpus check because the corpora the rule covers remain 1,000,000 and 10,000,000; CI
+writes `/tmp/bench-postgres.json` at 2000 events with one repeat and discards it. A run against
+the committed 50,000-event pair stops at the corpus check:
 
-    $ node -r ts-node/register src/scripts/bench-gate.ts docs/rewrite/benchmarks/lmdb-50k-seed7.json docs/rewrite/benchmarks/lmdb-50k-seed7.json
+    $ node -r ts-node/register src/scripts/bench-gate.ts docs/rewrite/benchmarks/lmdb-50k-seed7.json docs/rewrite/benchmarks/ts-pg-50k-seed7.json
     bench-gate: refused: docs/rewrite/benchmarks/lmdb-50k-seed7.json: events 50000 is not a corpus the rule covers (covered: 1000000, 10000000)
 
 exit code 2, with nothing on stdout. Reaching that line proves the file was read, parsed and
 schema-checked; the comparison itself is proved by the fixtures in
 `test/unit/scripts/bench-gate.spec.ts`, which spawn the gate on synthetic artifact pairs.
 
-What the gate does not cover yet. The Postgres column needs #1132's host, and that host must be the
-same host that produced the LMDB artifact; the 1000000 and 10000000 corpora need a host with the
-disk and a quiet box. The rig refuses a corpus above `MAX_CORPUS_EVENTS = 200_000` unless
+What the gate does not cover yet. The gated 1,000,000/10,000,000 comparison is still unmeasured:
+the Postgres arm must be measured on the same host that produced the LMDB artifact, and the
+1,000,000 and 10,000,000 corpora need a host with the disk and a quiet box. This recorded
+TypeScript/Postgres artifact is the 50,000-event baseline, so the gate refuses it at the corpus
+check rather than comparing it with the LMDB 50,000-event artifact. The rig refuses a
+corpus above `MAX_CORPUS_EVENTS = 200_000` unless
 `--allow-large-corpus` is passed, and the rig defaults to one repeat, so a gated LMDB arm needs at
 least `--repeats 3`, both arms need the same `--seed`, and the command is:
 

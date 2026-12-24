@@ -62,9 +62,12 @@ constants echoed into the artifact. `docs/rewrite/benchmarks.md` carries the tab
 the three repeats already show. The comparison is against the recorded run, not against a
 number from memory.
 
-**What cannot fire yet:** the multiple against v3. The Rust/Postgres and TypeScript/Postgres
-columns are absent because the host has no database, and #1132 owns them. Until it lands, a
-"faster than v3" claim has no artifact behind it, and this document does not carry one.
+**What cannot fire yet:** the multiple against v3. The Rust/Postgres column is still unmeasured,
+and the side-by-side comparison needs the gate's 1M/10M corpora; the TypeScript/Postgres baseline
+is recorded at `docs/rewrite/benchmarks/ts-pg-50k-seed7.json` (50,000 events, seed 7, three
+repeats on a GitHub-hosted runner), with its tables in `docs/rewrite/benchmarks.md` D7. Until a
+gated comparison lands, a "faster than v3" claim has no artifact behind it, and this document
+does not carry one.
 
 ## 3. Migration safety — may the cutover run unattended
 
