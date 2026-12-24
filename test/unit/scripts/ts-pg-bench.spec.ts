@@ -91,6 +91,8 @@ describe('ts-pg-bench read windows', () => {
     expect(byIdTarget(199, 50_000, 7)).to.equal(
       (7 * 7_919 + 199 * 7_919 + 13) % 50_000,
     )
+    expect(byIdTarget(0, 50_000, 3_000_000_000_000_000)).to.equal(48_397)
+    expect(byIdTarget(0, 50_000, Number.MAX_SAFE_INTEGER)).to.equal(2_894)
   })
 
   it('builds each read shape filter with its window and limit', () => {
@@ -200,5 +202,16 @@ describe('ts-pg-bench artifact inputs', () => {
       'at least 1',
     )
     expect(() => parseArgs(['--events', '1001'])).to.throw('--out is required')
+    expect(() => parseArgs(['--bogus', '1'])).to.throw('unknown argument "--bogus"')
+    expect(() => parseArgs(['--events', 'abc', '--out', 'out.json'])).to.throw(
+      'must be an integer',
+    )
+    expect(() => parseArgs(['--events', '9007199254740993', '--out', 'out.json'])).to.throw(
+      'not a safe integer',
+    )
+    expect(() => parseArgs(['--events'])).to.throw('--events needs a value')
+    expect(() => parseArgs(['--events', '1001', '--seed', '-1', '--out', 'out.json'])).to.throw(
+      '--seed must be a non-negative integer',
+    )
   })
 })

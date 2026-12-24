@@ -300,7 +300,7 @@ as the LMDB across-repeats table.
 Every figure is the artifact's integer as-is except the three `p95` columns, which are
 `volatile.repeats.<shape>.p95_us` in milliseconds under the same one-decimal half-up rounding.
 The first repeat's `create` calls carry a slow tail (`p95` 5.4 ms) that the later repeats do
-not, which is why its band runs from 461 to 2237 per second while the median sits at the fast
+not, which is why its band runs from 461 to 2293 per second while the median sits at the fast
 end; the three-repeat band is the reading, not the first point.
 
 ### D8 The cutover gate, and the rule it applies

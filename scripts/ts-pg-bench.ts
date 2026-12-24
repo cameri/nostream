@@ -241,13 +241,12 @@ export const untilFor = (iteration: number, events: number): number => {
 }
 
 /** The `by_id` iteration's target index, wrapping as a `u64` would rather than overflowing. */
-export const byIdTarget = (iteration: number, events: number, seed: number): number =>
-  Number(
-    ((BigInt(seed) & U64_MASK) * BigInt(BY_ID_STRIDE) +
-      (BigInt(iteration) & U64_MASK) * BigInt(BY_ID_STRIDE) +
-      BigInt(BY_ID_OFFSET)) %
-      BigInt(events),
-  )
+export const byIdTarget = (iteration: number, events: number, seed: number): number => {
+  const seedProduct = (BigInt(seed) * BigInt(BY_ID_STRIDE)) & U64_MASK
+  const iterationProduct = (BigInt(iteration) * BigInt(BY_ID_STRIDE)) & U64_MASK
+  const total = (seedProduct + iterationProduct + BigInt(BY_ID_OFFSET)) & U64_MASK
+  return Number(total % BigInt(events))
+}
 
 /** One read shape's filter for one iteration. */
 export const readFilters = (
