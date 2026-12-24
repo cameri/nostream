@@ -13,7 +13,7 @@ const { src, lowSrc, poster, title, class: className } = Astro.props
 
 <figure class:list={['screen', className]}>
   <ScreenBar title={title} />
-  <video muted loop playsinline preload="auto" poster={poster} data-autoplay data-low-src={lowSrc} aria-label={title}>
+  <video muted loop playsinline preload="auto" poster={poster} fetchpriority="high" data-autoplay data-low-src={lowSrc} aria-label={title}>
     <source src={src} type="video/mp4" />
   </video>
 </figure>
