@@ -96,17 +96,23 @@ async fn send_event(server: &Server, event: &Event) -> String {
 
 /// The text frames that arrive within `window`, read straight off the socket so a test can
 /// bound a silence shorter than `Client::next_message`'s two-second deadline.
+///
+/// Only expiry of `window` is silence. A closed socket, a transport error, or any non-text
+/// frame panics with `expected silence for {window:?}, observed {observed:?}`.
 async fn frames_within(client: &mut common::Client, window: Duration) -> Vec<String> {
     use futures_util::StreamExt;
+    use tokio::time::error::Elapsed;
     use tokio_tungstenite::tungstenite::Message;
 
     let deadline = tokio::time::Instant::now() + window;
     let stream = client.stream();
     let mut frames = Vec::new();
 
-    while let Ok(Some(Ok(message))) = tokio::time::timeout_at(deadline, stream.next()).await {
-        if let Message::Text(text) = message {
-            frames.push(text.as_str().to_owned());
+    loop {
+        match tokio::time::timeout_at(deadline, stream.next()).await {
+            Err(Elapsed { .. }) => break,
+            Ok(Some(Ok(Message::Text(text)))) => frames.push(text.as_str().to_owned()),
+            observed => panic!("expected silence for {window:?}, observed {observed:?}"),
         }
     }
 

@@ -567,7 +567,7 @@ where
     let limit_slot = args.push(Arg::BigInt(limit as i64));
     let sql = format!(
         "SELECT {REPORT_COLUMNS} FROM reports WHERE actionable = true \
-         ORDER BY created_at DESC LIMIT {limit_slot}"
+         ORDER BY created_at DESC, id DESC LIMIT {limit_slot}"
     );
     let rows = EventQuery { sql, args }
         .into_query()

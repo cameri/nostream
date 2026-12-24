@@ -1,0 +1,386 @@
+{
+  "schema": 2,
+  "backend": "postgres",
+  "seed": 7,
+  "events": 50000,
+  "event_count_read_back": 50000,
+  "workload": {
+    "corpus": {
+      "authors": 200,
+      "kind_cycle": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        7,
+        7
+      ],
+      "content_len": 256,
+      "tag_value_count": 20,
+      "created_at_anchor_unix": 1700000000,
+      "created_at_window_secs": 2592000
+    },
+    "writes": {
+      "create_many_batch": 500,
+      "ingest_events": 1000
+    },
+    "reads": {
+      "iterations": 200,
+      "counts": 50,
+      "by_id_stride": 7919,
+      "by_id_offset": 13,
+      "limits": {
+        "by_id": 1,
+        "author_kind": 100,
+        "kind_since": 500,
+        "tag": 100
+      }
+    },
+    "concurrency": 1,
+    "repeats": 3
+  },
+  "shapes": [
+    {
+      "shape": "create_many",
+      "count": 98,
+      "rows": 49000
+    },
+    {
+      "shape": "create",
+      "count": 1000,
+      "rows": 1000
+    },
+    {
+      "shape": "by_id",
+      "count": 200,
+      "rows": 200
+    },
+    {
+      "shape": "author_kind",
+      "count": 200,
+      "rows": 20000
+    },
+    {
+      "shape": "kind_since",
+      "count": 200,
+      "rows": 99602
+    },
+    {
+      "shape": "tag",
+      "count": 200,
+      "rows": 20000
+    },
+    {
+      "shape": "count",
+      "count": 50,
+      "rows": 1020000
+    }
+  ],
+  "volatile": {
+    "machine": {
+      "cpu_count": 4,
+      "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+      "os": "linux",
+      "arch": "x86_64",
+      "profile": "node",
+      "load_1min": 0.79,
+      "load_1min_by_repeat": [
+        0.79,
+        0.82,
+        0.85
+      ]
+    },
+    "store": {
+      "data_bytes": null,
+      "bytes_per_event": null
+    },
+    "timings": {
+      "create_many": {
+        "ops": 98,
+        "p50_us": 44276,
+        "p95_us": 54754,
+        "p99_us": 116969,
+        "per_second": 21,
+        "rows_per_second": 10570
+      },
+      "create": {
+        "ops": 1000,
+        "p50_us": 1234,
+        "p95_us": 5414,
+        "p99_us": 10034,
+        "per_second": 461,
+        "rows_per_second": 461
+      },
+      "read_back": {
+        "ops": 1,
+        "p50_us": 11853,
+        "p95_us": 11853,
+        "p99_us": 11853,
+        "per_second": 84,
+        "rows_per_second": 4218341
+      },
+      "by_id": {
+        "ops": 200,
+        "p50_us": 376,
+        "p95_us": 586,
+        "p99_us": 939,
+        "per_second": 2578,
+        "rows_per_second": 2578
+      },
+      "author_kind": {
+        "ops": 200,
+        "p50_us": 1085,
+        "p95_us": 1399,
+        "p99_us": 1529,
+        "per_second": 909,
+        "rows_per_second": 90937
+      },
+      "kind_since": {
+        "ops": 200,
+        "p50_us": 10252,
+        "p95_us": 18038,
+        "p99_us": 20480,
+        "per_second": 94,
+        "rows_per_second": 47051
+      },
+      "tag": {
+        "ops": 200,
+        "p50_us": 6706,
+        "p95_us": 7126,
+        "p99_us": 7498,
+        "per_second": 148,
+        "rows_per_second": 14885
+      },
+      "count": {
+        "ops": 50,
+        "p50_us": 7032,
+        "p95_us": 7900,
+        "p99_us": 10487,
+        "per_second": 139,
+        "rows_per_second": 2843387
+      }
+    },
+    "repeats": {
+      "create_many": {
+        "per_second": {
+          "median": 21,
+          "p10": 21,
+          "p90": 21
+        },
+        "rows_per_second": {
+          "median": 10688,
+          "p10": 10570,
+          "p90": 10698
+        },
+        "p50_us": {
+          "median": 43750,
+          "p10": 43616,
+          "p90": 44276
+        },
+        "p95_us": {
+          "median": 54754,
+          "p10": 54525,
+          "p90": 57348
+        },
+        "p99_us": {
+          "median": 116969,
+          "p10": 109455,
+          "p90": 118393
+        }
+      },
+      "create": {
+        "per_second": {
+          "median": 2237,
+          "p10": 461,
+          "p90": 2293
+        },
+        "rows_per_second": {
+          "median": 2237,
+          "p10": 461,
+          "p90": 2293
+        },
+        "p50_us": {
+          "median": 407,
+          "p10": 404,
+          "p90": 1234
+        },
+        "p95_us": {
+          "median": 667,
+          "p10": 664,
+          "p90": 5414
+        },
+        "p99_us": {
+          "median": 819,
+          "p10": 781,
+          "p90": 10034
+        }
+      },
+      "read_back": {
+        "per_second": {
+          "median": 106,
+          "p10": 84,
+          "p90": 107
+        },
+        "rows_per_second": {
+          "median": 5333902,
+          "p10": 4218341,
+          "p90": 5357334
+        },
+        "p50_us": {
+          "median": 9374,
+          "p10": 9333,
+          "p90": 11853
+        },
+        "p95_us": {
+          "median": 9374,
+          "p10": 9333,
+          "p90": 11853
+        },
+        "p99_us": {
+          "median": 9374,
+          "p10": 9333,
+          "p90": 11853
+        }
+      },
+      "by_id": {
+        "per_second": {
+          "median": 3877,
+          "p10": 2578,
+          "p90": 5424
+        },
+        "rows_per_second": {
+          "median": 3877,
+          "p10": 2578,
+          "p90": 5424
+        },
+        "p50_us": {
+          "median": 194,
+          "p10": 169,
+          "p90": 376
+        },
+        "p95_us": {
+          "median": 434,
+          "p10": 303,
+          "p90": 586
+        },
+        "p99_us": {
+          "median": 500,
+          "p10": 464,
+          "p90": 939
+        }
+      },
+      "author_kind": {
+        "per_second": {
+          "median": 1026,
+          "p10": 909,
+          "p90": 1035
+        },
+        "rows_per_second": {
+          "median": 102691,
+          "p10": 90937,
+          "p90": 103509
+        },
+        "p50_us": {
+          "median": 910,
+          "p10": 893,
+          "p90": 1085
+        },
+        "p95_us": {
+          "median": 1171,
+          "p10": 1170,
+          "p90": 1399
+        },
+        "p99_us": {
+          "median": 1199,
+          "p10": 1197,
+          "p90": 1529
+        }
+      },
+      "kind_since": {
+        "per_second": {
+          "median": 96,
+          "p10": 94,
+          "p90": 96
+        },
+        "rows_per_second": {
+          "median": 48185,
+          "p10": 47051,
+          "p90": 48255
+        },
+        "p50_us": {
+          "median": 10252,
+          "p10": 10175,
+          "p90": 10263
+        },
+        "p95_us": {
+          "median": 17503,
+          "p10": 17405,
+          "p90": 18038
+        },
+        "p99_us": {
+          "median": 19087,
+          "p10": 18969,
+          "p90": 20480
+        }
+      },
+      "tag": {
+        "per_second": {
+          "median": 153,
+          "p10": 148,
+          "p90": 163
+        },
+        "rows_per_second": {
+          "median": 15337,
+          "p10": 14885,
+          "p90": 16374
+        },
+        "p50_us": {
+          "median": 6503,
+          "p10": 5915,
+          "p90": 6706
+        },
+        "p95_us": {
+          "median": 6963,
+          "p10": 6957,
+          "p90": 7126
+        },
+        "p99_us": {
+          "median": 7977,
+          "p10": 7498,
+          "p90": 8046
+        }
+      },
+      "count": {
+        "per_second": {
+          "median": 140,
+          "p10": 139,
+          "p90": 140
+        },
+        "rows_per_second": {
+          "median": 2856646,
+          "p10": 2843387,
+          "p90": 2863382
+        },
+        "p50_us": {
+          "median": 7037,
+          "p10": 7032,
+          "p90": 7157
+        },
+        "p95_us": {
+          "median": 7900,
+          "p10": 7612,
+          "p90": 7939
+        },
+        "p99_us": {
+          "median": 9497,
+          "p10": 8057,
+          "p90": 10487
+        }
+      }
+    }
+  }
+}

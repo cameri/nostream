@@ -99,7 +99,7 @@ pub struct EventRecord {
     pub row_id: Option<String>,
     /// The seven wire fields (`nostream_core::Event`), unchanged.
     pub event: nostream_core::Event,
-    /// `events.first_seen` (DB default `now()`); `None` on a write.
+    /// `events.first_seen`, stamped from the store's injected clock on insert; `None` on a write.
     pub first_seen: Option<DateTime<Utc>>,
     /// `events.deleted_at`; soft-delete state, `None` on a write.
     pub deleted_at: Option<DateTime<Utc>>,

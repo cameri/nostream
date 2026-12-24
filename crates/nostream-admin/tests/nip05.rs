@@ -6,6 +6,8 @@
 //! | `the_console_lists_the_stored_records` | a stored record is a listed row, newest check first |
 //! | `a_mismatched_reverification_unverifies_the_record` | a definitive failure unverifies the saved row instead of leaving it verified |
 //! | `an_errored_reverification_keeps_the_verified_row` | a transient failure keeps the previous verification and only counts the failure |
+//! | `an_out_of_range_clock_reverification_refuses_and_keeps_the_row` | an unrepresentable clock refuses both rows unchanged |
+//! | `an_in_range_clock_reverification_stamps_the_row` | a representable clock, including zero, verifies and stamps the row |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -21,6 +23,7 @@ use nostream_core::Pubkey;
 use nostream_core::error::CoreError;
 use nostream_core::nip05::{FetchOutcome, Nip05Fetch};
 use nostream_storage::repositories::Nip05Verification;
+use nostream_storage::testing::InMemoryNip05Repository;
 
 /// A fetch seam with one scripted answer, so a verification outcome is chosen by the case.
 struct ScriptedFetch {
@@ -181,6 +184,100 @@ async fn a_mismatched_reverification_unverifies_the_record() {
         at(NOW_MS),
         "the check time moves with the outcome"
     );
+}
+
+#[tokio::test]
+async fn an_out_of_range_clock_reverification_refuses_and_keeps_the_row() {
+    let verified_pubkey = "03".repeat(32);
+    let unverified_pubkey = "04".repeat(32);
+    let mut fixture = Fixture::default().with("nip05.mode", serde_json::json!("enabled"));
+    fixture.now_ms = u64::MAX;
+    fixture.nip05 = Some(InMemoryNip05Repository::new());
+    fixture.fetch = Some(Arc::new(ScriptedFetch {
+        status: 200,
+        body: format!(r#"{{"names":{{"bob":"{}"}}}}"#, "03".repeat(32)),
+    }));
+    let server = TestServer::start_with(fixture).await;
+    let cookie = server.login().await;
+
+    let verified = record(&verified_pubkey, "bob@example.com", true, at(NOW_MS));
+    let unverified = record(&unverified_pubkey, "bob@example.com", false, at(NOW_MS));
+    seed(&server, &verified).await;
+    seed(&server, &unverified).await;
+
+    for preserved in [&verified, &unverified] {
+        let response = server
+            .send_json(
+                "POST",
+                &format!(
+                    "/admin/ops/nip05-verifications/{}/reverify",
+                    preserved.pubkey
+                ),
+                &cookie,
+                serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(response.status, 502, "{}", response.text());
+        assert_eq!(
+            response.json(),
+            serde_json::json!({ "error": "Re-verification failed" })
+        );
+        let saved = stored(&server, &preserved.pubkey).await;
+        assert_eq!(
+            &saved, preserved,
+            "the out-of-range refusal leaves the row unchanged"
+        );
+    }
+
+    let saved_fresh = stored(&server, &verified.pubkey).await;
+    assert!(
+        !nostream_admin::utils::nip05::is_stale(&saved_fresh, 604_800_000, NOW_MS),
+        "the preserved freshness evidence stays fresh at ordinary time"
+    );
+}
+
+#[tokio::test]
+async fn an_in_range_clock_reverification_stamps_the_row() {
+    let pubkey = "03".repeat(32);
+    for now_ms in [NOW_MS, 0] {
+        let mut fixture = Fixture::default().with("nip05.mode", serde_json::json!("enabled"));
+        fixture.now_ms = now_ms;
+        fixture.nip05 = Some(InMemoryNip05Repository::new());
+        fixture.fetch = Some(Arc::new(ScriptedFetch {
+            status: 200,
+            body: format!(r#"{{"names":{{"bob":"{}"}}}}"#, "03".repeat(32)),
+        }));
+        let server = TestServer::start_with(fixture).await;
+        let cookie = server.login().await;
+        let seeded = record(&pubkey, "bob@example.com", true, at(NOW_MS));
+        seed(&server, &seeded).await;
+
+        let response = server
+            .send_json(
+                "POST",
+                &format!("/admin/ops/nip05-verifications/{pubkey}/reverify"),
+                &cookie,
+                serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(response.status, 200, "now_ms={now_ms}: {}", response.text());
+        let verification = &response.json()["verification"];
+        assert_eq!(verification["isVerified"], true);
+        assert_eq!(verification["failureCount"], 0);
+        assert_eq!(verification["stale"], false);
+        let stamped = at(now_ms).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        assert_eq!(
+            verification["lastVerifiedAt"].as_str(),
+            Some(stamped.as_str())
+        );
+
+        let saved = stored(&server, &seeded.pubkey).await;
+        assert!(saved.is_verified);
+        assert_eq!(saved.last_verified_at, Some(at(now_ms)));
+        assert_eq!(saved.last_checked_at, at(now_ms));
+        assert_eq!(saved.updated_at, at(now_ms));
+        assert_eq!(saved.failure_count, 0);
+    }
 }
 
 #[tokio::test]

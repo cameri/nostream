@@ -5,8 +5,17 @@
 
 mod common;
 
-use common::TestServer;
+use common::{Fixture, TestServer};
 use serde_json::json;
+
+fn settings_named(name: &str) -> serde_yaml::Value {
+    nostream_config::path::set_by_path(
+        &common::base_settings(),
+        "info.name",
+        serde_yaml::Value::String(name.to_owned()),
+    )
+    .expect("the base settings carry info.name")
+}
 
 fn audit_lines(server: &TestServer) -> Vec<String> {
     let path = server.config_dir.join("settings-audit.jsonl");
@@ -453,6 +462,112 @@ async fn a_settings_patch_is_refused_when_the_value_does_not_fit_the_typed_schem
         outbox_rows(&server).await.is_empty(),
         "a refused write queues no settings.changed row"
     );
+}
+
+#[tokio::test]
+async fn out_of_range_clock_restores_keep_distinct_backups() {
+    let server = TestServer::start_with(Fixture {
+        now_ms: u64::MAX,
+        ..Fixture::default()
+    })
+    .await;
+    let cookie = server.login().await;
+
+    let source = "settings.2026-12-01T00-00-00-000Z.yaml";
+    let backups = server.config_dir.join("backups");
+    std::fs::create_dir_all(&backups).expect("the backups directory");
+    std::fs::write(
+        backups.join(source),
+        serde_yaml::to_string(&settings_named("Original")).expect("the source yaml"),
+    )
+    .expect("the source backup");
+
+    let first = server
+        .send_json(
+            "POST",
+            "/admin/settings/restore",
+            &cookie,
+            json!({ "filename": source }),
+        )
+        .await;
+    assert_eq!(first.status, 200, "{}", first.text());
+    assert_eq!(first.json(), json!({ "ok": true, "filename": source }));
+
+    std::fs::write(
+        server.config_dir.join("settings.yaml"),
+        serde_yaml::to_string(&settings_named("BeforeSecond")).expect("the displaced yaml"),
+    )
+    .expect("the displaced settings");
+
+    let second = server
+        .send_json(
+            "POST",
+            "/admin/settings/restore",
+            &cookie,
+            json!({ "filename": source }),
+        )
+        .await;
+    assert_eq!(second.status, 200, "{}", second.text());
+    assert_eq!(second.json(), json!({ "ok": true, "filename": source }));
+
+    let expected_names = vec![
+        "settings.1970-01-01T00-00-00-000Z.yaml".to_owned(),
+        "settings.1970-01-01T00-00-00-001Z.yaml".to_owned(),
+        source.to_owned(),
+    ];
+    assert_eq!(backup_names(&server), expected_names);
+    for name in &expected_names {
+        assert!(
+            nostream_config::store::is_backup_filename(name),
+            "a valid backup filename: {name}"
+        );
+    }
+
+    let backup_named = |name: &str| -> serde_yaml::Value {
+        let raw = std::fs::read_to_string(backups.join(name)).expect("the backup file");
+        serde_yaml::from_str(&raw).expect("the backup yaml")
+    };
+    assert_eq!(
+        backup_named("settings.1970-01-01T00-00-00-000Z.yaml")["info"]["name"].as_str(),
+        Some("Example"),
+        "the first restore keeps the settings it displaced"
+    );
+    assert_eq!(
+        backup_named("settings.1970-01-01T00-00-00-001Z.yaml")["info"]["name"].as_str(),
+        Some("BeforeSecond"),
+        "the second restore keeps the settings it displaced"
+    );
+    assert_eq!(
+        backup_named(source)["info"]["name"].as_str(),
+        Some("Original"),
+        "the source backup is untouched"
+    );
+
+    let settings_raw =
+        std::fs::read_to_string(server.config_dir.join("settings.yaml")).expect("the settings");
+    let settings: serde_yaml::Value =
+        serde_yaml::from_str(&settings_raw).expect("the settings yaml");
+    assert_eq!(
+        settings["info"]["name"].as_str(),
+        Some("Original"),
+        "the restored document is the source backup"
+    );
+
+    let listed = server.get_with("/admin/settings/backups", &cookie).await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let mut listed_names: Vec<String> = listed.json()["backups"]
+        .as_array()
+        .expect("the backups list")
+        .iter()
+        .map(|backup| {
+            backup["filename"]
+                .as_str()
+                .expect("a backup filename")
+                .to_owned()
+        })
+        .collect();
+    listed_names.sort();
+    assert_eq!(listed_names, expected_names);
 }
 
 #[tokio::test]

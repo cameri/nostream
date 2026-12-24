@@ -22,19 +22,19 @@ use crate::repositories::{
 
 impl EventRepository for PostgresBackend {
     fn create<'a>(&'a self, record: &'a EventRecord) -> StorageFuture<'a, u64> {
-        Box::pin(async move { events::create(&self.master, record).await })
+        Box::pin(async move { events::create(&self.master, record, self.now()).await })
     }
 
     fn create_many<'a>(&'a self, records: &'a [EventRecord]) -> StorageFuture<'a, u64> {
-        Box::pin(async move { events::create_many(&self.master, records).await })
+        Box::pin(async move { events::create_many(&self.master, records, self.now()).await })
     }
 
     fn upsert<'a>(&'a self, record: &'a EventRecord) -> StorageFuture<'a, u64> {
-        Box::pin(async move { events::upsert(&self.master, record).await })
+        Box::pin(async move { events::upsert(&self.master, record, self.now()).await })
     }
 
     fn upsert_many<'a>(&'a self, records: &'a [EventRecord]) -> StorageFuture<'a, u64> {
-        Box::pin(async move { events::upsert_many(&self.master, records).await })
+        Box::pin(async move { events::upsert_many(&self.master, records, self.now()).await })
     }
 
     fn find_by_filters<'a>(
@@ -81,7 +81,9 @@ impl EventRepository for PostgresBackend {
         pubkey: &'a Pubkey,
         ids: &'a [EventId],
     ) -> StorageFuture<'a, u64> {
-        Box::pin(async move { events::delete_by_pubkey_and_ids(&self.master, pubkey, ids).await })
+        Box::pin(async move {
+            events::delete_by_pubkey_and_ids(&self.master, pubkey, ids, self.now()).await
+        })
     }
 
     /// Postgres answers a search filter with `to_tsvector(@@) plainto_tsquery` when NIP-50 is
@@ -118,7 +120,8 @@ impl EventRepository for PostgresBackend {
         not_after: i64,
     ) -> StorageFuture<'a, u64> {
         Box::pin(async move {
-            events::delete_by_addresses(&self.master, pubkey, addresses, not_after).await
+            events::delete_by_addresses(&self.master, pubkey, addresses, not_after, self.now())
+                .await
         })
     }
 
@@ -128,7 +131,8 @@ impl EventRepository for PostgresBackend {
         excluded_kinds: &'a [Kind],
     ) -> StorageFuture<'a, u64> {
         Box::pin(async move {
-            events::delete_by_pubkey_except_kinds(&self.master, pubkey, excluded_kinds).await
+            events::delete_by_pubkey_except_kinds(&self.master, pubkey, excluded_kinds, self.now())
+                .await
         })
     }
 
@@ -525,7 +529,9 @@ impl NotificationOutboxRepository for PostgresBackend {
     }
 
     fn claim_batch<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<OutboxMessage>> {
-        Box::pin(async move { notifications::claim_batch(&self.master, limit, self.now()).await })
+        Box::pin(async move {
+            notifications::claim_batch(&self.master, limit, self.clock.as_ref()).await
+        })
     }
 
     fn mark_delivered<'a>(&'a self, id: &'a str) -> StorageFuture<'a, ()> {
@@ -814,8 +820,8 @@ impl NotificationOutboxRepository for PostgresTransaction {
 
     fn claim_batch<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<OutboxMessage>> {
         Box::pin(async move {
-            let now = self.now();
             with_transaction!(self, |transaction| {
+                let now = self.now();
                 notifications::claim_batch_in(transaction, limit, now).await
             })
         })
@@ -863,5 +869,62 @@ impl NotificationOutboxRepository for PostgresTransaction {
                 notifications::delete_terminal_older_than(&mut **transaction, cutoff).await
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use nostream_core::Clock;
+
+    use super::PostgresBackend;
+    use crate::repositories::NotificationOutboxRepository;
+
+    #[derive(Debug)]
+    struct CountingClock {
+        now_ms: u64,
+        reads: AtomicU64,
+    }
+
+    impl CountingClock {
+        fn new(now_ms: u64) -> Self {
+            Self {
+                now_ms,
+                reads: AtomicU64::new(0),
+            }
+        }
+
+        fn reads(&self) -> u64 {
+            self.reads.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Clock for CountingClock {
+        fn now_ms(&self) -> u64 {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.now_ms
+        }
+    }
+
+    #[tokio::test]
+    async fn claim_batch_samples_the_clock_only_after_pool_acquisition() {
+        let clock = Arc::new(CountingClock::new(1_700_000_000_000));
+        let backend =
+            PostgresBackend::connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nostream")
+                .expect("the lazy backend builds")
+                .with_clock(clock.clone());
+        backend.master().close().await;
+
+        let result = NotificationOutboxRepository::claim_batch(&backend, 10).await;
+        assert!(result.is_err(), "a closed pool fails the claim: {result:?}");
+        assert_eq!(
+            clock.reads(),
+            0,
+            "a failed acquisition must not read the clock"
+        );
     }
 }

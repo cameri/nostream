@@ -158,13 +158,15 @@ carrying `\`, `"`, or control escapes; changing that trigger is out of scope her
 
 ## Batching — the bind limit, and its partial-commit window
 
-`create_many`/`upsert_many` split their input at PostgreSQL's 65 535-bind limit
-(7 281 rows at nine binds each, 6 553 at ten — an upsert row's `deleted_at` is the literal
-NULL, so it costs no parameter), so up to one batch is the capture's single statement. Above one batch, a mid-batch error returns `Err` after the earlier
-batches committed: the rows already written stay written. The capture's single statement
-would instead fail wholesale (or, past the same limit, be swallowed into `0` by its
-`catch`). Callers that need all-or-nothing semantics for more than one batch must own a
-transaction.
+`create_many`/`upsert_many` split their input at PostgreSQL's 65 535-bind limit:
+a `create` row binds ten values (including `first_seen`) and chunks at 6 553 rows
+(65 530 parameters); an `upsert` row binds eleven values (including `first_seen` and
+`event_deduplication`; `deleted_at` is the literal NULL, so it costs no parameter) and
+chunks at 5 957 rows (65 527 parameters). Up to one batch is the capture's single
+statement. Above one batch, a mid-batch error returns `Err` after the earlier batches
+committed: the rows already written stay written. The capture's single statement would
+instead fail wholesale (or, past the same limit, be swallowed into `0` by its `catch`).
+Callers that need all-or-nothing semantics for more than one batch must own a transaction.
 
 ## Backend coupling — sqlx behind a feature
 
