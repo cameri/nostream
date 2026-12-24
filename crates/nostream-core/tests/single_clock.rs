@@ -7,6 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,15 +21,6 @@ const EXCLUDED: [&str; 4] = [
 
 fn is_ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
 }
 
 fn skip_block_comment(bytes: &[u8], mut index: usize) -> usize {
@@ -131,6 +123,21 @@ fn raw_string_end(bytes: &[u8], index: usize) -> Option<usize> {
     Some(bytes.len())
 }
 
+fn skip_string(bytes: &[u8], index: usize) -> usize {
+    let mut index = index + 1;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            index += 2;
+            continue;
+        }
+        if bytes[index] == b'"' {
+            return index + 1;
+        }
+        index += 1;
+    }
+    bytes.len()
+}
+
 fn char_literal_end(bytes: &[u8], index: usize) -> Option<usize> {
     let next = *bytes.get(index + 1)?;
     if next == b'\\' {
@@ -172,18 +179,7 @@ fn find_matching_brace(bytes: &[u8], open: usize) -> usize {
             continue;
         }
         if bytes[index] == b'"' {
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == b'\\' {
-                    index += 2;
-                    continue;
-                }
-                if bytes[index] == b'"' {
-                    index += 1;
-                    break;
-                }
-                index += 1;
-            }
+            index = skip_string(bytes, index);
             continue;
         }
         if bytes[index] == b'\''
@@ -211,15 +207,43 @@ fn find_matching_brace(bytes: &[u8], open: usize) -> usize {
 fn cfg_test_module_ranges(bytes: &[u8]) -> Vec<(usize, usize)> {
     let needle = b"#[cfg(test)]";
     let mut ranges = Vec::new();
-    let mut search_from = 0usize;
-    while let Some(offset) = find_bytes(&bytes[search_from..], needle) {
-        let start = search_from + offset;
-        let mut index = skip_ws_and_comments(bytes, start + needle.len());
-        while bytes[index..].starts_with(b"#[") {
-            index = skip_ws_and_comments(bytes, skip_attribute(bytes, index));
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"//") {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
         }
-        if bytes[index..].starts_with(b"pub") {
-            let mut after_pub = skip_ws_and_comments(bytes, index + 3);
+        if bytes[index..].starts_with(b"/*") {
+            index = skip_block_comment(bytes, index);
+            continue;
+        }
+        if let Some(end) = raw_string_end(bytes, index) {
+            index = end;
+            continue;
+        }
+        if bytes[index] == b'"' {
+            index = skip_string(bytes, index);
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(end) = char_literal_end(bytes, index)
+        {
+            index = end;
+            continue;
+        }
+        if !bytes[index..].starts_with(needle) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut cursor = skip_ws_and_comments(bytes, start + needle.len());
+        while bytes[cursor..].starts_with(b"#[") {
+            cursor = skip_ws_and_comments(bytes, skip_attribute(bytes, cursor));
+        }
+        if bytes[cursor..].starts_with(b"pub") {
+            let mut after_pub = skip_ws_and_comments(bytes, cursor + 3);
             if bytes.get(after_pub) == Some(&b'(') {
                 let mut depth = 1usize;
                 after_pub += 1;
@@ -233,12 +257,12 @@ fn cfg_test_module_ranges(bytes: &[u8]) -> Vec<(usize, usize)> {
                 }
                 after_pub = skip_ws_and_comments(bytes, after_pub);
             }
-            index = after_pub;
+            cursor = after_pub;
         }
-        let is_mod = bytes[index..].starts_with(b"mod")
-            && bytes.get(index + 3).is_none_or(|byte| !is_ident(*byte));
+        let is_mod = bytes[cursor..].starts_with(b"mod")
+            && bytes.get(cursor + 3).is_none_or(|byte| !is_ident(*byte));
         if is_mod {
-            let mut cursor = skip_ws_and_comments(bytes, index + 3);
+            let mut cursor = skip_ws_and_comments(bytes, cursor + 3);
             while cursor < bytes.len() && is_ident(bytes[cursor]) {
                 cursor += 1;
             }
@@ -246,11 +270,11 @@ fn cfg_test_module_ranges(bytes: &[u8]) -> Vec<(usize, usize)> {
             if bytes.get(cursor) == Some(&b'{') {
                 let end = find_matching_brace(bytes, cursor);
                 ranges.push((start, end));
-                search_from = end;
+                index = end;
                 continue;
             }
         }
-        search_from = start + 1;
+        index = start + 1;
     }
     ranges
 }
@@ -273,16 +297,257 @@ fn production_text(source: &str) -> String {
     String::from_utf8(masked).expect("masking test modules keeps valid UTF-8")
 }
 
-fn scan_source(source: &str) -> Vec<(usize, &'static str)> {
-    let production = production_text(source);
-    let mut hits = Vec::new();
-    for (index, line) in production.lines().enumerate() {
-        for needle in NEEDLES {
-            if line.contains(needle) {
-                hits.push((index + 1, needle));
+fn canonical_clock_needle(name: &str) -> Option<&'static str> {
+    NEEDLES
+        .iter()
+        .copied()
+        .find(|needle| needle.strip_suffix("::now") == Some(name))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenKind<'a> {
+    Ident(&'a str),
+    PathSep,
+    Other(u8),
+}
+
+#[derive(Clone, Copy)]
+struct Token<'a> {
+    kind: TokenKind<'a>,
+    start: usize,
+}
+
+fn tokenize(bytes: &[u8]) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index].is_ascii_whitespace() {
+            index += 1;
+            continue;
+        }
+        if bytes[index..].starts_with(b"//") {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
             }
+            continue;
+        }
+        if bytes[index..].starts_with(b"/*") {
+            index = skip_block_comment(bytes, index);
+            continue;
+        }
+        if let Some(end) = raw_string_end(bytes, index) {
+            index = end;
+            continue;
+        }
+        if bytes[index] == b'"' {
+            index = skip_string(bytes, index);
+            continue;
+        }
+        if bytes[index] == b'\''
+            && let Some(end) = char_literal_end(bytes, index)
+        {
+            index = end;
+            continue;
+        }
+        if bytes[index..].starts_with(b"::") {
+            tokens.push(Token {
+                kind: TokenKind::PathSep,
+                start: index,
+            });
+            index += 2;
+            continue;
+        }
+        if is_ident(bytes[index]) {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && is_ident(bytes[index]) {
+                index += 1;
+            }
+            let name =
+                std::str::from_utf8(&bytes[start..index]).expect("identifier bytes are ASCII");
+            tokens.push(Token {
+                kind: TokenKind::Ident(name),
+                start,
+            });
+            continue;
+        }
+        tokens.push(Token {
+            kind: TokenKind::Other(bytes[index]),
+            start: index,
+        });
+        index += 1;
+    }
+    tokens
+}
+
+fn skip_to_semicolon(tokens: &[Token<'_>], mut index: usize) -> usize {
+    while index < tokens.len() {
+        if tokens[index].kind == TokenKind::Other(b';') {
+            return index + 1;
+        }
+        index += 1;
+    }
+    index
+}
+
+// shortcut: flat braced alias groups only, upgrade when nested groups or globs must resolve aliases.
+fn parse_use_group(
+    tokens: &[Token<'_>],
+    mut index: usize,
+    aliases: &mut HashMap<String, &'static str>,
+) -> usize {
+    let mut depth = 1usize;
+    while index < tokens.len() {
+        match tokens[index].kind {
+            TokenKind::Other(b'{') => {
+                depth += 1;
+                index += 1;
+                continue;
+            }
+            TokenKind::Other(b'}') => {
+                depth -= 1;
+                index += 1;
+                if depth == 0 {
+                    return index;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if depth == 1
+            && let TokenKind::Ident(segment) = tokens[index].kind
+            && let Some(Token {
+                kind: TokenKind::Ident("as"),
+                ..
+            }) = tokens.get(index + 1)
+            && let Some(Token {
+                kind: TokenKind::Ident(alias),
+                ..
+            }) = tokens.get(index + 2)
+        {
+            if let Some(needle) = canonical_clock_needle(segment) {
+                aliases.insert((*alias).to_owned(), needle);
+            }
+            index += 3;
+            continue;
+        }
+        index += 1;
+    }
+    index
+}
+
+fn parse_use_item(
+    tokens: &[Token<'_>],
+    mut index: usize,
+    aliases: &mut HashMap<String, &'static str>,
+) -> usize {
+    if matches!(
+        tokens.get(index).map(|token| token.kind),
+        Some(TokenKind::PathSep)
+    ) {
+        index += 1;
+    }
+    loop {
+        let Some(token) = tokens.get(index) else {
+            return index;
+        };
+        let TokenKind::Ident(segment) = token.kind else {
+            return skip_to_semicolon(tokens, index);
+        };
+        index += 1;
+        match tokens.get(index).map(|token| token.kind) {
+            Some(TokenKind::PathSep) => {
+                index += 1;
+                if matches!(
+                    tokens.get(index).map(|token| token.kind),
+                    Some(TokenKind::Other(b'{'))
+                ) {
+                    index = parse_use_group(tokens, index + 1, aliases);
+                    return skip_to_semicolon(tokens, index);
+                }
+            }
+            Some(TokenKind::Ident("as")) => {
+                index += 1;
+                if let Some(Token {
+                    kind: TokenKind::Ident(alias),
+                    ..
+                }) = tokens.get(index)
+                {
+                    if let Some(needle) = canonical_clock_needle(segment) {
+                        aliases.insert((*alias).to_owned(), needle);
+                    }
+                    index += 1;
+                }
+                return skip_to_semicolon(tokens, index);
+            }
+            _ => return skip_to_semicolon(tokens, index),
         }
     }
+}
+
+fn collect_aliases(tokens: &[Token<'_>]) -> HashMap<String, &'static str> {
+    let mut aliases = HashMap::new();
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if let TokenKind::Ident("use") = tokens[index].kind {
+            index = parse_use_item(tokens, index + 1, &mut aliases);
+        } else {
+            index += 1;
+        }
+    }
+    aliases
+}
+
+fn scan_source(source: &str) -> Vec<(usize, &'static str)> {
+    let production = production_text(source);
+    let bytes = production.as_bytes();
+    let tokens = tokenize(bytes);
+    let aliases = collect_aliases(&tokens);
+    let mut hits: Vec<(usize, &'static str)> = Vec::new();
+    for index in 0..tokens.len() {
+        let Token {
+            kind: TokenKind::Ident(name),
+            ..
+        } = tokens[index]
+        else {
+            continue;
+        };
+        let Some(needle) = aliases
+            .get(name)
+            .copied()
+            .or_else(|| canonical_clock_needle(name))
+        else {
+            continue;
+        };
+        if !matches!(
+            tokens.get(index + 1).map(|token| token.kind),
+            Some(TokenKind::PathSep)
+        ) {
+            continue;
+        }
+        let Some(Token {
+            kind: TokenKind::Ident("now"),
+            start,
+        }) = tokens.get(index + 2)
+        else {
+            continue;
+        };
+        let line = 1 + bytes[..*start]
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count();
+        let hit = (line, needle);
+        if !hits.contains(&hit) {
+            hits.push(hit);
+        }
+    }
+    hits.sort_by_key(|(line, needle)| {
+        let order = NEEDLES
+            .iter()
+            .position(|candidate| candidate == needle)
+            .unwrap_or(NEEDLES.len());
+        (*line, order)
+    });
     hits
 }
 
@@ -299,6 +564,118 @@ fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
             files.push(path);
         }
     }
+}
+
+fn assert_scan(source: &str, expected: &[(usize, &'static str)]) {
+    assert_eq!(
+        scan_source(source).as_slice(),
+        expected,
+        "unexpected clock hits for {source:?}"
+    );
+}
+
+#[test]
+fn aliased_clock_calls_report_canonical_needles() {
+    assert_scan(
+        "use std::time::SystemTime as WallTime;\nfn probe() { let _ = WallTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "use chrono::Utc as Moment;\nfn probe() { let _ = Moment::now(); }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
+        "use chrono::Local as ClockLocal;\nfn probe() { let _ = ClockLocal::now(); }",
+        &[(2, "Local::now")],
+    );
+    assert_scan(
+        "use std::time::{SystemTime as WallTime};\nfn probe() { let _ = WallTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "pub(crate) use std::time::SystemTime as WallTime;\nfn probe() { let _ = WallTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "pub use chrono::{Utc as Moment, Local as ClockLocal};\nfn probe() { let _ = Moment::now(); let _ = ClockLocal::now(); }",
+        &[(2, "Utc::now"), (2, "Local::now")],
+    );
+    assert_scan(
+        "use std::time::SystemTime as WallTime;\nfn p() { let _ = WallTime::now(); let _ = chrono::Utc::now(); }",
+        &[(2, "Utc::now"), (2, "SystemTime::now")],
+    );
+    assert_scan(
+        "use chrono::Utc as Moment;\nfn p() { let _ = Moment::now(); let _ = Moment::now(); }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
+        "use std::time::SystemTime as WallTime;\n#[cfg(test)]\nmod tests { fn t() { let _ = WallTime::now(); } }\nfn after() { let _ = WallTime::now(); }",
+        &[(4, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn whitespace_split_clock_calls_report_the_now_line() {
+    assert_scan(
+        "fn probe() { let _ = chrono::Utc\n::now(); }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
+        "fn probe() { let _ = std::time::SystemTime\n    ::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan("fn probe() { let _ = Utc :: now(); }", &[(1, "Utc::now")]);
+    assert_scan(
+        "fn probe() { let _ = chrono::Utc\n::now(); }\nfn qualified() { let _ = std::time::SystemTime::now(); }",
+        &[(2, "Utc::now"), (3, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn commented_or_quoted_cfg_test_markers_do_not_mask_production() {
+    assert_scan(
+        "// #[cfg(test)]\nmod production { fn stamp() { let _ = chrono::Utc::now(); } }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
+        "const S: &str = r#\"#[cfg(test)] mod fake {\"#;\nfn production() { let _ = chrono::Utc::now(); }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
+        "/* #[cfg(test)] */\nmod production { fn stamp() { let _ = chrono::Utc::now(); } }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
+        "const S: &str = \"#[cfg(test)]\";\nfn production() { let _ = chrono::Utc::now(); }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
+        "// #[cfg(test)]\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = chrono::Utc::now(); }\n}\nfn production() { let _ = std::time::SystemTime::now(); }",
+        &[(6, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn clock_looking_non_code_and_non_call_identifiers_do_not_hit() {
+    assert_scan("// Utc::now\nfn p() {}", &[]);
+    assert_scan("fn p() { let _ = \"Utc::now\"; }", &[]);
+    assert_scan("fn p() { let _ = r#\"Utc::now\"#; }", &[]);
+    assert_scan("fn p() { let _ = Utc::now_ms(); }", &[]);
+    assert_scan("fn p() { let _ = FooUtc::now(); }", &[]);
+    assert_scan(
+        "// use std::time::SystemTime as WallTime;\nfn p() { let _ = WallTime::now(); }",
+        &[],
+    );
+    assert_scan(
+        "fn p() { let _ = \"use std::time::SystemTime as WallTime;\"; let _ = WallTime::now(); }",
+        &[],
+    );
+    assert_scan("fn p() { /* Utc::now */ }", &[]);
+    assert_scan("fn p() { /* /* Utc::now */ */ }", &[]);
+    assert_scan(
+        "fn p() { let _ = '\"'; let _ = Utc::now(); }",
+        &[(1, "Utc::now")],
+    );
 }
 
 #[test]
