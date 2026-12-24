@@ -466,6 +466,7 @@ impl DvmOrchestrator {
         let job_id = job.id;
 
         let Some(record) = record else {
+            self.retry_retained().await;
             self.fail_job(&job_id, "source event not found", false)
                 .await;
             self.claimed
@@ -509,6 +510,7 @@ impl DvmOrchestrator {
 
         if !self.send_line(&message.to_string()).await {
             timer.abort();
+            self.retry_retained().await;
             self.fail_job(&job_id, "unable to send job to worker process", false)
                 .await;
             self.pending
@@ -991,6 +993,7 @@ mod tests {
     use nostream_core::event::{Event, EventId, Kind, Pubkey};
     use nostream_core::lifecycle::ShutdownState;
     use nostream_core::relay_key::RelayKeySource;
+    use nostream_storage::StorageError;
     use nostream_storage::repositories::{
         DvmJob, DvmJobRepository, DvmJobStatus, DvmJobUpdate, EventRepository, FieldUpdate,
         StorageFuture,
@@ -1030,6 +1033,15 @@ mod tests {
         dvm_jobs: Arc<dyn DvmJobRepository>,
         script: &str,
     ) -> Arc<DvmOrchestrator> {
+        orchestrator_over_with_timeout(events, dvm_jobs, script, None)
+    }
+
+    fn orchestrator_over_with_timeout(
+        events: Arc<dyn EventRepository>,
+        dvm_jobs: Arc<dyn DvmJobRepository>,
+        script: &str,
+        write_timeout: Option<Duration>,
+    ) -> Arc<DvmOrchestrator> {
         let stores = Arc::new(ServiceStores {
             events,
             users: InMemoryUserRepository::new(),
@@ -1048,8 +1060,7 @@ mod tests {
             kinds: None,
             timeout: Duration::from_millis(5_000),
         };
-
-        Arc::new(DvmOrchestrator::new(
+        let mut orchestrator = DvmOrchestrator::new(
             Arc::new(testing::settings()),
             stores,
             Arc::new(RelayKeySource::from_values(Some("01".repeat(32)), None)),
@@ -1057,7 +1068,12 @@ mod tests {
             hub,
             config,
             Duration::from_millis(25),
-        ))
+        );
+        if let Some(write_timeout) = write_timeout {
+            orchestrator = orchestrator.with_write_timeout(write_timeout);
+        }
+
+        Arc::new(orchestrator)
     }
 
     fn build_test_orchestrator(
@@ -1203,6 +1219,8 @@ mod tests {
         inner: Arc<InMemoryDvmJobRepository>,
         assign_calls: Mutex<Vec<EventId>>,
         refused: Mutex<HashSet<EventId>>,
+        fail_next_cleanup: Mutex<bool>,
+        claimable_override: Mutex<Option<Vec<DvmJob>>>,
     }
 
     impl CountingJobs {
@@ -1211,6 +1229,8 @@ mod tests {
                 inner,
                 assign_calls: Mutex::new(Vec::new()),
                 refused: Mutex::new(HashSet::new()),
+                fail_next_cleanup: Mutex::new(false),
+                claimable_override: Mutex::new(None),
             })
         }
 
@@ -1226,6 +1246,20 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone()
+        }
+
+        fn fail_next_cleanup_write(&self) {
+            *self
+                .fail_next_cleanup
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        }
+
+        fn return_claimable(&self, candidates: Vec<DvmJob>) {
+            *self
+                .claimable_override
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(candidates);
         }
     }
 
@@ -1276,7 +1310,21 @@ mod tests {
             &'a self,
             update: &'a DvmJobUpdate,
         ) -> StorageFuture<'a, Option<DvmJob>> {
-            self.inner.update_status_if_pending(update)
+            Box::pin(async move {
+                let fail = {
+                    let mut fail = self
+                        .fail_next_cleanup
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    std::mem::replace(&mut *fail, false)
+                };
+                if fail {
+                    return Err(StorageError::InvalidArgument {
+                        message: "test: cleanup write failed",
+                    });
+                }
+                self.inner.update_status_if_pending(update).await
+            })
         }
 
         fn find_pending_jobs<'a>(
@@ -1292,7 +1340,17 @@ mod tests {
             limit: u64,
             kinds: Option<&'a [Kind]>,
         ) -> StorageFuture<'a, Vec<DvmJob>> {
-            self.inner.find_claimable_jobs(limit, kinds)
+            Box::pin(async move {
+                let override_candidates = self
+                    .claimable_override
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                if let Some(candidates) = override_candidates {
+                    return Ok(candidates);
+                }
+                self.inner.find_claimable_jobs(limit, kinds).await
+            })
         }
     }
 
@@ -1789,5 +1847,192 @@ mod tests {
             "dispatch never calls the shared pending query"
         );
         orchestrator.kill_worker().await;
+    }
+
+    #[tokio::test]
+    async fn dispatch_source_missing_retries_retained_failures() {
+        let retained_event = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "retained");
+        let mut retained_job = job_for(&retained_event);
+        retained_job.status = DvmJobStatus::PickedUp;
+        retained_job.worker_index = Some(0);
+        retained_job.picked_up_at = Some(chrono::Utc::now());
+        let request = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+        let job = job_for(&request);
+        let inner = InMemoryDvmJobRepository::new();
+        inner.set_jobs(vec![retained_job.clone(), job.clone()]);
+        let jobs = CountingJobs::new(Arc::clone(&inner));
+        jobs.fail_next_cleanup_write();
+        let events = InMemoryEventRepository::with_events(Vec::new());
+        let orchestrator = orchestrator_over(
+            Arc::clone(&events) as Arc<dyn EventRepository>,
+            Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            "sleep 60",
+        );
+        orchestrator.handoff.retain(DvmJobUpdate {
+            id: retained_job.id,
+            status: DvmJobStatus::Failed,
+            result_event_id: FieldUpdate::Absent,
+            error: FieldUpdate::Set("worker timeout".to_owned()),
+        });
+
+        orchestrator.dispatch_next().await;
+
+        assert_eq!(
+            job_status(&inner, retained_job.id),
+            DvmJobStatus::Failed,
+            "the source-missing cleanup pass retries the retained failure after the tick-start write failed"
+        );
+        let retained_failure = inner
+            .updates()
+            .into_iter()
+            .find(|update| update.id == retained_job.id)
+            .expect("the retained failure is written");
+        assert_eq!(
+            retained_failure.error,
+            FieldUpdate::Set("worker timeout".to_owned())
+        );
+        assert!(
+            orchestrator.handoff.retained().is_empty(),
+            "a reconciled retained entry leaves the ledger"
+        );
+        assert_eq!(job_status(&inner, job.id), DvmJobStatus::Failed);
+        let job_failure = inner
+            .updates()
+            .into_iter()
+            .find(|update| update.id == job.id)
+            .expect("the source-missing failure is written");
+        assert_eq!(
+            job_failure.error,
+            FieldUpdate::Set("source event not found".to_owned())
+        );
+        orchestrator.kill_worker().await;
+    }
+
+    #[tokio::test]
+    async fn dispatch_send_failure_retries_retained_failures() {
+        let retained_event = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "retained");
+        let mut retained_job = job_for(&retained_event);
+        retained_job.status = DvmJobStatus::PickedUp;
+        retained_job.worker_index = Some(0);
+        retained_job.picked_up_at = Some(chrono::Utc::now());
+        let request =
+            testing::signed_event(&SECRET, Kind(5100), Vec::new(), &"x".repeat(512 * 1024));
+        let job = job_for(&request);
+        let inner = InMemoryDvmJobRepository::new();
+        inner.set_jobs(vec![retained_job.clone(), job.clone()]);
+        let jobs = CountingJobs::new(Arc::clone(&inner));
+        jobs.fail_next_cleanup_write();
+        let events = InMemoryEventRepository::with_events(vec![request]);
+        let orchestrator = orchestrator_over_with_timeout(
+            Arc::clone(&events) as Arc<dyn EventRepository>,
+            Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            "sleep 60",
+            Some(Duration::from_millis(100)),
+        );
+        orchestrator.handoff.retain(DvmJobUpdate {
+            id: retained_job.id,
+            status: DvmJobStatus::Failed,
+            result_event_id: FieldUpdate::Absent,
+            error: FieldUpdate::Set("worker timeout".to_owned()),
+        });
+
+        orchestrator.dispatch_next().await;
+
+        assert_eq!(
+            job_status(&inner, retained_job.id),
+            DvmJobStatus::Failed,
+            "the send-failure cleanup pass retries the retained failure after the tick-start write failed"
+        );
+        assert!(
+            orchestrator.handoff.retained().is_empty(),
+            "a reconciled retained entry leaves the ledger"
+        );
+        let job_failure = inner
+            .updates()
+            .into_iter()
+            .find(|update| update.id == job.id)
+            .expect("the send failure is written");
+        assert_eq!(job_failure.status, DvmJobStatus::Failed);
+        match job_failure.error {
+            FieldUpdate::Set(message) => assert!(
+                message.contains("unable to send job to worker process"),
+                "{message}"
+            ),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_attempts_at_most_one_batch_and_once_per_submitted_id() {
+        let event = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+        let mut candidates = Vec::new();
+        for byte in 1..=11u8 {
+            let mut job = job_for(&event);
+            job.id = EventId::from_byte_array([byte; 32]);
+            candidates.push(job);
+        }
+        let duplicate = candidates[0].clone();
+        candidates.insert(1, duplicate);
+        let inner = InMemoryDvmJobRepository::new();
+        let jobs = CountingJobs::new(Arc::clone(&inner));
+        for candidate in &candidates {
+            jobs.refuse(candidate.id);
+        }
+        jobs.return_claimable(candidates);
+        let events = InMemoryEventRepository::with_events(Vec::new());
+        let orchestrator = orchestrator_over(
+            Arc::clone(&events) as Arc<dyn EventRepository>,
+            Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            "sleep 60",
+        );
+
+        orchestrator.dispatch_next().await;
+
+        let expected: Vec<EventId> = (1..=9u8)
+            .map(|byte| EventId::from_byte_array([byte; 32]))
+            .collect();
+        assert_eq!(
+            jobs.assign_calls(),
+            expected,
+            "one tick examines at most DISPATCH_BATCH_SIZE rows and tries each submitted id once"
+        );
+        orchestrator.kill_worker().await;
+    }
+
+    #[tokio::test]
+    async fn in_memory_claimable_page_honours_status_kind_and_limit() {
+        let event = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+        let mut submitted_5100 = job_for(&event);
+        submitted_5100.id = EventId::from_byte_array([1; 32]);
+        let mut submitted_6000 = job_for(&event);
+        submitted_6000.id = EventId::from_byte_array([2; 32]);
+        submitted_6000.kind = Kind(6_000);
+        let mut picked_up = job_for(&event);
+        picked_up.id = EventId::from_byte_array([3; 32]);
+        picked_up.status = DvmJobStatus::PickedUp;
+        let jobs = InMemoryDvmJobRepository::new();
+        jobs.set_jobs(vec![submitted_5100, submitted_6000, picked_up]);
+
+        assert!(
+            jobs.find_claimable_jobs(0, None).await.unwrap().is_empty(),
+            "a zero limit returns no claimable row"
+        );
+        let limited = jobs.find_claimable_jobs(1, None).await.unwrap();
+        assert_eq!(limited.len(), 1, "the limit caps the claimable page");
+        assert_eq!(limited[0].status, DvmJobStatus::Submitted);
+        let filtered = jobs
+            .find_claimable_jobs(10, Some(&[Kind(6_000)]))
+            .await
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].kind, Kind(6_000));
+        let unfiltered = jobs.find_claimable_jobs(10, Some(&[])).await.unwrap();
+        assert_eq!(unfiltered.len(), 2, "an empty kind filter means no filter");
+        assert!(
+            unfiltered
+                .iter()
+                .all(|job| job.status == DvmJobStatus::Submitted),
+            "picked-up rows are never claimable"
+        );
     }
 }

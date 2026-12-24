@@ -582,7 +582,7 @@ pub(crate) fn dvm_find_claimable_jobs(
         "dvm_jobs_by_status_created_at",
         "status",
     )?;
-    let mut jobs = Vec::with_capacity(take);
+    let mut jobs = Vec::new();
     for entry in databases
         .dvm_jobs_by_status_created_at
         .prefix_iter(txn, &prefix)?
