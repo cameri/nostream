@@ -4,6 +4,8 @@
 //! |---|---|
 //! | `the_settings_file_is_private_from_creation` | with a `022` umask the document is `0600` the moment the handle exists, so another local user never sees it |
 //! | `a_stale_temporary_file_does_not_fail_the_save` | a `.settings.<pid>.0.tmp` left by an interrupted save of an earlier process that wore this pid is stepped over, not fatal |
+//! | `repeated_saves_at_one_timestamp_keep_both_backups` | two saves at one timestamp land in distinct exclusive slots, both owner-only |
+//! | `backup_slot_allocation_stops_at_the_cap` | 999 occupied slots let the thousandth succeed; 1,000 refuse without writing |
 //!
 //! The case runs in a child process of its own, because `umask` is process-wide, and the one
 //! that matters is the shell's. A thread watches the config directory while the save runs, so
@@ -203,5 +205,188 @@ fn a_stale_temporary_file_does_not_fail_the_save() {
         temporaries,
         vec![format!(".settings.{}.0.tmp", std::process::id())],
         "the fresh save leaves no second temporary file"
+    );
+}
+
+fn seed_occupied_epoch_slots(paths: &SettingsPaths, count: usize) {
+    std::fs::create_dir_all(&paths.backups_dir).expect("the backups directory");
+    let at = chrono::DateTime::UNIX_EPOCH;
+    for index in 0..count {
+        let name = nostream_config::store::backup_filename(
+            at + chrono::Duration::milliseconds(index as i64),
+        );
+        std::fs::write(paths.backups_dir.join(name), "occupied: true\n")
+            .expect("an occupied backup");
+    }
+}
+
+#[test]
+fn repeated_saves_at_one_timestamp_keep_both_backups() {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let config_dir = temp.path().join("config");
+    std::fs::create_dir_all(&config_dir).expect("the config directory");
+    let paths = SettingsPaths::from_config_dir(temp.path(), &config_dir);
+
+    let initial: serde_yaml::Value =
+        serde_yaml::from_str("info:\n  name: Initial\n").expect("the document");
+    std::fs::write(
+        &paths.settings_file,
+        serde_yaml::to_string(&initial).expect("the yaml"),
+    )
+    .expect("the initial settings file");
+
+    let at = chrono::DateTime::UNIX_EPOCH;
+    let first: serde_yaml::Value =
+        serde_yaml::from_str("info:\n  name: First\n").expect("the document");
+    let second: serde_yaml::Value =
+        serde_yaml::from_str("info:\n  name: Second\n").expect("the document");
+
+    nostream_config::store::save_with_backup(&paths, &first, at).expect("the first save");
+    nostream_config::store::save_with_backup(&paths, &second, at).expect("the second save");
+
+    let first_backup = paths
+        .backups_dir
+        .join(nostream_config::store::backup_filename(at));
+    let second_backup = paths
+        .backups_dir
+        .join(nostream_config::store::backup_filename(
+            at + chrono::Duration::milliseconds(1),
+        ));
+    let read = |path: &Path| -> serde_yaml::Value {
+        serde_yaml::from_str(&std::fs::read_to_string(path).expect("the backup file"))
+            .expect("the backup yaml")
+    };
+    assert_eq!(
+        read(&first_backup),
+        initial,
+        "the first backup holds the displaced initial settings"
+    );
+    assert_eq!(
+        read(&second_backup),
+        first,
+        "the second backup holds the displaced first save"
+    );
+    assert_eq!(
+        serde_yaml::from_str::<serde_yaml::Value>(
+            &std::fs::read_to_string(&paths.settings_file).expect("the settings file")
+        )
+        .expect("the settings yaml"),
+        second,
+        "the last save is the settings document"
+    );
+    for backup in [&first_backup, &second_backup] {
+        let mode = std::fs::metadata(backup)
+            .expect("the backup metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "a backup is owner-only: {backup:?}");
+    }
+}
+
+#[test]
+fn backup_slot_allocation_stops_at_the_cap() {
+    let at = chrono::DateTime::UNIX_EPOCH;
+    let initial: serde_yaml::Value =
+        serde_yaml::from_str("info:\n  name: Initial\n").expect("the document");
+    let next: serde_yaml::Value =
+        serde_yaml::from_str("info:\n  name: Next\n").expect("the document");
+
+    // 999 occupied slots: the thousandth candidate succeeds.
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let config_dir = temp.path().join("config");
+    std::fs::create_dir_all(&config_dir).expect("the config directory");
+    let paths = SettingsPaths::from_config_dir(temp.path(), &config_dir);
+    std::fs::write(
+        &paths.settings_file,
+        serde_yaml::to_string(&initial).expect("the yaml"),
+    )
+    .expect("the initial settings file");
+    seed_occupied_epoch_slots(&paths, 999);
+
+    nostream_config::store::save_with_backup(&paths, &next, at)
+        .expect("the thousandth candidate is free");
+    let last_slot = paths
+        .backups_dir
+        .join(nostream_config::store::backup_filename(
+            at + chrono::Duration::milliseconds(999),
+        ));
+    assert!(
+        last_slot.is_file(),
+        "the save landed at the last allowed slot"
+    );
+    for index in 0..999 {
+        let occupied = paths
+            .backups_dir
+            .join(nostream_config::store::backup_filename(
+                at + chrono::Duration::milliseconds(index as i64),
+            ));
+        assert_eq!(
+            std::fs::read_to_string(&occupied).expect("an occupied backup"),
+            "occupied: true\n",
+            "an occupied slot is left intact"
+        );
+    }
+
+    // 1,000 occupied slots: the cap refuses before any write.
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let config_dir = temp.path().join("config");
+    std::fs::create_dir_all(&config_dir).expect("the config directory");
+    let paths = SettingsPaths::from_config_dir(temp.path(), &config_dir);
+    std::fs::write(
+        &paths.settings_file,
+        serde_yaml::to_string(&initial).expect("the yaml"),
+    )
+    .expect("the initial settings file");
+    seed_occupied_epoch_slots(&paths, 1000);
+
+    let settings_before = std::fs::read(&paths.settings_file).expect("the settings file");
+    let mut before_names: Vec<String> = std::fs::read_dir(&paths.backups_dir)
+        .expect("the backups directory")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    before_names.sort();
+
+    let error = nostream_config::store::save_with_backup(&paths, &next, at)
+        .expect_err("all thousand candidates are occupied");
+    match error {
+        nostream_config::ConfigError::Write { path, source } => {
+            assert_eq!(
+                path, paths.backups_dir,
+                "the refusal names the backups directory"
+            );
+            assert_eq!(
+                source.kind(),
+                std::io::ErrorKind::AlreadyExists,
+                "the refusal carries the allocator error shape"
+            );
+        }
+        other => panic!("expected a write refusal, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&paths.settings_file).expect("the settings file"),
+        settings_before,
+        "a refused save leaves the settings document unchanged"
+    );
+    let mut after_names: Vec<String> = std::fs::read_dir(&paths.backups_dir)
+        .expect("the backups directory")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    after_names.sort();
+    assert_eq!(
+        after_names, before_names,
+        "a refused save creates no backup"
     );
 }

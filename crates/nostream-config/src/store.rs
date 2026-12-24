@@ -12,7 +12,7 @@ use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
@@ -23,6 +23,10 @@ use crate::value::is_plain_object;
 
 /// The backup file pattern (`^settings\.\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.yaml$`).
 const BACKUP_NAME_LENGTH: usize = "settings.2026-11-19T13-19-32-000Z.yaml".len();
+
+/// How many candidate backup slots one allocation tries before refusing. It bounds the scan a
+/// restore or an ordinary save performs under the settings write lock.
+pub const BACKUP_SLOT_ATTEMPTS: usize = 1_000;
 
 /// One backup file as the admin lists it (`SettingsBackupInfo`,
 /// `src/utils/settings-config.ts:558-562`).
@@ -85,9 +89,118 @@ pub fn is_backup_filename(filename: &str) -> bool {
         && bytes[23] == b'Z'
 }
 
-/// Writes `document` as the user settings file, copying the previous file into the backups
-/// directory first. The write is atomic (temporary file, then rename) and the temporary file
-/// is created owner-readable only, as the capture's `mode: 0o600` does.
+fn backup_slot_error(backups_dir: &Path, message: impl Into<String>) -> ConfigError {
+    ConfigError::Write {
+        path: backups_dir.to_path_buf(),
+        source: std::io::Error::new(ErrorKind::AlreadyExists, message.into()),
+    }
+}
+
+/// The backup name for `candidate`, or the allocator's refusal when the rendered timestamp
+/// leaves the pattern (a year needing more than four digits).
+fn backup_name_at(backups_dir: &Path, candidate: DateTime<Utc>) -> Result<String, ConfigError> {
+    let name = backup_filename(candidate);
+    if is_backup_filename(&name) {
+        Ok(name)
+    } else {
+        Err(backup_slot_error(
+            backups_dir,
+            "no valid backup filename at this timestamp",
+        ))
+    }
+}
+
+/// The candidate one millisecond after `candidate`, or the end-of-range refusal.
+fn next_backup_candidate(
+    backups_dir: &Path,
+    candidate: DateTime<Utc>,
+) -> Result<DateTime<Utc>, ConfigError> {
+    candidate
+        .checked_add_signed(Duration::milliseconds(1))
+        .ok_or_else(|| {
+            backup_slot_error(
+                backups_dir,
+                "no free backup timestamp at the end of the representable range",
+            )
+        })
+}
+
+fn backup_slot_cap_error(backups_dir: &Path) -> ConfigError {
+    backup_slot_error(
+        backups_dir,
+        format!("no free backup slot after {BACKUP_SLOT_ATTEMPTS} tries"),
+    )
+}
+
+/// The earliest backup timestamp at or after `at` whose rendered filename is valid and whose
+/// file is not already in `paths.backups_dir`, stepping one millisecond at a time and bounded
+/// by [`BACKUP_SLOT_ATTEMPTS`]. Both backup writers allocate through this rule (#1660).
+pub fn free_backup_timestamp(
+    paths: &SettingsPaths,
+    at: DateTime<Utc>,
+) -> Result<DateTime<Utc>, ConfigError> {
+    let mut candidate = at;
+    for attempt in 0..BACKUP_SLOT_ATTEMPTS {
+        let name = backup_name_at(&paths.backups_dir, candidate)?;
+        if !paths.backups_dir.join(&name).exists() {
+            return Ok(candidate);
+        }
+        if attempt + 1 < BACKUP_SLOT_ATTEMPTS {
+            candidate = next_backup_candidate(&paths.backups_dir, candidate)?;
+        }
+    }
+    Err(backup_slot_cap_error(&paths.backups_dir))
+}
+
+/// Copies the previous settings file into the first free backup slot at or after `at`. Each
+/// destination is created exclusively so a pre-existing backup is never overwritten; a
+/// collision at creation advances to the next candidate, bounded by [`BACKUP_SLOT_ATTEMPTS`].
+fn write_backup(
+    settings_file: &Path,
+    backups_dir: &Path,
+    at: DateTime<Utc>,
+) -> Result<(), ConfigError> {
+    let mut candidate = at;
+    for attempt in 0..BACKUP_SLOT_ATTEMPTS {
+        let backup = backups_dir.join(backup_name_at(backups_dir, candidate)?);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&backup) {
+            Ok(mut file) => {
+                if let Err(source) =
+                    fs::read(settings_file).and_then(|bytes| file.write_all(&bytes))
+                {
+                    let _ = fs::remove_file(&backup);
+                    return Err(ConfigError::Write {
+                        path: backup,
+                        source,
+                    });
+                }
+                return Ok(());
+            }
+            Err(source) if source.kind() == ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return Err(ConfigError::Write {
+                    path: backup,
+                    source,
+                });
+            }
+        }
+        if attempt + 1 < BACKUP_SLOT_ATTEMPTS {
+            candidate = next_backup_candidate(backups_dir, candidate)?;
+        }
+    }
+    Err(backup_slot_cap_error(backups_dir))
+}
+
+/// Writes `document` as the user settings file, copying the previous file into the first free
+/// backup slot at or after `at`. The write is atomic (temporary file, then rename) and the
+/// temporary file is created owner-readable only, as the capture's `mode: 0o600` does.
 pub fn save_with_backup(
     paths: &SettingsPaths,
     document: &Value,
@@ -105,11 +218,7 @@ pub fn save_with_backup(
     })?;
 
     if paths.settings_file.exists() {
-        let backup = paths.backups_dir.join(backup_filename(at));
-        fs::copy(&paths.settings_file, &backup).map_err(|source| ConfigError::Write {
-            path: backup,
-            source,
-        })?;
+        write_backup(&paths.settings_file, &paths.backups_dir, at)?;
     }
 
     let write = |temporary: &Path| -> std::io::Result<()> {

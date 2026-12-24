@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use chrono::{DateTime, Duration, Utc};
-use nostream_config::ConfigError;
-use nostream_config::store::{backup_filename, is_backup_filename};
+use chrono::{DateTime, Utc};
 use nostream_storage::error::EscapedStr;
 
 use crate::controllers::admin_auth_middleware::Session;
@@ -18,6 +16,7 @@ use crate::controllers::request_context::ClientInfo;
 use crate::controllers::with_admin_controller_request_handler::{
     HandlerResult, error_message, json_response,
 };
+use crate::error::AdminError;
 use crate::state::AdminState;
 
 pub async fn handle(
@@ -38,37 +37,12 @@ pub async fn handle(
         .await?
 }
 
-/// The earliest backup timestamp at or after `state.now_utc()` whose filename is not already
-/// in the backups directory, stepping one millisecond at a time (#1637): under the epoch
-/// fallback every restore would otherwise copy over the same recovery file.
-fn free_backup_timestamp(state: &AdminState) -> Result<DateTime<Utc>, ConfigError> {
-    let backups = &state.paths().backups_dir;
-    let mut at = state.now_utc();
-    loop {
-        let name = backup_filename(at);
-        if !is_backup_filename(&name) {
-            return Err(ConfigError::Write {
-                path: backups.clone(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "no valid backup filename at this timestamp",
-                ),
-            });
-        }
-        if !backups.join(&name).exists() {
-            return Ok(at);
-        }
-        let Some(next) = at.checked_add_signed(Duration::milliseconds(1)) else {
-            return Err(ConfigError::Write {
-                path: backups.clone(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "no free backup timestamp at the end of the representable range",
-                ),
-            });
-        };
-        at = next;
-    }
+/// The earliest backup timestamp at or after `state.now_utc()` whose filename is free, through
+/// the store's bounded allocator (#1637, #1660): under the epoch fallback every restore would
+/// otherwise copy over the same recovery file.
+fn free_backup_timestamp(state: &AdminState) -> Result<DateTime<Utc>, AdminError> {
+    nostream_config::store::free_backup_timestamp(state.paths(), state.now_utc())
+        .map_err(AdminError::Config)
 }
 
 /// The restore's file steps, in [`AdminState::write`] (#1214).
@@ -77,6 +51,7 @@ fn restore_locked(state: &AdminState, filename: &str, remote_address: &str) -> H
 
     let restored = free_backup_timestamp(state).and_then(|at| {
         nostream_config::store::restore_backup(state.paths(), &defaults, filename, at)
+            .map_err(AdminError::Config)
     });
     match restored {
         Ok(_) => {

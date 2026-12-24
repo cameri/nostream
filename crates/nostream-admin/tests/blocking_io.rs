@@ -291,16 +291,29 @@ async fn queued(server: &TestServer) -> Vec<Value> {
 #[tokio::test]
 async fn a_dropped_settings_patch_finishes_before_the_next_write_starts() {
     let server = TestServer::start().await;
-    // A save copies the stored file to a backup named from the clock before it replaces it.
-    // A pipe at that name parks the first write after its read and before its save.
-    let backups = server.config_dir.join("backups");
-    std::fs::create_dir_all(&backups).unwrap();
-    let far = FarEnd::new(
-        &backups.join(nostream_config::store::backup_filename(
-            server.state.now_utc(),
-        )),
-        None,
-    );
+    // A save writes the document, then appends its settings audit line before it queues the
+    // `settings.changed` row. A pipe there parks the first write under the lock; when the test
+    // releases it the path becomes a regular file so the second write's audit line can land.
+    let audit = server.config_dir.join("settings-audit.jsonl");
+    let _ = std::fs::remove_file(&audit);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&audit)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "a pipe at {}", audit.display());
+    let (proceed, wait) = mpsc::channel();
+    let opened_itself = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&opened_itself);
+    let audit_for_thread = audit.clone();
+    let worker = std::thread::spawn(move || {
+        if wait.recv_timeout(FALLBACK).is_err() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        let held = audit_for_thread.with_extension("fifo");
+        std::fs::rename(&audit_for_thread, &held).expect("hold the pipe");
+        std::fs::write(&audit_for_thread, b"").expect("a regular audit file");
+        std::fs::read(&held).expect("read the audit line from the pipe")
+    });
 
     // Its request goes away while it is parked, as when the client hangs up.
     let first = change("info.name", "first");
@@ -308,11 +321,11 @@ async fn a_dropped_settings_patch_finishes_before_the_next_write_starts() {
         tokio::time::timeout(SETTLE, patch_settings::apply(&server.state, &first, ""))
             .await
             .is_err(),
-        "the first write is parked on its backup"
+        "the first write is parked on its audit line"
     );
 
-    // A later clock reading gives the second write a backup name of its own, a regular file,
-    // so nothing but the settings lock can hold it.
+    // A later clock reading gives the second write a different backup slot, so nothing but the
+    // settings lock can hold it.
     server.clock.advance(1_000);
     let second = change("info.description", "second");
     let second = patch_settings::apply(&server.state, &second, "");
@@ -322,13 +335,22 @@ async fn a_dropped_settings_patch_finishes_before_the_next_write_starts() {
         "the second write ran while the first was still between its read and its save"
     );
 
+    tokio::time::sleep(SETTLE).await;
+    let waited = !opened_itself.load(Ordering::SeqCst);
+    let _ = proceed.send(());
     assert!(
-        far.release().await,
+        waited,
         "the pipe opened on its own before the test let the first write go on"
     );
     let second = second.await.unwrap();
     assert!(matches!(second, SettingsWrite::Written(_)), "{second:?}");
-    far.finish();
+    let audit_bytes = worker.join().unwrap();
+    assert!(
+        String::from_utf8(audit_bytes)
+            .unwrap()
+            .contains("\"action\""),
+        "the first write's audit line came through the pipe"
+    );
 
     let saved: Value = serde_yaml::from_str(
         &std::fs::read_to_string(server.config_dir.join("settings.yaml")).unwrap(),
