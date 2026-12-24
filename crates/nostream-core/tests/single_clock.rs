@@ -612,6 +612,7 @@ fn aliased_clock_calls_report_canonical_needles() {
         "use std::time::SystemTime as WallTime;\n#[cfg(test)]\nmod tests { fn t() { let _ = WallTime::now(); } }\nfn after() { let _ = WallTime::now(); }",
         &[(4, "SystemTime::now")],
     );
+    assert_scan("fn p() { let _ = Local::now(); }", &[(1, "Local::now")]);
 }
 
 #[test]
@@ -628,6 +629,11 @@ fn whitespace_split_clock_calls_report_the_now_line() {
     assert_scan(
         "fn probe() { let _ = chrono::Utc\n::now(); }\nfn qualified() { let _ = std::time::SystemTime::now(); }",
         &[(2, "Utc::now"), (3, "SystemTime::now")],
+    );
+    assert_scan("fn probe() { let _ = Utc\n::\nnow(); }", &[(3, "Utc::now")]);
+    assert_scan(
+        "use chrono::Local as L;\nfn probe() { let _ = L :: now(); }",
+        &[(2, "Local::now")],
     );
 }
 
@@ -653,6 +659,10 @@ fn commented_or_quoted_cfg_test_markers_do_not_mask_production() {
         "// #[cfg(test)]\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = chrono::Utc::now(); }\n}\nfn production() { let _ = std::time::SystemTime::now(); }",
         &[(6, "SystemTime::now")],
     );
+    assert_scan(
+        "/* #[cfg(test)] mod fake { */\nfn production() { let _ = chrono::Utc::now(); }",
+        &[(2, "Utc::now")],
+    );
 }
 
 #[test]
@@ -660,6 +670,9 @@ fn clock_looking_non_code_and_non_call_identifiers_do_not_hit() {
     assert_scan("// Utc::now\nfn p() {}", &[]);
     assert_scan("fn p() { let _ = \"Utc::now\"; }", &[]);
     assert_scan("fn p() { let _ = r#\"Utc::now\"#; }", &[]);
+    assert_scan("fn p() { let _ = br#\"Utc::now\"#; }", &[]);
+    assert_scan("fn p() { let _ = cr#\"Utc::now\"#; }", &[]);
+    assert_scan("fn p() { let _ = r##\"Utc::now\"##; }", &[]);
     assert_scan("fn p() { let _ = Utc::now_ms(); }", &[]);
     assert_scan("fn p() { let _ = FooUtc::now(); }", &[]);
     assert_scan(
@@ -674,6 +687,10 @@ fn clock_looking_non_code_and_non_call_identifiers_do_not_hit() {
     assert_scan("fn p() { /* /* Utc::now */ */ }", &[]);
     assert_scan(
         "fn p() { let _ = '\"'; let _ = Utc::now(); }",
+        &[(1, "Utc::now")],
+    );
+    assert_scan(
+        "fn p() { let _ = '\\''; let _ = Utc::now(); }",
         &[(1, "Utc::now")],
     );
 }
