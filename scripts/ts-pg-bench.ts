@@ -8,9 +8,17 @@ import path from 'node:path'
  * baseline `EventRepository` on `main`.
  *
  * This file is copied into the baseline checkout as `scripts/ts-pg-bench.ts` and run from there
- * with `node -r ts-node/register scripts/ts-pg-bench.ts --events 50000 --seed 7 --repeats 3
- * --out /tmp/ts-pg-50k-seed7.json`. The pure functions are exported so the unit spec can check
- * them without a database; the database entry point only runs when invoked as a script.
+ * against a disposable PostgreSQL server:
+ *
+ *   PARITY_ADMIN_URL=postgres://postgres:postgres@host:5432/postgres \
+ *     node -r ts-node/register scripts/ts-pg-bench.ts --events 50000 --seed 7 --repeats 3 \
+ *     --out /tmp/ts-pg-50k-seed7.json
+ *
+ * The harness drops, creates and migrates its scratch database `nostream_bench_ts` through the
+ * administrative connection `PARITY_ADMIN_URL`; external `DATABASE_URI`, `DB_URI`, `DB_*` and
+ * `READ_REPLICA_ENABLED` settings cannot redirect it to another database. The pure functions are
+ * exported so the unit spec can check them without a database; the database entry point only runs
+ * when invoked as a script.
  */
 
 /** The corpus holds this many authors (`author = index % AUTHOR_COUNT`). */
@@ -54,6 +62,9 @@ export const TAG_LIMIT = 100
 export const DEFAULT_SEED = 7
 export const DEFAULT_REPEATS = 1
 export const ARTIFACT_SCHEMA = 2
+
+/** The scratch database the Postgres arm drops and recreates on every run. */
+export const SCRATCH_DATABASE = 'nostream_bench_ts'
 
 /** `by_id` targets event `(seed * 7_919 + i * 7_919 + 13) % events`. */
 export const BY_ID_STRIDE = 7_919
@@ -285,6 +296,158 @@ export const readLimit = (name: string): number | null => {
   return null
 }
 
+/** `TEXT_NOTE` events in one whole block, whatever block it is. */
+const textNotesPerBlock = (): number => {
+  let matches = 0
+  for (let author = 0; author < AUTHOR_COUNT; author++) {
+    if (KIND_CYCLE[author % KIND_CYCLE.length] === TEXT_NOTE) {
+      matches += 1
+    }
+  }
+  return matches
+}
+
+/** `TEXT_NOTE` events among `count` consecutive authors of one block, starting at `firstAuthor`. */
+const textNotesInBlock = (block: number, firstAuthor: number, count: number): number => {
+  let matches = 0
+  for (let offset = 0; offset < count; offset++) {
+    const author = firstAuthor + offset
+    if (KIND_CYCLE[(author + block) % KIND_CYCLE.length] === TEXT_NOTE) {
+      matches += 1
+    }
+  }
+  return matches
+}
+
+/** `TEXT_NOTE` events among the first `count` indices — an index range is a `created_at` range. */
+const textNotesInRange = (lo: number, hi: number): number => {
+  if (lo >= hi) {
+    return 0
+  }
+  let index = lo
+  let total = 0
+
+  if (index < hi) {
+    const block = Math.floor(index / AUTHOR_COUNT)
+    const end = Math.min((block + 1) * AUTHOR_COUNT, hi)
+    total += textNotesInBlock(block, index % AUTHOR_COUNT, end - index)
+    index = end
+  }
+
+  const blocks = Math.floor((hi - index) / AUTHOR_COUNT)
+  total += blocks * textNotesPerBlock()
+  index += blocks * AUTHOR_COUNT
+
+  if (index < hi) {
+    total += textNotesInBlock(Math.floor(index / AUTHOR_COUNT), 0, hi - index)
+  }
+  return total
+}
+
+/** `TEXT_NOTE` events with `created_at >= since`. */
+const textNotesSince = (events: number, since: number): number => {
+  const window = CREATED_AT_WINDOW_SECS
+  const newest = CREATED_AT_ANCHOR_UNIX - since
+  if (newest < 0) {
+    return 0
+  }
+  if (newest >= window) {
+    return textNotesInRange(0, events)
+  }
+  let total = 0
+  let cycle = 0
+  while (cycle * window < events) {
+    const start = cycle * window
+    const end = Math.min(start + newest + 1, events)
+    total += textNotesInRange(start, end)
+    cycle += 1
+  }
+  return total
+}
+
+/** `TEXT_NOTE` events with `created_at <= until`. */
+const textNotesUntil = (events: number, until: number): number => {
+  const window = CREATED_AT_WINDOW_SECS
+  const oldest = CREATED_AT_ANCHOR_UNIX - until
+  if (oldest <= 0) {
+    return textNotesInRange(0, events)
+  }
+  if (oldest >= window) {
+    return 0
+  }
+  let total = 0
+  let cycle = 0
+  while (cycle * window < events) {
+    const start = cycle * window + oldest
+    const end = Math.min((cycle + 1) * window, events)
+    if (start < end) {
+      total += textNotesInRange(start, end)
+    }
+    cycle += 1
+  }
+  return total
+}
+
+const TEXT_NOTE_CYCLE_COUNT = KIND_CYCLE.filter((kind) => kind === TEXT_NOTE).length
+
+/** Corpus events a shape's filter matches in one iteration, before the limit. */
+export const expectedMatches = (name: string, iteration: number, events: number): number => {
+  if (name === 'by_id') {
+    return 1
+  }
+  if (name === 'author_kind') {
+    const author = iteration % AUTHOR_COUNT
+    if (author >= events) {
+      return 0
+    }
+    const sorties = Math.ceil((events - author) / AUTHOR_COUNT)
+    const decades = Math.floor(sorties / KIND_CYCLE.length)
+    let matches = decades * TEXT_NOTE_CYCLE_COUNT
+    for (let offset = 0; offset < sorties % KIND_CYCLE.length; offset++) {
+      if (KIND_CYCLE[(author + offset) % KIND_CYCLE.length] === TEXT_NOTE) {
+        matches += 1
+      }
+    }
+    return matches
+  }
+  if (name === 'tag') {
+    const value = iteration % TAG_VALUE_COUNT
+    if (value >= events) {
+      return 0
+    }
+    return Math.floor((events - 1 - value) / TAG_VALUE_COUNT) + 1
+  }
+  if (name === 'kind_since') {
+    return textNotesSince(events, sinceFor(iteration, events))
+  }
+  return textNotesUntil(events, untilFor(iteration, events))
+}
+
+/** The corpus-derived count and rows each read shape and count must record. */
+export const expectedShapeTotals = (
+  events: number,
+): Record<(typeof READ_SHAPES)[number] | 'count', { count: number; rows: number }> => {
+  const readTotals = (name: (typeof READ_SHAPES)[number]): { count: number; rows: number } => {
+    const limit = readLimit(name) ?? Number.POSITIVE_INFINITY
+    let rows = 0
+    for (let iteration = 0; iteration < READ_ITERATIONS; iteration++) {
+      rows += Math.min(expectedMatches(name, iteration, events), limit)
+    }
+    return { count: READ_ITERATIONS, rows }
+  }
+  let countRows = 0
+  for (let iteration = 0; iteration < COUNT_ITERATIONS; iteration++) {
+    countRows += expectedMatches('count', iteration, events)
+  }
+  return {
+    by_id: readTotals('by_id'),
+    author_kind: readTotals('author_kind'),
+    kind_since: readTotals('kind_since'),
+    tag: readTotals('tag'),
+    count: { count: COUNT_ITERATIONS, rows: countRows },
+  }
+}
+
 /** Nearest rank over sorted samples: index `ceil(p/100 * n) - 1` clamped into the list. */
 export const nearestRank = (sorted: number[], p: number): number => {
   const len = sorted.length
@@ -450,6 +613,33 @@ export const artifactJson = (report: Report, volatile: unknown) => ({
   })),
   volatile,
 })
+
+/** Replaces the database segment of a PostgreSQL URL, keeping scheme, authority and query. */
+export const withDatabase = (url: string, database: string): string => {
+  const queryIndex = url.indexOf('?')
+  const prefix = queryIndex === -1 ? url : url.slice(0, queryIndex)
+  const query = queryIndex === -1 ? '' : url.slice(queryIndex)
+  const schemeEnd = prefix.indexOf('://')
+  const authorityStart = schemeEnd === -1 ? 0 : schemeEnd + 3
+  const slash = prefix.lastIndexOf('/')
+  const base = slash >= authorityStart ? prefix.slice(0, slash) : prefix
+  return `${base}/${database}${query}`
+}
+
+/** The administrative database URL the harness creates its scratch database through. */
+export const requireParityAdminUrl = (env: NodeJS.ProcessEnv = process.env): string => {
+  const url = env.PARITY_ADMIN_URL
+  if (url === undefined || url.trim() === '') {
+    throw new Error(
+      'PARITY_ADMIN_URL must name an administrative database, e.g. postgres://postgres:postgres@host:5432/postgres',
+    )
+  }
+  return url
+}
+
+/** The disposable scratch database URL derived from the administrative URL. */
+export const scratchDatabaseUrl = (adminUrl: string): string =>
+  withDatabase(adminUrl, SCRATCH_DATABASE)
 
 export const parseArgs = (argv: string[]): Plan => {
   let events: number | undefined
@@ -673,6 +863,16 @@ export const verifyReport = (report: Report): string[] => {
   check('shapes[create_many].rows', bulkEvents, createMany.rows)
   check('shapes[create_many].count', Math.ceil(bulkEvents / WRITE_BATCH), createMany.count)
 
+  const expected = expectedShapeTotals(report.events)
+  for (const name of READ_SHAPES) {
+    const shape = shapeOf(report, name)
+    check(`shapes[${name}].rows`, expected[name].rows, shape.rows)
+    check(`shapes[${name}].count`, expected[name].count, shape.count)
+  }
+  const countShape = shapeOf(report, 'count')
+  check('shapes[count].rows', expected.count.rows, countShape.rows)
+  check('shapes[count].count', expected.count.count, countShape.count)
+
   for (const shape of report.shapes) {
     if (shape.rows === 0) {
       failures.push(`verify failed: shapes[${shape.name}].rows: expected > 0, got 0`)
@@ -731,6 +931,8 @@ export const verifyReport = (report: Report): string[] => {
 
 export const runCli = async (argv: string[]): Promise<number> => {
   const plan = parseArgs(argv)
+  const adminUrl = requireParityAdminUrl()
+  const scratchUrl = scratchDatabaseUrl(adminUrl)
 
   const parent = path.dirname(path.resolve(plan.out))
   if (!fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) {
@@ -739,6 +941,37 @@ export const runCli = async (argv: string[]): Promise<number> => {
   if (fs.existsSync(plan.out) && fs.statSync(plan.out).isDirectory()) {
     throw new Error(`--out ${plan.out} is a directory, and the artifact is one file`)
   }
+
+  // Drop, create and migrate the scratch database through its own connections before any
+  // repository client is built, so a failure stops the run before the first TRUNCATE.
+  const knex = require('knex')
+  const admin = knex({ client: 'pg', connection: adminUrl })
+  try {
+    await admin.raw(`DROP DATABASE IF EXISTS ${SCRATCH_DATABASE} WITH (FORCE)`)
+    await admin.raw(`CREATE DATABASE ${SCRATCH_DATABASE}`)
+  } finally {
+    await admin.destroy()
+  }
+
+  const migration = knex({
+    client: 'pg',
+    connection: scratchUrl,
+    migrations: {
+      directory: path.resolve(__dirname, '../migrations'),
+      tableName: 'knex_migrations',
+      loadExtensions: ['.js'],
+    },
+  })
+  try {
+    await migration.migrate.latest()
+  } finally {
+    await migration.destroy()
+  }
+
+  // The baseline client reads DB_URI and the read-replica switch from the process environment;
+  // pin both to the scratch database so external DB_* settings cannot redirect the benchmark.
+  process.env.DB_URI = scratchUrl
+  process.env.READ_REPLICA_ENABLED = 'false'
 
   // Required lazily so importing this module for its pure functions does not load the baseline
   // database client or any connection configuration.

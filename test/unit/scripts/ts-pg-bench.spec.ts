@@ -1,24 +1,37 @@
 import { expect } from 'chai'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 import {
   authorPubkey,
   bandFromValues,
   byIdTarget,
+  COUNT_ITERATIONS,
   corpusEvent,
   corpusSpan,
+  type CorpusEvent,
   eventId,
+  expectedMatches,
+  expectedShapeTotals,
   KIND_CYCLE,
   nearestRank,
   parseArgs,
+  READ_ITERATIONS,
   readFilters,
   readLimit,
+  requireParityAdminUrl,
+  scratchDatabaseUrl,
   shapeBandsFromTimings,
   sinceFor,
+  type SubscriptionFilter,
   timingFromSamples,
   untilFor,
+  verifyReport,
   workload,
+  type Report,
+  type ShapeName,
 } from '../../../scripts/ts-pg-bench'
 
 const lmdb = JSON.parse(
@@ -27,6 +40,91 @@ const lmdb = JSON.parse(
     'utf8',
   ),
 )
+
+const projectRoot = path.resolve(__dirname, '../../..')
+const harnessPath = path.join(projectRoot, 'scripts/ts-pg-bench.ts')
+
+const matchesFilter = (event: CorpusEvent, filter: SubscriptionFilter): boolean => {
+  if (filter.ids && !filter.ids.some((prefix) => event.id.startsWith(prefix))) {
+    return false
+  }
+  if (filter.authors && !filter.authors.some((prefix) => event.pubkey.startsWith(prefix))) {
+    return false
+  }
+  if (filter.kinds && !filter.kinds.includes(event.kind)) {
+    return false
+  }
+  if (typeof filter.since === 'number' && event.created_at < filter.since) {
+    return false
+  }
+  if (typeof filter.until === 'number' && event.created_at > filter.until) {
+    return false
+  }
+  for (const [key, criteria] of Object.entries(filter)) {
+    if (!key.startsWith('#') || !Array.isArray(criteria)) {
+      continue
+    }
+    const tagName = key.slice(1)
+    if (!event.tags.some(([name, value]) => name === tagName && criteria.includes(value))) {
+      return false
+    }
+  }
+  return true
+}
+
+const bruteForceMatches = (
+  corpus: CorpusEvent[],
+  name: string,
+  iteration: number,
+  events: number,
+  seed: number,
+): number => {
+  const filters = readFilters(name, iteration, events, seed)
+  return corpus.filter((event) => filters.some((filter) => matchesFilter(event, filter))).length
+}
+
+const validReport = (): Report => {
+  const shapes = lmdb.shapes.map((shape: { shape: ShapeName; count: number; rows: number }) => ({
+    name: shape.shape,
+    count: shape.count,
+    rows: shape.rows,
+  }))
+  const timing = { ops: 1, p50_us: 1, p95_us: 1, p99_us: 1, per_second: 1, rows_per_second: 1 }
+  const band = { median: 1, p10: 1, p90: 1 }
+  const bands = {
+    per_second: band,
+    rows_per_second: band,
+    p50_us: band,
+    p95_us: band,
+    p99_us: band,
+  }
+  const names = lmdb.shapes.map((shape: { shape: string }) => shape.shape)
+  return {
+    backend: 'postgres',
+    seed: 7,
+    events: 50_000,
+    repeat_count: 1,
+    event_count_read_back: 50_000,
+    shapes,
+    timings: Object.fromEntries([...names, 'read_back'].map((name) => [name, { ...timing }])),
+    bands: Object.fromEntries([...names, 'read_back'].map((name) => [name, { ...bands }])),
+    repeat_shapes: [shapes.map((shape) => ({ ...shape }))],
+    repeat_read_backs: [50_000],
+  }
+}
+
+const setShape = (
+  report: Report,
+  name: string,
+  field: 'count' | 'rows',
+  value: number,
+): void => {
+  const shape = report.shapes.find((entry) => entry.name === name)
+  if (!shape) {
+    throw new Error(`missing shape ${name}`)
+  }
+  shape[field] = value
+}
 
 describe('ts-pg-bench corpus', () => {
   it('cycles authors over 200 and wraps index 200 back to author 0', () => {
@@ -176,6 +274,174 @@ describe('ts-pg-bench percentiles, bands and rates', () => {
     expect(bands.per_second).to.deep.equal({ median: 200, p10: 100, p90: 300 })
     expect(bands.rows_per_second).to.deep.equal({ median: 400, p10: 200, p90: 600 })
     expect(bands.p99_us).to.deep.equal({ median: 30, p10: 15, p90: 45 })
+  })
+})
+
+describe('ts-pg-bench disposable target', () => {
+  it('derives the scratch URL preserving credentials, host, port and query', () => {
+    expect(
+      scratchDatabaseUrl('postgres://user:pass@host:5432/postgres?sslmode=require'),
+    ).to.equal('postgres://user:pass@host:5432/nostream_bench_ts?sslmode=require')
+    expect(scratchDatabaseUrl('postgres://user:pass@host:5432/postgres')).to.equal(
+      'postgres://user:pass@host:5432/nostream_bench_ts',
+    )
+    expect(scratchDatabaseUrl('postgres://host:5432')).to.equal(
+      'postgres://host:5432/nostream_bench_ts',
+    )
+  })
+
+  it('refuses an absent or empty PARITY_ADMIN_URL with the exact message', () => {
+    const refusal =
+      'PARITY_ADMIN_URL must name an administrative database, e.g. postgres://postgres:postgres@host:5432/postgres'
+    const attempt = (env: NodeJS.ProcessEnv): string => {
+      try {
+        return requireParityAdminUrl(env)
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
+    }
+    expect(attempt({})).to.equal(refusal)
+    expect(attempt({ PARITY_ADMIN_URL: '' })).to.equal(refusal)
+    expect(attempt({ PARITY_ADMIN_URL: 'postgres://postgres:postgres@host:5432/postgres' })).to.equal(
+      'postgres://postgres:postgres@host:5432/postgres',
+    )
+  })
+
+  it('spawns the CLI refusing before any connection attempt', function () {
+    this.timeout(30_000)
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-pg-guard-'))
+    try {
+      const out = path.join(directory, 'artifact.json')
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        DATABASE_URI: 'postgres://postgres:postgres@127.0.0.1:6120/nostream',
+        DB_URI: 'postgres://postgres:postgres@127.0.0.1:6120/nostream',
+        DB_ACQUIRE_CONNECTION_TIMEOUT: '2000',
+      }
+      delete env.PARITY_ADMIN_URL
+      const result = spawnSync(
+        process.execPath,
+        ['-r', 'ts-node/register', harnessPath, '--events', '1001', '--out', out],
+        { cwd: projectRoot, encoding: 'utf8', env, timeout: 30_000 },
+      )
+      expect(result.stdout).to.equal('')
+      expect(result.status, result.stderr).to.equal(2)
+      expect(result.stderr).to.equal(
+        'ts-pg-bench: PARITY_ADMIN_URL must name an administrative database, e.g. postgres://postgres:postgres@host:5432/postgres\n',
+      )
+      expect(fs.existsSync(out)).to.equal(false)
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('ts-pg-bench expected totals', () => {
+  it('matches a brute-force corpus scan for every shape at several sizes', () => {
+    for (const events of [1001, 2000, 4321]) {
+      const corpus = Array.from({ length: events }, (_, index) => corpusEvent(index, 7))
+      for (const name of ['by_id', 'author_kind', 'kind_since', 'tag', 'count']) {
+        const iterations = name === 'count' ? COUNT_ITERATIONS : READ_ITERATIONS
+        const sampled = new Set([
+          0,
+          1,
+          Math.floor(iterations / 2),
+          iterations - 2,
+          iterations - 1,
+        ])
+        for (let iteration = 0; iteration < iterations; iteration += 17) {
+          sampled.add(iteration)
+        }
+        for (const iteration of sampled) {
+          expect(
+            expectedMatches(name, iteration, events),
+            `${name} at ${events} events, iteration ${iteration}`,
+          ).to.equal(bruteForceMatches(corpus, name, iteration, events, 7))
+        }
+      }
+    }
+  })
+
+  it('matches the committed 50,000-event totals and the smaller reference corpora', () => {
+    const totals = expectedShapeTotals(50_000)
+    expect(totals).to.deep.equal({
+      by_id: { count: 200, rows: 200 },
+      author_kind: { count: 200, rows: 20_000 },
+      kind_since: { count: 200, rows: 99_602 },
+      tag: { count: 200, rows: 20_000 },
+      count: { count: 50, rows: 1_020_000 },
+    })
+    for (const shape of lmdb.shapes) {
+      if (shape.shape in totals) {
+        expect(totals[shape.shape as keyof typeof totals]).to.deep.equal({
+          count: shape.count,
+          rows: shape.rows,
+        })
+      }
+    }
+    expect(expectedShapeTotals(1001)).to.deep.equal({
+      by_id: { count: 200, rows: 200 },
+      author_kind: { count: 200, rows: 801 },
+      kind_since: { count: 200, rows: 69_286 },
+      tag: { count: 200, rows: 10_010 },
+      count: { count: 50, rows: 20_450 },
+    })
+    expect(expectedShapeTotals(2000)).to.deep.equal({
+      by_id: { count: 200, rows: 200 },
+      author_kind: { count: 200, rows: 1_600 },
+      kind_since: { count: 200, rows: 84_686 },
+      tag: { count: 200, rows: 20_000 },
+      count: { count: 50, rows: 40_800 },
+    })
+  })
+})
+
+describe('ts-pg-bench verification', () => {
+  const expectedByShape = [
+    ['by_id', 200, 200],
+    ['author_kind', 20_000, 200],
+    ['kind_since', 99_602, 200],
+    ['tag', 20_000, 200],
+    ['count', 1_020_000, 50],
+  ] as const
+
+  it('accepts a corpus-consistent valid report', () => {
+    expect(verifyReport(validReport())).to.deep.equal([])
+  })
+
+  for (const [name, rows, count] of expectedByShape) {
+    it(`rejects ${name} rows and count that differ from the corpus`, () => {
+      for (const delta of [-1, 1]) {
+        const wrongRows = validReport()
+        setShape(wrongRows, name, 'rows', rows + delta)
+        expect(verifyReport(wrongRows)).to.deep.equal([
+          `verify failed: shapes[${name}].rows: expected ${rows}, got ${rows + delta}`,
+        ])
+        const wrongCount = validReport()
+        setShape(wrongCount, name, 'count', count + delta)
+        expect(verifyReport(wrongCount)).to.deep.equal([
+          `verify failed: shapes[${name}].count: expected ${count}, got ${count + delta}`,
+        ])
+      }
+    })
+  }
+
+  it('reports by_id rows and count individually', () => {
+    const shortRows = validReport()
+    setShape(shortRows, 'by_id', 'rows', 199)
+    expect(verifyReport(shortRows)).to.deep.equal([
+      'verify failed: shapes[by_id].rows: expected 200, got 199',
+    ])
+    const shortCount = validReport()
+    setShape(shortCount, 'by_id', 'count', 199)
+    expect(verifyReport(shortCount)).to.deep.equal([
+      'verify failed: shapes[by_id].count: expected 200, got 199',
+    ])
+    const longRows = validReport()
+    setShape(longRows, 'by_id', 'rows', 201)
+    expect(verifyReport(longRows)).to.deep.equal([
+      'verify failed: shapes[by_id].rows: expected 200, got 201',
+    ])
   })
 })
 

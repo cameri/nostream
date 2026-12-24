@@ -51,6 +51,11 @@ jobs:
               # test/unit/scripts/deploy-with-retry.spec.ts runs the deploy
               # script, so a change to it must run the suite that asserts on it.
               - '.github/scripts/**'
+              # test/unit/scripts/ts-pg-bench.spec.ts imports the harness and reads
+              # this artifact (bench-gate.spec.ts also reads it), and tsconfig.json
+              # compiles the script, so a change to either runs the TS pipeline.
+              - 'scripts/ts-pg-bench.ts'
+              - 'docs/rewrite/benchmarks/lmdb-50k-seed7.json'
             rust:
               - 'crates/**'
               - 'Cargo.toml'
@@ -627,19 +632,12 @@ jobs:
       - name: Install baseline dependencies
         working-directory: baseline
         run: pnpm install --frozen-lockfile
-      - name: Migrate baseline database
-        working-directory: baseline
-        env:
-          DATABASE_URI: postgres://postgres:postgres@localhost:5432/postgres
-          DB_URI: postgres://postgres:postgres@localhost:5432/postgres
-        run: pnpm db:migrate
       - name: Copy harness into baseline
         run: cp scripts/ts-pg-bench.ts baseline/scripts/ts-pg-bench.ts
       - name: Run TypeScript/Postgres baseline
         working-directory: baseline
         env:
-          DATABASE_URI: postgres://postgres:postgres@localhost:5432/postgres
-          DB_URI: postgres://postgres:postgres@localhost:5432/postgres
+          PARITY_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: node -r ts-node/register scripts/ts-pg-bench.ts --events 50000 --seed 7 --repeats 3 --out /tmp/ts-pg-50k-seed7.json
       - name: Verify artifact against the LMDB workload
         run: |

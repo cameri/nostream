@@ -242,9 +242,11 @@ The baseline implementation is `src/` on `main` at commit
 `a0a01ef82fd105cc0ef7f29f170e247a74b95e22` (package 3.19.0), measured on a GitHub-hosted
 `ubuntu-latest` runner (image `ubuntu26 20261214.36.1`) on 2026-12-24 through the dispatched
 `TypeScript/Postgres baseline` job in `.github/workflows/checks.yml`. The job checks out
-`origin/main` into `baseline`, installs its dependencies under Node 24.14.1, runs its knex
-migrations against a `postgres:16-alpine` service, copies `scripts/ts-pg-bench.ts` into the
-baseline checkout and runs the 030 workload with 50,000 events, seed 7 and three repeats. The
+`origin/main` into `baseline`, installs its dependencies under Node 24.14.1, copies
+`scripts/ts-pg-bench.ts` into the baseline checkout and runs the 030 workload with 50,000 events,
+seed 7 and three repeats against a `postgres:16-alpine` service. The harness drops, creates and
+migrates its scratch database `nostream_bench_ts` itself through `PARITY_ADMIN_URL`, rather than
+relying on a separate knex migration step or `DATABASE_URI`/`DB_URI` settings. The
 artifact is `docs/rewrite/benchmarks/ts-pg-50k-seed7.json` and its run metadata sidecar is
 `docs/rewrite/benchmarks/ts-pg-50k-seed7.meta.json`; the artifact's `workload` and `shapes`
 equal the LMDB artifact's, the in-job parity check that both columns describe the same events
@@ -260,7 +262,7 @@ before the job uploads the files.
 | Machine | 4 CPUs, `Intel(R) Xeon(R) 6975P-C` |
 | Node | 24.14.1 |
 | Repeats | 3 |
-| Command | `node -r ts-node/register scripts/ts-pg-bench.ts --events 50000 --seed 7 --repeats 3 --out /tmp/ts-pg-50k-seed7.json` (run from `baseline/`) |
+| Command | `PARITY_ADMIN_URL=postgres://postgres:postgres@localhost:5432/postgres node -r ts-node/register scripts/ts-pg-bench.ts --events 50000 --seed 7 --repeats 3 --out /tmp/ts-pg-50k-seed7.json` (run from `baseline/`) |
 | Artifact | `docs/rewrite/benchmarks/ts-pg-50k-seed7.json` |
 
 **Within one run.** One row per shape, from the artifact's `shapes` and the first repeat's
