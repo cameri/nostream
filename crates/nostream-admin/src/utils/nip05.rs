@@ -160,19 +160,27 @@ pub async fn list_for_admin(
 
 /// `reverifyNip05Verification`: verify, apply the outcome, upsert, and only then answer.
 ///
-/// Every outcome is saved, with the capture's own rule (`buildMetadataVerification`,
-/// `src/handlers/event-message-handler.ts:800-870`): `verified` clears the failure count and
-/// stamps `lastVerifiedAt`; `mismatch`/`invalid` are definitive and unverify the row;
-/// `error` is transient, so the row keeps its `isVerified`/`lastVerifiedAt` and only the
-/// failure count and check time move. A non-`Verified` outcome is the caller's `502` (R10),
-/// answered after the save so the next maintenance pass sees the failure.
+/// Every outcome is saved when the clock reading is representable, with the capture's own
+/// rule (`buildMetadataVerification`, `src/handlers/event-message-handler.ts:800-870`):
+/// `verified` clears the failure count and stamps `lastVerifiedAt`; `mismatch`/`invalid` are
+/// definitive and unverify the row; `error` is transient, so the row keeps its
+/// `isVerified`/`lastVerifiedAt` and only the failure count and check time move. A
+/// non-`Verified` outcome is the caller's `502` (R10), answered after the save so the next
+/// maintenance pass sees the failure. An out-of-range clock is refused with that same `502`
+/// without saving, because no current instant can be stamped and no epoch reading may replace
+/// a row.
 pub async fn reverify(
     state: &AdminState,
     record: &Nip05Verification,
 ) -> Result<Nip05Verification, AdminError> {
-    let outcome = verify(state.fetch(), &record.nip05, &record.pubkey.to_string()).await;
+    let Some(now) = i64::try_from(state.clock().now_ms())
+        .ok()
+        .and_then(DateTime::from_timestamp_millis)
+    else {
+        return Err(AdminError::Internal(InternalFailure::ReVerificationFailed));
+    };
 
-    let now = state.now_utc();
+    let outcome = verify(state.fetch(), &record.nip05, &record.pubkey.to_string()).await;
 
     let mut updated = record.clone();
     updated.last_checked_at = now;
