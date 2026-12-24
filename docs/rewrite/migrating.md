@@ -358,4 +358,5 @@ sentence rests on the copy's read-only source access, which is
   is cardinality, not content, so it proves how many rows the copy moved and not what they held
   (ADR 0013, D4).
 - **Performance.** How long a copy takes, at what batch size, and what it does to the source's
-  load is the benchmark's (#1132 needs a host with Docker to measure the TypeScript side).
+  load is not measured by the 030 workload; the TypeScript/Postgres baseline recorded at
+  `docs/rewrite/benchmarks/ts-pg-50k-seed7.json` measures repository calls, not a copy.
