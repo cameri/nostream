@@ -72,6 +72,14 @@ fn skip_attribute(bytes: &[u8], mut index: usize) -> usize {
     }
     let mut depth = 1usize;
     while index < bytes.len() {
+        if let Some(end) = raw_string_end(bytes, index) {
+            index = end;
+            continue;
+        }
+        if bytes[index] == b'"' {
+            index = skip_string(bytes, index);
+            continue;
+        }
         match bytes[index] {
             b'[' => depth += 1,
             b']' => {
@@ -141,14 +149,12 @@ fn skip_string(bytes: &[u8], index: usize) -> usize {
 fn char_literal_end(bytes: &[u8], index: usize) -> Option<usize> {
     let next = *bytes.get(index + 1)?;
     if next == b'\\' {
-        let mut cursor = index + 2;
+        bytes.get(index + 2)?;
+        let mut cursor = index + 3;
         let limit = (index + 14).min(bytes.len());
         while cursor < limit {
             if bytes[cursor] == b'\'' {
                 return Some(cursor + 1);
-            }
-            if bytes[cursor] == b'\\' {
-                cursor += 1;
             }
             cursor += 1;
         }
@@ -447,6 +453,13 @@ fn parse_use_item(
     ) {
         index += 1;
     }
+    if matches!(
+        tokens.get(index).map(|token| token.kind),
+        Some(TokenKind::Other(b'{'))
+    ) {
+        let end = parse_use_group(tokens, index + 1, aliases);
+        return skip_to_semicolon(tokens, end);
+    }
     loop {
         let Some(token) = tokens.get(index) else {
             return index;
@@ -485,17 +498,58 @@ fn parse_use_item(
     }
 }
 
-fn collect_aliases(tokens: &[Token<'_>]) -> HashMap<String, &'static str> {
-    let mut aliases = HashMap::new();
-    let mut index = 0usize;
-    while index < tokens.len() {
-        if let TokenKind::Ident("use") = tokens[index].kind {
-            index = parse_use_item(tokens, index + 1, &mut aliases);
-        } else {
-            index += 1;
+struct AliasScopes {
+    parent: Vec<Option<usize>>,
+    aliases: Vec<HashMap<String, &'static str>>,
+    token_scopes: Vec<usize>,
+}
+
+impl AliasScopes {
+    fn resolve(&self, mut scope: usize, name: &str) -> Option<&'static str> {
+        loop {
+            if let Some(needle) = self.aliases[scope].get(name) {
+                return Some(*needle);
+            }
+            scope = self.parent[scope]?;
         }
     }
-    aliases
+}
+
+fn collect_aliases(tokens: &[Token<'_>]) -> AliasScopes {
+    let mut scopes = AliasScopes {
+        parent: vec![None],
+        aliases: vec![HashMap::new()],
+        token_scopes: vec![0; tokens.len()],
+    };
+    let mut current = 0usize;
+    let mut index = 0usize;
+    while index < tokens.len() {
+        scopes.token_scopes[index] = current;
+        match tokens[index].kind {
+            TokenKind::Ident("use") => {
+                let end = parse_use_item(tokens, index + 1, &mut scopes.aliases[current]);
+                for token_scope in &mut scopes.token_scopes[index..end] {
+                    *token_scope = current;
+                }
+                index = end;
+            }
+            TokenKind::Other(b'{') => {
+                let scope = scopes.parent.len();
+                scopes.parent.push(Some(current));
+                scopes.aliases.push(HashMap::new());
+                current = scope;
+                index += 1;
+            }
+            TokenKind::Other(b'}') => {
+                if let Some(parent) = scopes.parent[current] {
+                    current = parent;
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    scopes
 }
 
 fn scan_source(source: &str) -> Vec<(usize, &'static str)> {
@@ -513,8 +567,7 @@ fn scan_source(source: &str) -> Vec<(usize, &'static str)> {
             continue;
         };
         let Some(needle) = aliases
-            .get(name)
-            .copied()
+            .resolve(aliases.token_scopes[index], name)
             .or_else(|| canonical_clock_needle(name))
         else {
             continue;
@@ -705,6 +758,101 @@ fn clock_looking_non_code_and_non_call_identifiers_do_not_hit() {
     assert_scan(
         "fn p() { let _ = '\\''; let _ = Utc::now(); }",
         &[(1, "Utc::now")],
+    );
+}
+
+#[test]
+fn escaped_backslash_char_literals_do_not_swallow_following_calls() {
+    let source = "fn p() { let _ = ['\\\\', '\"']; let _ = std::time::SystemTime::now(); }";
+    assert_scan(source, &[(1, "SystemTime::now")]);
+    let tokens = tokenize(source.as_bytes());
+    let kinds: Vec<TokenKind<'_>> = tokens.iter().map(|token| token.kind).collect();
+    assert!(
+        kinds.windows(3).any(|window| matches!(
+            window,
+            [
+                TokenKind::Ident("SystemTime"),
+                TokenKind::PathSep,
+                TokenKind::Ident("now")
+            ]
+        )),
+        "tokenize must reach SystemTime::now after the character literals"
+    );
+    assert_scan(
+        "fn p() { let _ = ['\\\\', '\"']; }\n#[cfg(test)]\nmod tests { fn t() { let _ = chrono::Utc::now(); } }\nfn after() { let _ = std::time::SystemTime::now(); }",
+        &[(4, "SystemTime::now")],
+    );
+    assert_scan(
+        "#[cfg(test)] mod tests { fn t() { let _ = ['\\\\', '\"']; } }\nfn after() { let _ = std::time::SystemTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "fn p() { let _ = '\\\\'; let _ = Utc::now(); }",
+        &[(1, "Utc::now")],
+    );
+}
+
+#[test]
+fn clock_aliases_resolve_in_their_lexical_scope() {
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as Clock; }\nfn probe() { let _ = Clock::now(); }",
+        &[],
+    );
+    assert_scan(
+        "mod a { use std::time::SystemTime as T; fn f() { let _ = T::now(); } }\nmod b { use chrono::Utc as T; fn g() { let _ = T::now(); } }",
+        &[(1, "SystemTime::now"), (2, "Utc::now")],
+    );
+    assert_scan(
+        "mod a { use std::time::SystemTime as W; }\nmod b { fn g() { let _ = W::now(); } }",
+        &[],
+    );
+    assert_scan(
+        "fn f() { use std::time::SystemTime as L; let _ = L::now(); }\nfn g() { let _ = L::now(); }",
+        &[(1, "SystemTime::now")],
+    );
+    assert_scan(
+        "use std::time::SystemTime as T;\nmod a { fn f() { let _ = T::now(); } }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "use std::time::SystemTime as T;\nmod a { use chrono::Utc as T; fn f() { let _ = T::now(); } }\nfn p() { let _ = T::now(); }",
+        &[(2, "Utc::now"), (3, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn leading_flat_brace_use_groups_record_aliases() {
+    assert_scan(
+        "use {std::time::SystemTime as WallTime};\nfn probe() { let _ = WallTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "use {chrono::Utc as Moment};\nfn probe() { let _ = Moment::now(); }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
+        "use ::{chrono::Local as Moment};\nfn probe() { let _ = Moment::now(); }",
+        &[(2, "Local::now")],
+    );
+}
+
+#[test]
+fn attribute_string_literals_do_not_change_bracket_depth() {
+    assert_scan(
+        "#[cfg(test)] #[doc = \"[\"] mod tests { fn t() { let _ = chrono::Utc::now(); } }\nfn prod() { let _ = std::time::SystemTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "#[cfg(test)] #[doc = \"ok\"] mod tests { fn t() { let _ = chrono::Utc::now(); } }\nfn prod() { let _ = std::time::SystemTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "#[cfg(test)] #[doc = \"[\"] fn helper() {} #[doc = \"]\"] mod prod { fn f() { let _ = chrono::Utc::now(); } }",
+        &[(1, "Utc::now")],
+    );
+    assert_scan(
+        "#[cfg(test)] #[doc = r\"[\"] mod tests { fn t() { let _ = chrono::Utc::now(); } }\nfn prod() { let _ = std::time::SystemTime::now(); }",
+        &[(2, "SystemTime::now")],
     );
 }
 
