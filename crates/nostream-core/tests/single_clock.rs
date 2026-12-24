@@ -648,6 +648,10 @@ fn commented_or_quoted_cfg_test_markers_do_not_mask_production() {
         &[(2, "Utc::now")],
     );
     assert_scan(
+        "const S: &str = r#\"a \" #[cfg(test)] mod fake {\"#;\nfn production() { let _ = chrono::Utc::now(); }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
         "/* #[cfg(test)] */\nmod production { fn stamp() { let _ = chrono::Utc::now(); } }",
         &[(2, "Utc::now")],
     );
@@ -663,6 +667,10 @@ fn commented_or_quoted_cfg_test_markers_do_not_mask_production() {
         "/* #[cfg(test)] mod fake { */\nfn production() { let _ = chrono::Utc::now(); }",
         &[(2, "Utc::now")],
     );
+    assert_scan(
+        "fn p() { let _ = '\"'; }\n#[cfg(test)]\nmod tests { fn t() { let _ = chrono::Utc::now(); } }\nfn after() { let _ = std::time::SystemTime::now(); }",
+        &[(4, "SystemTime::now")],
+    );
 }
 
 #[test]
@@ -673,6 +681,7 @@ fn clock_looking_non_code_and_non_call_identifiers_do_not_hit() {
     assert_scan("fn p() { let _ = br#\"Utc::now\"#; }", &[]);
     assert_scan("fn p() { let _ = cr#\"Utc::now\"#; }", &[]);
     assert_scan("fn p() { let _ = r##\"Utc::now\"##; }", &[]);
+    assert_scan("fn p() { let _ = r#\"a \" Utc::now\"#; }", &[]);
     assert_scan("fn p() { let _ = Utc::now_ms(); }", &[]);
     assert_scan("fn p() { let _ = FooUtc::now(); }", &[]);
     assert_scan(
