@@ -793,27 +793,47 @@ fn escaped_backslash_char_literals_do_not_swallow_following_calls() {
 }
 
 #[test]
-fn clock_aliases_resolve_in_their_lexical_scope() {
+fn module_alias_does_not_leak_to_file_scope() {
     assert_scan(
         "mod a { pub use std::time::SystemTime as Clock; }\nfn probe() { let _ = Clock::now(); }",
         &[],
     );
+}
+
+#[test]
+fn sibling_modules_resolve_their_own_aliases() {
     assert_scan(
         "mod a { use std::time::SystemTime as T; fn f() { let _ = T::now(); } }\nmod b { use chrono::Utc as T; fn g() { let _ = T::now(); } }",
         &[(1, "SystemTime::now"), (2, "Utc::now")],
     );
+}
+
+#[test]
+fn module_alias_does_not_leak_to_sibling_module() {
     assert_scan(
         "mod a { use std::time::SystemTime as W; }\nmod b { fn g() { let _ = W::now(); } }",
         &[],
     );
+}
+
+#[test]
+fn function_local_alias_does_not_escape_its_function() {
     assert_scan(
         "fn f() { use std::time::SystemTime as L; let _ = L::now(); }\nfn g() { let _ = L::now(); }",
         &[(1, "SystemTime::now")],
     );
+}
+
+#[test]
+fn outer_alias_is_inherited_by_nested_module() {
     assert_scan(
         "use std::time::SystemTime as T;\nmod a { fn f() { let _ = T::now(); } }",
         &[(2, "SystemTime::now")],
     );
+}
+
+#[test]
+fn inner_alias_shadows_outer_only_inside_its_scope() {
     assert_scan(
         "use std::time::SystemTime as T;\nmod a { use chrono::Utc as T; fn f() { let _ = T::now(); } }\nfn p() { let _ = T::now(); }",
         &[(2, "Utc::now"), (3, "SystemTime::now")],
