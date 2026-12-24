@@ -753,6 +753,7 @@ struct ScriptedDvmJobs {
     pause_cleanup: AtomicBool,
     panic_on_second_claim: AtomicBool,
     claim_calls: AtomicUsize,
+    cleanup_calls: AtomicUsize,
     legacy_calls: AtomicUsize,
     cleanup_gate: tokio::sync::Semaphore,
     cleanup_entered: tokio::sync::Notify,
@@ -766,6 +767,7 @@ impl ScriptedDvmJobs {
             pause_cleanup: AtomicBool::new(false),
             panic_on_second_claim: AtomicBool::new(false),
             claim_calls: AtomicUsize::new(0),
+            cleanup_calls: AtomicUsize::new(0),
             legacy_calls: AtomicUsize::new(0),
             cleanup_gate: tokio::sync::Semaphore::new(0),
             cleanup_entered: tokio::sync::Notify::new(),
@@ -786,6 +788,10 @@ impl ScriptedDvmJobs {
 
     fn release_cleanup(&self) {
         self.cleanup_gate.add_permits(1);
+    }
+
+    fn cleanup_calls(&self) -> usize {
+        self.cleanup_calls.load(Ordering::SeqCst)
     }
 
     fn legacy_calls(&self) -> usize {
@@ -820,6 +826,7 @@ impl DvmJobRepository for ScriptedDvmJobs {
         update: &'a DvmJobUpdate,
     ) -> StorageFuture<'a, Option<DvmJob>> {
         Box::pin(async move {
+            self.cleanup_calls.fetch_add(1, Ordering::SeqCst);
             if self.fail_cleanup.load(Ordering::SeqCst) {
                 return Err(StorageError::InvalidArgument {
                     message: "test: the cleanup status write failed",
@@ -1202,6 +1209,11 @@ async fn a_failed_cleanup_update_is_retained_and_reconciled() {
         .expect("the second run drains")
         .expect("the second run joins");
     assert!(second_result.is_ok(), "a drain is not an error");
+    assert_eq!(
+        jobs.cleanup_calls(),
+        2,
+        "the reconciled failure is not retried on a later drain"
+    );
 }
 
 #[tokio::test]
