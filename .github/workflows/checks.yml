@@ -583,3 +583,108 @@ jobs:
         run: gh extension install github/gh-actions-lock --pin v0.4.1
       - name: Verify the lockfile against the workflows
         run: gh actions-lock --verify
+
+  ts-pg-baseline:
+    name: TypeScript/Postgres baseline
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    permissions:
+      contents: read
+    steps:
+      # The dispatched branch carries the harness; the baseline checkout beside it is the
+      # implementation that is measured.
+      - name: Checkout
+        uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - name: Checkout baseline main
+        uses: actions/checkout@v4.4.0
+        with:
+          ref: main
+          path: baseline
+          persist-credentials: false
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4.3.0
+      - name: Setup Node 24.14.1
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '24.14.1'
+          cache: pnpm
+          cache-dependency-path: baseline/pnpm-lock.yaml
+      - name: Install baseline dependencies
+        working-directory: baseline
+        run: pnpm install --frozen-lockfile
+      - name: Migrate baseline database
+        working-directory: baseline
+        env:
+          DATABASE_URI: postgres://postgres:postgres@localhost:5432/postgres
+          DB_URI: postgres://postgres:postgres@localhost:5432/postgres
+        run: pnpm db:migrate
+      - name: Copy harness into baseline
+        run: cp scripts/ts-pg-bench.ts baseline/scripts/ts-pg-bench.ts
+      - name: Run TypeScript/Postgres baseline
+        working-directory: baseline
+        env:
+          DATABASE_URI: postgres://postgres:postgres@localhost:5432/postgres
+          DB_URI: postgres://postgres:postgres@localhost:5432/postgres
+        run: node -r ts-node/register scripts/ts-pg-bench.ts --events 50000 --seed 7 --repeats 3 --out /tmp/ts-pg-50k-seed7.json
+      - name: Verify artifact against the LMDB workload
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          const fs = require('node:fs')
+          const lmdb = JSON.parse(fs.readFileSync('docs/rewrite/benchmarks/lmdb-50k-seed7.json', 'utf8'))
+          const ts = JSON.parse(fs.readFileSync('/tmp/ts-pg-50k-seed7.json', 'utf8'))
+          assert.equal(lmdb.schema, 2, 'lmdb schema')
+          assert.equal(ts.schema, 2, 'ts schema')
+          assert.equal(ts.backend, 'postgres', 'ts backend')
+          assert.equal(ts.seed, lmdb.seed, 'seed')
+          assert.equal(ts.events, lmdb.events, 'events')
+          assert.equal(ts.event_count_read_back, ts.events, 'event_count_read_back')
+          assert.deepStrictEqual(ts.workload, lmdb.workload, 'workload')
+          assert.deepStrictEqual(ts.shapes, lmdb.shapes, 'shapes')
+          console.log('artifact matches the LMDB 030 workload and shapes')
+          NODE
+      - name: Write run metadata
+        run: |
+          set -euo pipefail
+          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
+            echo "ImageOS and ImageVersion must be set by the GitHub-hosted runner" >&2
+            exit 1
+          fi
+          commit="$(git -C baseline rev-parse HEAD)"
+          date="$(date -u +%F)"
+          RUNNER_IMAGE="$ImageOS $ImageVersion" RUN_DATE="$date" RUN_COMMIT="$commit" node <<'NODE'
+          const fs = require('node:fs')
+          const { RUNNER_IMAGE, RUN_DATE, RUN_COMMIT } = process.env
+          if (!/^[0-9a-f]{40}$/.test(RUN_COMMIT)) {
+            throw new Error(`baseline commit is not 40 hex characters: ${RUN_COMMIT}`)
+          }
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(RUN_DATE)) {
+            throw new Error(`UTC date is not YYYY-MM-DD: ${RUN_DATE}`)
+          }
+          fs.writeFileSync(
+            '/tmp/ts-pg-50k-seed7.meta.json',
+            `${JSON.stringify({ runner_image: RUNNER_IMAGE, date: RUN_DATE, commit: RUN_COMMIT }, null, 2)}\n`,
+          )
+          NODE
+      - name: Upload baseline artifact
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: ts-pg-50k-seed7
+          path: |
+            /tmp/ts-pg-50k-seed7.json
+            /tmp/ts-pg-50k-seed7.meta.json
