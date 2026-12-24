@@ -171,7 +171,11 @@ where
 
 /// `claimBatch`: one transaction claims pending-or-stale rows and marks them processing. It
 /// opens its own transaction, exactly as the capture does. The injected clock is read only
-/// after `pool.begin` succeeds, so a wait for a connection is not charged to the lease.
+/// after `pool.begin` succeeds, so a wait for a connection is not charged to the lease. The
+/// sample precedes the claim `SELECT`, the claim `UPDATE` and the commit, and `updated_at`
+/// is set from the sampled `now` rather than the commit instant; the time the database
+/// spends on those operations after the sample still counts toward the processing lease
+/// and shortens its effective length by that elapsed time.
 pub(crate) async fn claim_batch(
     pool: &PgPool,
     limit: u64,
