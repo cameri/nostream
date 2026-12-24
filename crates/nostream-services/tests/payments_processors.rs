@@ -410,6 +410,8 @@ async fn lnurl_creates_a_uuid_invoice_and_reads_back_settlement() {
 
 #[tokio::test]
 async fn lnbits_sends_sats_and_an_hmac_then_decodes_both_timestamp_shapes() {
+    use hmac::{Hmac, KeyInit, Mac};
+
     let http = testing::RecordingHttpClient::new();
     let processor = resolve(
         &settings(Processor::Lnbits, lnbits_settings()),
@@ -450,14 +452,19 @@ async fn lnbits_sends_sats_and_an_hmac_then_decodes_both_timestamp_shapes() {
     assert_eq!(body["memo"], serde_json::json!("admission"));
     assert_eq!(body["extra"]["internalId"], serde_json::json!("requester"));
     assert_eq!(body["out"], serde_json::json!(false));
-    let webhook = body["webhook"].as_str().expect("webhook");
-    assert!(webhook.contains("hmac="));
-    let hmac = webhook.split("hmac=").nth(1).expect("the hmac");
-    let decoded = hmac.replace("%3A", ":");
-    let (expiry, digest) = decoded.split_once(':').expect("expiry:digest");
+    let token = body["webhook"]
+        .as_str()
+        .expect("webhook")
+        .strip_prefix("https://relay.example.com/callbacks/lnbits?hmac=")
+        .expect("the callback URL");
+    let (expiry, digest) = token.split_once("%3A").expect("expiry:digest");
     assert!(expiry.parse::<i64>().is_ok());
-    assert_eq!(digest.len(), 64);
-    assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    // The capture's deriveFromSecret("lnbits-callback-hmac-key") with SECRET=secret.
+    let key = hex::decode("187f4a870fcdd060e8d23dcb8e09f6f50d25fc9ba806982f4c9990e24eac9083")
+        .expect("the callback key");
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key).expect("the HMAC key");
+    mac.update(expiry.as_bytes());
+    assert_eq!(digest, hex::encode(mac.finalize().into_bytes()));
 
     assert_eq!(created.amount_requested, 1);
     assert_eq!(created.unit, InvoiceUnit::Sats);

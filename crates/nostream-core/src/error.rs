@@ -25,6 +25,10 @@ pub enum CoreError {
     #[error("invalid signature")]
     InvalidSignature,
 
+    /// HMAC rejected the key supplied for secret derivation.
+    #[error("{0}")]
+    InvalidHmacKey(#[source] hmac::digest::InvalidLength),
+
     /// `created_at` is farther ahead of the reference time than the relay allows
     /// (`src/handlers/event-message-handler.ts:204-212`).
     #[error("rejected: created_at is more than {delta} seconds in the future")]

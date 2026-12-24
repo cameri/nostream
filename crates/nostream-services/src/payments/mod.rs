@@ -227,9 +227,3 @@ pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, ServicesEr
 
     Ok(mac.finalize().into_bytes().to_vec())
 }
-
-/// `deriveFromSecret(purpose)`: `HMAC-SHA256(SECRET, purpose)`
-/// (`src/utils/secret.ts:3-9`).
-pub(crate) fn derive_from_secret(secret: &str, purpose: &str) -> Result<Vec<u8>, ServicesError> {
-    hmac_sha256(secret.as_bytes(), purpose.as_bytes())
-}
