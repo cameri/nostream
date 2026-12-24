@@ -12,8 +12,10 @@
 //! rows than requested. Every [`dvm_specs`] factory invocation builds a fresh orchestrator, so
 //! a restarted run starts a new child. A run that ends without the drain (its future is
 //! dropped, aborted or panics) kills the child it started and fails its in-flight jobs with
-//! `worker shutting down`. When stdout closes before the child exits, a kill request still
-//! reaches the child (`#1102`).
+//! `worker shutting down`; claimed jobs and pending jobs stay tracked until their failure
+//! update completes, so a cleanup retried after an abort still reaches every one of them.
+//! When stdout closes before the child exits, a kill request still reaches the child
+//! (`#1102`).
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -120,6 +122,9 @@ pub struct DvmOrchestrator {
     poll_interval: Duration,
     write_timeout: Duration,
     pending: Mutex<HashMap<EventId, PendingJob>>,
+    /// Jobs this run claimed from the repository whose source event has not been read yet;
+    /// kept here so an aborted dispatch still fails them on cleanup.
+    claimed: Mutex<HashMap<EventId, DvmJob>>,
     child: tokio::sync::Mutex<Option<WorkerHandle>>,
     events: mpsc::UnboundedSender<WorkerEvent>,
     receiver: Mutex<Option<mpsc::UnboundedReceiver<WorkerEvent>>>,
@@ -150,6 +155,7 @@ impl DvmOrchestrator {
             poll_interval,
             write_timeout: DEFAULT_WRITE_TIMEOUT,
             pending: Mutex::new(HashMap::new()),
+            claimed: Mutex::new(HashMap::new()),
             child: tokio::sync::Mutex::new(None),
             events,
             receiver: Mutex::new(Some(receiver)),
@@ -314,6 +320,10 @@ impl DvmOrchestrator {
                     .await
                 {
                     Ok(true) => {
+                        self.claimed
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .insert(candidate.id, candidate.clone());
                         selected = Some(candidate);
                         break;
                     }
@@ -360,6 +370,10 @@ impl DvmOrchestrator {
         let Some(record) = record else {
             self.fail_job(&job_id, "source event not found", false)
                 .await;
+            self.claimed
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&job_id);
             return;
         };
 
@@ -382,6 +396,10 @@ impl DvmOrchestrator {
                     timeout: timer.abort_handle(),
                 },
             );
+        self.claimed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&job_id);
 
         let message = serde_json::json!({
             "id": request.id.to_string(),
@@ -393,12 +411,12 @@ impl DvmOrchestrator {
 
         if !self.send_line(&message.to_string()).await {
             timer.abort();
+            self.fail_job(&job_id, "unable to send job to worker process", false)
+                .await;
             self.pending
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .remove(&job_id);
-            self.fail_job(&job_id, "unable to send job to worker process", false)
-                .await;
         }
     }
 
@@ -415,18 +433,18 @@ impl DvmOrchestrator {
             return;
         };
 
-        let pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&id);
-
-        let Some(pending) = pending else {
-            // A reply for a job this process no longer tracks: dropped, not an error.
-            return;
+        let (job, request) = {
+            let pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(pending) = pending.get(&id) else {
+                // A reply for a job this process no longer tracks: dropped, not an error.
+                return;
+            };
+            pending.timeout.abort();
+            (pending.job.clone(), pending.request.clone())
         };
-
-        pending.timeout.abort();
 
         let content = message
             .get("content")
@@ -434,22 +452,33 @@ impl DvmOrchestrator {
             .map(str::to_owned)
             .unwrap_or_else(|| message.to_string());
 
-        self.publish_result(&pending.job, &pending.request, content)
-            .await;
+        self.publish_result(&job, &request, content).await;
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&id);
     }
 
     async fn handle_timeout(&self, id: &EventId) {
-        let pending = self
+        let tracked = self
             .pending
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(id);
+            .get(id)
+            .is_some_and(|pending| {
+                pending.timeout.abort();
+                true
+            });
 
-        if pending.is_none() {
+        if !tracked {
             return;
         }
 
         self.fail_job(id, "worker timeout", true).await;
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(id);
         self.kill_worker().await;
     }
 
@@ -460,26 +489,53 @@ impl DvmOrchestrator {
             *slot = None;
         }
 
-        let pending: Vec<PendingJob> = self
+        self.fail_all_in_flight(
+            &format!(
+                "worker exited (code={}, signal={})",
+                display_option(code),
+                display_option(signal)
+            ),
+            false,
+        )
+        .await;
+    }
+
+    /// Fails every in-flight job with `error`, keeping each entry tracked until its failed
+    /// update completes: a drain that is dropped mid-update is retried by [`RunGuard`] and
+    /// still reaches the job.
+    async fn fail_all_in_flight(&self, error: &str, timed_out: bool) {
+        let claimed: Vec<DvmJob> = self
+            .claimed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let pending: Vec<EventId> = self
             .pending
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain()
-            .map(|(_, pending)| pending)
+            .iter()
+            .map(|(id, pending)| {
+                pending.timeout.abort();
+                *id
+            })
             .collect();
 
-        for pending in pending {
-            pending.timeout.abort();
-            self.fail_job(
-                &pending.job.id,
-                &format!(
-                    "worker exited (code={}, signal={})",
-                    display_option(code),
-                    display_option(signal)
-                ),
-                false,
-            )
-            .await;
+        for job in claimed {
+            self.fail_job(&job.id, error, timed_out).await;
+            self.claimed
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&job.id);
+        }
+
+        for id in pending {
+            self.fail_job(&id, error, timed_out).await;
+            self.pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&id);
         }
     }
 
@@ -558,21 +614,7 @@ impl DvmOrchestrator {
     /// Fails every in-flight job, then kills the child. The run loop calls this on drain.
     pub async fn shutdown_worker(&self) {
         self.closing.store(true, Ordering::SeqCst);
-
-        let pending: Vec<PendingJob> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .drain()
-            .map(|(_, pending)| pending)
-            .collect();
-
-        for pending in pending {
-            pending.timeout.abort();
-            self.fail_job(&pending.job.id, "worker shutting down", false)
-                .await;
-        }
-
+        self.fail_all_in_flight("worker shutting down", false).await;
         self.kill_worker().await;
     }
 
@@ -726,8 +768,9 @@ fn display_option(value: Option<i32>) -> String {
 /// channel and state), so a restarted run starts a new child and dispatches again. A kill
 /// holds the worker's slot and dispatch until the old child's `Exit` is consumed; dispatch
 /// pages past unclaimable `PickedUp` rows; a run ending without the drain kills its child and
-/// fails its in-flight jobs with `worker shutting down`; and a child whose stdout closes is
-/// still reachable by the kill request (`#1102`).
+/// fails every claimed and pending job with `worker shutting down`, keeping each job tracked
+/// until its failure update completes so a retried cleanup reaches it; and a child whose
+/// stdout closes is still reachable by the kill request (`#1102`).
 pub fn dvm_specs(context: &ServiceContext) -> Result<Vec<WorkerSpec>, ServicesError> {
     let Some(workers) = context
         .settings
@@ -769,17 +812,20 @@ pub fn dvm_specs(context: &ServiceContext) -> Result<Vec<WorkerSpec>, ServicesEr
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use std::sync::Arc;
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use nostream_core::event::{Event, EventId, Kind};
+    use nostream_core::event::{Event, EventId, Kind, Pubkey};
+    use nostream_core::lifecycle::ShutdownState;
     use nostream_core::relay_key::RelayKeySource;
     use nostream_storage::repositories::{
-        DvmJob, DvmJobRepository, DvmJobStatus, EventRepository, FieldUpdate,
+        DvmJob, DvmJobRepository, DvmJobStatus, DvmJobUpdate, EventRepository, FieldUpdate,
+        StorageFuture,
     };
-    use tokio::sync::broadcast;
+    use tokio::sync::{Notify, Semaphore, broadcast};
 
-    use super::{DvmOrchestrator, DvmWorkerConfig};
+    use super::{DvmOrchestrator, DvmWorkerConfig, WorkerHandle};
     use crate::testing::{
         self, InMemoryDeliveryLogRepository, InMemoryDvmJobRepository, InMemoryEventRepository,
         InMemoryInvoiceRepository, InMemoryNip05Repository, InMemoryOutboxRepository,
@@ -807,20 +853,17 @@ mod tests {
         }
     }
 
-    fn build_test_orchestrator(
-        seeded_events: Vec<Event>,
-        seeded_jobs: Vec<DvmJob>,
+    fn orchestrator_over(
+        events: Arc<dyn EventRepository>,
+        dvm_jobs: Arc<dyn DvmJobRepository>,
         script: &str,
-    ) -> (Arc<DvmOrchestrator>, Arc<InMemoryDvmJobRepository>) {
-        let events = InMemoryEventRepository::with_events(seeded_events);
-        let jobs = InMemoryDvmJobRepository::new();
-        jobs.set_jobs(seeded_jobs);
+    ) -> Arc<DvmOrchestrator> {
         let stores = Arc::new(ServiceStores {
-            events: Arc::clone(&events) as Arc<dyn EventRepository>,
+            events,
             users: InMemoryUserRepository::new(),
             invoices: InMemoryInvoiceRepository::new(),
             nip05: InMemoryNip05Repository::new(),
-            dvm_jobs: Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            dvm_jobs,
             notification_outbox: InMemoryOutboxRepository::new(),
             notification_delivery_log: InMemoryDeliveryLogRepository::new(),
             reports: InMemoryReportRepository::new(),
@@ -833,7 +876,8 @@ mod tests {
             kinds: None,
             timeout: Duration::from_millis(5_000),
         };
-        let orchestrator = Arc::new(DvmOrchestrator::new(
+
+        Arc::new(DvmOrchestrator::new(
             Arc::new(testing::settings()),
             stores,
             Arc::new(RelayKeySource::from_values(Some("01".repeat(32)), None)),
@@ -841,9 +885,99 @@ mod tests {
             hub,
             config,
             Duration::from_millis(25),
-        ));
+        ))
+    }
+
+    fn build_test_orchestrator(
+        seeded_events: Vec<Event>,
+        seeded_jobs: Vec<DvmJob>,
+        script: &str,
+    ) -> (Arc<DvmOrchestrator>, Arc<InMemoryDvmJobRepository>) {
+        let events = InMemoryEventRepository::with_events(seeded_events);
+        let jobs = InMemoryDvmJobRepository::new();
+        jobs.set_jobs(seeded_jobs);
+        let orchestrator = orchestrator_over(
+            Arc::clone(&events) as Arc<dyn EventRepository>,
+            Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            script,
+        );
 
         (orchestrator, jobs)
+    }
+
+    /// A DVM job store whose next `update_status` pauses after signalling `entered_update`,
+    /// so a test can abort a drain while its failure update is still awaited.
+    struct PausingJobs {
+        inner: Arc<InMemoryDvmJobRepository>,
+        pause_update: Mutex<Option<Arc<Semaphore>>>,
+        entered_update: Notify,
+    }
+
+    impl PausingJobs {
+        fn new(inner: Arc<InMemoryDvmJobRepository>) -> Arc<Self> {
+            Arc::new(Self {
+                inner,
+                pause_update: Mutex::new(None),
+                entered_update: Notify::new(),
+            })
+        }
+
+        fn pause_next_update(&self) {
+            *self
+                .pause_update
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some(Arc::new(Semaphore::new(0)));
+        }
+    }
+
+    impl DvmJobRepository for PausingJobs {
+        fn create<'a>(
+            &'a self,
+            id: &'a EventId,
+            requester: &'a Pubkey,
+            kind: Kind,
+        ) -> StorageFuture<'a, DvmJob> {
+            self.inner.create(id, requester, kind)
+        }
+
+        fn find_by_id<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<DvmJob>> {
+            self.inner.find_by_id(id)
+        }
+
+        fn assign_worker<'a>(
+            &'a self,
+            id: &'a EventId,
+            worker_index: i32,
+        ) -> StorageFuture<'a, bool> {
+            self.inner.assign_worker(id, worker_index)
+        }
+
+        fn update_status<'a>(
+            &'a self,
+            update: &'a DvmJobUpdate,
+        ) -> StorageFuture<'a, Option<DvmJob>> {
+            Box::pin(async move {
+                let pause = self
+                    .pause_update
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                if let Some(gate) = pause {
+                    self.entered_update.notify_one();
+                    let _ = gate.acquire().await;
+                }
+                self.inner.update_status(update).await
+            })
+        }
+
+        fn find_pending_jobs<'a>(
+            &'a self,
+            limit: u64,
+            kinds: Option<&'a [Kind]>,
+        ) -> StorageFuture<'a, Vec<DvmJob>> {
+            self.inner.find_pending_jobs(limit, kinds)
+        }
     }
 
     fn job_status(jobs: &InMemoryDvmJobRepository, id: EventId) -> DvmJobStatus {
@@ -852,6 +986,16 @@ mod tests {
             .find(|job| job.id == id)
             .expect("the job is stored")
             .status
+    }
+
+    async fn await_true(what: &str, mut condition: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
     }
 
     async fn await_recorded(record: &std::path::Path, id: EventId) {
@@ -958,5 +1102,188 @@ mod tests {
             jobs.updates().iter().all(|update| update.id != job_two.id),
             "the old child's exit never records a failure for the new job"
         );
+    }
+
+    #[tokio::test]
+    async fn send_line_does_not_write_to_a_kill_pending_child() {
+        let mut process = tokio::process::Command::new("sh")
+            .args(["-c", "cat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("the child spawns");
+        let stdin = process.stdin.take().expect("the child stdin");
+        let (orchestrator, _jobs) = build_test_orchestrator(Vec::new(), Vec::new(), "cat");
+        *orchestrator.child.lock().await = Some(WorkerHandle { stdin, kill: None });
+
+        assert!(
+            !orchestrator.send_line("request").await,
+            "a child awaiting its kill is not written to"
+        );
+        let _ = process.kill().await;
+    }
+
+    #[tokio::test]
+    async fn an_aborted_run_fails_a_job_claimed_before_the_source_event_read() {
+        let event = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+        let job = job_for(&event);
+        let events = InMemoryEventRepository::with_events(vec![event]);
+        let _gate = events.gate_reads();
+        let jobs = InMemoryDvmJobRepository::new();
+        jobs.set_jobs(vec![job.clone()]);
+        let orchestrator = orchestrator_over(
+            Arc::clone(&events) as Arc<dyn EventRepository>,
+            Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            "sleep 60",
+        );
+        let run = tokio::spawn(Arc::clone(&orchestrator).run(ShutdownState::new()));
+
+        await_true(
+            "the dispatch claims the job before the gated source read",
+            || {
+                orchestrator
+                    .claimed
+                    .lock()
+                    .expect("claimed")
+                    .contains_key(&job.id)
+            },
+        )
+        .await;
+        assert_eq!(job_status(&jobs, job.id), DvmJobStatus::PickedUp);
+
+        run.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+        await_true("the claimed job becomes terminal Failed", || {
+            job_status(&jobs, job.id) == DvmJobStatus::Failed
+        })
+        .await;
+        let failure = jobs
+            .updates()
+            .into_iter()
+            .find(|update| update.id == job.id)
+            .expect("the failed update");
+        assert_eq!(
+            failure.error,
+            FieldUpdate::Set("worker shutting down".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_aborted_result_publication_fails_the_job_on_cleanup() {
+        let event = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+        let job = job_for(&event);
+        let events = InMemoryEventRepository::with_events(vec![event]);
+        let inner = InMemoryDvmJobRepository::new();
+        inner.set_jobs(vec![job.clone()]);
+        let jobs = PausingJobs::new(Arc::clone(&inner));
+        let orchestrator = orchestrator_over(
+            Arc::clone(&events) as Arc<dyn EventRepository>,
+            Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            "cat",
+        );
+        jobs.pause_next_update();
+        let run = tokio::spawn(Arc::clone(&orchestrator).run(ShutdownState::new()));
+
+        tokio::time::timeout(Duration::from_secs(5), jobs.entered_update.notified())
+            .await
+            .expect("the result publication pauses in its status update");
+        assert!(
+            orchestrator
+                .pending
+                .lock()
+                .expect("pending")
+                .contains_key(&job.id),
+            "the job stays tracked while its result is published"
+        );
+
+        run.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+        await_true("the job becomes terminal Failed", || {
+            job_status(&inner, job.id) == DvmJobStatus::Failed
+        })
+        .await;
+        let failure = inner
+            .updates()
+            .into_iter()
+            .find(|update| update.id == job.id)
+            .expect("the failed update");
+        assert_eq!(failure.status, DvmJobStatus::Failed);
+        assert_eq!(
+            failure.error,
+            FieldUpdate::Set("worker shutting down".to_owned())
+        );
+    }
+
+    async fn assert_paused_drain_retries(script: &str, from_exit: bool) {
+        let first = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "first");
+        let second = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "second");
+        let job_one = job_for(&first);
+        let job_two = job_for(&second);
+        let events = InMemoryEventRepository::with_events(vec![first, second]);
+        let inner = InMemoryDvmJobRepository::new();
+        inner.set_jobs(vec![job_one.clone(), job_two.clone()]);
+        let jobs = PausingJobs::new(Arc::clone(&inner));
+        let orchestrator = orchestrator_over(
+            Arc::clone(&events) as Arc<dyn EventRepository>,
+            Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            script,
+        );
+        let shutdown = ShutdownState::new();
+        if from_exit {
+            jobs.pause_next_update();
+        }
+        let run = tokio::spawn(Arc::clone(&orchestrator).run(shutdown.clone()));
+
+        if from_exit {
+            tokio::time::timeout(Duration::from_secs(5), jobs.entered_update.notified())
+                .await
+                .expect("the exit drain pauses in its failure update");
+        } else {
+            await_true("both jobs are pending", || {
+                orchestrator.pending.lock().expect("pending").len() == 2
+            })
+            .await;
+            jobs.pause_next_update();
+            shutdown.begin_draining();
+            tokio::time::timeout(Duration::from_secs(5), jobs.entered_update.notified())
+                .await
+                .expect("the drain pauses in its failure update");
+        }
+        assert_eq!(
+            orchestrator.pending.lock().expect("pending").len(),
+            2,
+            "both pending jobs stay tracked while the first failure update is paused"
+        );
+
+        run.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+        await_true("both jobs become terminal Failed", || {
+            [job_one.id, job_two.id]
+                .into_iter()
+                .all(|id| job_status(&inner, id) == DvmJobStatus::Failed)
+        })
+        .await;
+        for id in [job_one.id, job_two.id] {
+            let failure = inner
+                .updates()
+                .into_iter()
+                .find(|update| update.id == id)
+                .expect("the failed update");
+            assert_eq!(
+                failure.error,
+                FieldUpdate::Set("worker shutting down".to_owned())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_aborted_drain_keeps_pending_jobs_visible_to_the_cleanup_retry() {
+        assert_paused_drain_retries("sleep 60", false).await;
+    }
+
+    #[tokio::test]
+    async fn an_aborted_exit_drain_keeps_pending_jobs_visible_to_the_cleanup_retry() {
+        assert_paused_drain_retries("read a; read b", true).await;
     }
 }
