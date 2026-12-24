@@ -1685,11 +1685,24 @@ impl InviteCodeRepository for InMemoryInviteCodeRepository {
     }
 }
 
+/// Applies one status update to a job row, leaving fields an `Absent` update does not name.
+fn apply_dvm_update(job: &mut DvmJob, update: &DvmJobUpdate) {
+    job.status = update.status;
+    if let FieldUpdate::Set(result) = &update.result_event_id {
+        job.result_event_id = Some(*result);
+    }
+    if let FieldUpdate::Set(error) = &update.error {
+        job.error = Some(error.clone());
+    }
+    job.updated_at = chrono::Utc::now();
+}
+
 /// A DVM job repository holding its rows in memory.
 #[derive(Debug, Default)]
 pub struct InMemoryDvmJobRepository {
     jobs: Mutex<Vec<DvmJob>>,
     pending_calls: Mutex<Vec<(u64, Option<Vec<Kind>>)>>,
+    claimable_calls: Mutex<Vec<(u64, Option<Vec<Kind>>)>>,
     assigned: Mutex<Vec<(EventId, i32)>>,
     updates: Mutex<Vec<DvmJobUpdate>>,
     fail_writes: AtomicBool,
@@ -1725,6 +1738,14 @@ impl InMemoryDvmJobRepository {
     /// The `(limit, kinds)` of every `find_pending_jobs`.
     pub fn pending_calls(&self) -> Vec<(u64, Option<Vec<Kind>>)> {
         self.pending_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// The `(limit, kinds)` of every `find_claimable_jobs`.
+    pub fn claimable_calls(&self) -> Vec<(u64, Option<Vec<Kind>>)> {
+        self.claimable_calls
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -1849,16 +1870,44 @@ impl DvmJobRepository for InMemoryDvmJobRepository {
                 return Ok::<Option<DvmJob>, StorageError>(None);
             };
 
-            job.status = update.status;
-            if let FieldUpdate::Set(result) = &update.result_event_id {
-                job.result_event_id = Some(*result);
-            }
-            if let FieldUpdate::Set(error) = &update.error {
-                job.error = Some(error.clone());
-            }
-            job.updated_at = chrono::Utc::now();
+            apply_dvm_update(job, update);
 
             Ok(Some(job.clone()))
+        })
+    }
+
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>> {
+        Box::pin(async move {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err(StorageError::InvalidArgument {
+                    message: "in-memory double: the dvm job write failed",
+                });
+            }
+
+            let updated = {
+                let mut jobs = self
+                    .jobs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let Some(job) = jobs.iter_mut().find(|job| job.id == update.id) else {
+                    return Ok::<Option<DvmJob>, StorageError>(None);
+                };
+                if !job.status.is_pending() {
+                    return Ok(None);
+                }
+                apply_dvm_update(job, update);
+                job.clone()
+            };
+
+            self.updates
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(update.clone());
+
+            Ok(Some(updated))
         })
     }
 
@@ -1884,6 +1933,34 @@ impl DvmJobRepository for InMemoryDvmJobRepository {
                     matches!(job.status, DvmJobStatus::Submitted | DvmJobStatus::PickedUp)
                 })
                 .filter(|job| kinds.is_none_or(|kinds| kinds.contains(&job.kind)))
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn find_claimable_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>> {
+        Box::pin(async move {
+            self.claimable_calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((limit, kinds.map(<[Kind]>::to_vec)));
+
+            let jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            Ok(jobs
+                .iter()
+                .filter(|job| job.status == DvmJobStatus::Submitted)
+                .filter(|job| {
+                    kinds.is_none_or(|kinds| kinds.is_empty() || kinds.contains(&job.kind))
+                })
                 .take(limit as usize)
                 .cloned()
                 .collect())

@@ -5,20 +5,25 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nostream_config::settings::{Dvm, DvmWorker};
-use nostream_core::Kind;
 use nostream_core::PublishedEvent;
 use nostream_core::lifecycle::ShutdownState;
 use nostream_core::relay_key::RelayKeySource;
+use nostream_core::{EventId, Kind, Pubkey};
+use nostream_services::scheduler::Supervisor;
 use nostream_services::testing;
 use nostream_services::unavailable::ServiceStores;
 use nostream_services::workers::dvm_orchestrator::{
     DEFAULT_JOB_TIMEOUT_MS, DEFAULT_POLL_INTERVAL_MS, DISPATCH_BATCH_SIZE, DvmOrchestrator,
     DvmWorkerConfig, dvm_specs,
 };
-use nostream_storage::repositories::{DvmJob, DvmJobStatus, DvmJobUpdate, FieldUpdate};
+use nostream_storage::StorageError;
+use nostream_storage::repositories::{
+    DvmJob, DvmJobRepository, DvmJobStatus, DvmJobUpdate, FieldUpdate, StorageFuture,
+};
 use tokio::sync::broadcast;
 
 const SECRET: [u8; 32] = [1; 32];
@@ -191,7 +196,7 @@ async fn a_job_is_dispatched_to_the_child_and_its_reply_is_published() {
         vec![(result.tags[0][1].parse().expect("the request id"), 0)]
     );
     assert_eq!(fixture.events.creates().len(), 1);
-    assert_eq!(fixture.jobs.pending_calls()[0].0, DISPATCH_BATCH_SIZE);
+    assert_eq!(fixture.jobs.claimable_calls()[0].0, DISPATCH_BATCH_SIZE);
 
     shutdown.begin_draining();
     let _ = tokio::time::timeout(Duration::from_secs(5), running).await;
@@ -464,9 +469,13 @@ async fn a_picked_up_job_does_not_starve_the_submitted_one_behind_it() {
         "the submitted job is the one dispatched, not the picked-up one at the head"
     );
     assert_eq!(
-        fixture.jobs.pending_calls()[0],
+        fixture.jobs.claimable_calls()[0],
         (DISPATCH_BATCH_SIZE, Some(vec![Kind(5100)])),
-        "the batch and the configured kinds reach the repository"
+        "the batch and the configured kinds reach the claimable query"
+    );
+    assert!(
+        fixture.jobs.pending_calls().is_empty(),
+        "dispatch does not use the shared picked-up backlog query"
     );
 
     let sent: serde_json::Value = serde_json::from_str(
@@ -534,15 +543,18 @@ async fn ten_picked_up_jobs_do_not_starve_the_submitted_one_behind_them() {
         vec![(submitted.id, 0)],
         "only the submitted job behind the ten picked-up rows is assigned"
     );
-    let calls = fixture.jobs.pending_calls();
-    assert_eq!(
-        calls[0],
-        (DISPATCH_BATCH_SIZE, Some(vec![Kind(5100)])),
-        "the first request keeps the batch size and configured kinds"
+    let calls = fixture.jobs.claimable_calls();
+    assert!(!calls.is_empty(), "dispatch reads the claimable page");
+    assert!(
+        calls
+            .iter()
+            .all(|(limit, kinds)| *limit == DISPATCH_BATCH_SIZE
+                && *kinds == Some(vec![Kind(5100)])),
+        "every claimable request keeps the batch size and configured kinds: {calls:?}"
     );
     assert!(
-        calls.len() >= 2 && calls[1].0 > DISPATCH_BATCH_SIZE,
-        "dispatch pages past the ten picked-up rows: {calls:?}"
+        fixture.jobs.pending_calls().is_empty(),
+        "dispatch never pages the shared picked-up backlog"
     );
 
     let sent: serde_json::Value = serde_json::from_str(
@@ -700,6 +712,14 @@ fn factory_context(
     events: Arc<testing::InMemoryEventRepository>,
     jobs: Arc<testing::InMemoryDvmJobRepository>,
 ) -> nostream_services::ServiceContext {
+    factory_context_with_jobs(settings, events, jobs)
+}
+
+fn factory_context_with_jobs(
+    settings: nostream_config::Settings,
+    events: Arc<testing::InMemoryEventRepository>,
+    jobs: Arc<dyn DvmJobRepository>,
+) -> nostream_services::ServiceContext {
     let (hub, _receiver) = broadcast::channel(16);
     let http: Arc<dyn nostream_services::HttpClient> = testing::RecordingHttpClient::new();
 
@@ -713,8 +733,7 @@ fn factory_context(
             users: testing::InMemoryUserRepository::new(),
             invoices: testing::InMemoryInvoiceRepository::new(),
             nip05: testing::InMemoryNip05Repository::new(),
-            dvm_jobs: Arc::clone(&jobs)
-                as Arc<dyn nostream_storage::repositories::DvmJobRepository>,
+            dvm_jobs: jobs,
             notification_outbox: testing::InMemoryOutboxRepository::new(),
             notification_delivery_log: testing::InMemoryDeliveryLogRepository::new(),
             reports: testing::InMemoryReportRepository::new(),
@@ -724,6 +743,171 @@ fn factory_context(
         fetch: testing::FakeNip05Fetch::new(),
         config_dir: std::path::PathBuf::from("/tmp"),
     }
+}
+
+/// A DVM job store around the in-memory double that can fail cleanup writes, pause the first
+/// cleanup write, panic on the second claimable query, and refuse the legacy pending query.
+struct ScriptedDvmJobs {
+    inner: Arc<testing::InMemoryDvmJobRepository>,
+    fail_cleanup: AtomicBool,
+    pause_cleanup: AtomicBool,
+    panic_on_second_claim: AtomicBool,
+    claim_calls: AtomicUsize,
+    legacy_calls: AtomicUsize,
+    cleanup_gate: tokio::sync::Semaphore,
+    cleanup_entered: tokio::sync::Notify,
+}
+
+impl ScriptedDvmJobs {
+    fn new(inner: Arc<testing::InMemoryDvmJobRepository>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            fail_cleanup: AtomicBool::new(false),
+            pause_cleanup: AtomicBool::new(false),
+            panic_on_second_claim: AtomicBool::new(false),
+            claim_calls: AtomicUsize::new(0),
+            legacy_calls: AtomicUsize::new(0),
+            cleanup_gate: tokio::sync::Semaphore::new(0),
+            cleanup_entered: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn set_fail_cleanup(&self, fail: bool) {
+        self.fail_cleanup.store(fail, Ordering::SeqCst);
+    }
+
+    fn pause_first_cleanup(&self) {
+        self.pause_cleanup.store(true, Ordering::SeqCst);
+    }
+
+    fn panic_on_second_claim(&self) {
+        self.panic_on_second_claim.store(true, Ordering::SeqCst);
+    }
+
+    fn release_cleanup(&self) {
+        self.cleanup_gate.add_permits(1);
+    }
+
+    fn legacy_calls(&self) -> usize {
+        self.legacy_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl DvmJobRepository for ScriptedDvmJobs {
+    fn create<'a>(
+        &'a self,
+        id: &'a EventId,
+        requester: &'a Pubkey,
+        kind: Kind,
+    ) -> StorageFuture<'a, DvmJob> {
+        self.inner.create(id, requester, kind)
+    }
+
+    fn find_by_id<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<DvmJob>> {
+        self.inner.find_by_id(id)
+    }
+
+    fn assign_worker<'a>(&'a self, id: &'a EventId, worker_index: i32) -> StorageFuture<'a, bool> {
+        self.inner.assign_worker(id, worker_index)
+    }
+
+    fn update_status<'a>(&'a self, update: &'a DvmJobUpdate) -> StorageFuture<'a, Option<DvmJob>> {
+        self.inner.update_status(update)
+    }
+
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>> {
+        Box::pin(async move {
+            if self.fail_cleanup.load(Ordering::SeqCst) {
+                return Err(StorageError::InvalidArgument {
+                    message: "test: the cleanup status write failed",
+                });
+            }
+            if self.pause_cleanup.swap(false, Ordering::SeqCst) {
+                self.cleanup_entered.notify_one();
+                let _permit = self
+                    .cleanup_gate
+                    .acquire()
+                    .await
+                    .expect("the cleanup gate stays open");
+            }
+            self.inner.update_status_if_pending(update).await
+        })
+    }
+
+    fn find_pending_jobs<'a>(
+        &'a self,
+        _limit: u64,
+        _kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>> {
+        Box::pin(async move {
+            self.legacy_calls.fetch_add(1, Ordering::SeqCst);
+            Err(StorageError::InvalidArgument {
+                message: "test: dispatch must not use find_pending_jobs",
+            })
+        })
+    }
+
+    fn find_claimable_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>> {
+        Box::pin(async move {
+            let call = self.claim_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == 2 && self.panic_on_second_claim.swap(false, Ordering::SeqCst) {
+                panic!("synthetic panic after the first job is in flight");
+            }
+            self.inner.find_claimable_jobs(limit, kinds).await
+        })
+    }
+}
+
+fn build_over(
+    requests: Vec<nostream_core::Event>,
+    jobs: Arc<dyn DvmJobRepository>,
+    config: DvmWorkerConfig,
+    with_key: bool,
+) -> (Arc<DvmOrchestrator>, broadcast::Sender<Arc<PublishedEvent>>) {
+    let events = testing::InMemoryEventRepository::with_events(requests);
+    let stores = Arc::new(ServiceStores {
+        events: Arc::clone(&events) as Arc<dyn nostream_storage::repositories::EventRepository>,
+        users: testing::InMemoryUserRepository::new(),
+        invoices: testing::InMemoryInvoiceRepository::new(),
+        nip05: testing::InMemoryNip05Repository::new(),
+        dvm_jobs: jobs,
+        notification_outbox: testing::InMemoryOutboxRepository::new(),
+        notification_delivery_log: testing::InMemoryDeliveryLogRepository::new(),
+        reports: testing::InMemoryReportRepository::new(),
+    });
+    let (hub, _receiver) = broadcast::channel(16);
+    let keys = if with_key {
+        RelayKeySource::from_values(Some("01".repeat(32)), None)
+    } else {
+        RelayKeySource::from_values(None, None)
+    };
+    let orchestrator = Arc::new(DvmOrchestrator::new(
+        Arc::new(testing::settings()),
+        stores,
+        Arc::new(keys),
+        testing::clock(1_700_000_000_000),
+        hub.clone(),
+        config,
+        Duration::from_millis(25),
+    ));
+    (orchestrator, hub)
+}
+
+fn read_pids(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 #[tokio::test]
@@ -918,11 +1102,98 @@ async fn a_dropped_dvm_run_kills_its_child_and_fails_its_in_flight_jobs() {
     .await
     .expect("the next run starts a new child");
     assert!(alive(&new_pid), "the new child is alive");
+    let recorded = job_two.id.to_string();
+    await_until(
+        DISPATCH_WAIT,
+        "the new child receives the seeded job",
+        || {
+            std::fs::read_to_string(&record)
+                .map(|content| content.contains(&recorded))
+                .unwrap_or(false)
+        },
+    )
+    .await;
+
+    second_shutdown.begin_draining();
+    let second_result = tokio::time::timeout(CHILD_WAIT, second_run)
+        .await
+        .expect("the second run drains")
+        .expect("the second run joins");
+    assert!(second_result.is_ok(), "a drain is not an error");
+}
+
+#[tokio::test]
+async fn a_failed_cleanup_update_is_retained_and_reconciled() {
+    let request = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+    let job = job_for(&request);
+    let events = testing::InMemoryEventRepository::with_events(vec![request]);
+    let inner = testing::InMemoryDvmJobRepository::new();
+    inner.set_jobs(vec![job.clone()]);
+    let jobs = ScriptedDvmJobs::new(Arc::clone(&inner));
+    jobs.set_fail_cleanup(true);
+    let context = factory_context_with_jobs(
+        factory_settings(vec!["-c".to_owned(), "sleep 60".to_owned()]),
+        Arc::clone(&events),
+        Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+    );
+    let spec = dvm_specs(&context)
+        .expect("the dvm spec")
+        .into_iter()
+        .next()
+        .expect("one configured worker");
+
+    let first_shutdown = ShutdownState::new();
+    let first_run = tokio::spawn((spec.run)(first_shutdown.clone()));
+    await_until(DISPATCH_WAIT, "the first run dispatches the job", || {
+        inner.assigned().iter().any(|(id, _)| *id == job.id)
+    })
+    .await;
+    first_shutdown.begin_draining();
+    let first_result = tokio::time::timeout(CHILD_WAIT, first_run)
+        .await
+        .expect("the first run drains")
+        .expect("the first run joins");
+    assert!(first_result.is_ok(), "a drain is not an error");
+
+    let stored = inner
+        .jobs()
+        .into_iter()
+        .find(|stored| stored.id == job.id)
+        .expect("the job is stored");
+    assert_eq!(
+        stored.status,
+        DvmJobStatus::PickedUp,
+        "the failed cleanup write leaves the row picked up"
+    );
     assert!(
-        std::fs::read_to_string(&record)
-            .expect("the child recorded the request")
-            .contains(&job_two.id.to_string()),
-        "the new child received the seeded job"
+        inner.updates().is_empty(),
+        "no failure update was recorded while the store was failing"
+    );
+
+    jobs.set_fail_cleanup(false);
+    let second_shutdown = ShutdownState::new();
+    let second_run = tokio::spawn((spec.run)(second_shutdown.clone()));
+    await_until(
+        DISPATCH_WAIT,
+        "the next factory run reconciles the retained failure",
+        || {
+            inner.jobs().into_iter().any(|stored| {
+                stored.id == job.id
+                    && stored.status == DvmJobStatus::Failed
+                    && stored.error.as_deref() == Some("worker shutting down")
+            })
+        },
+    )
+    .await;
+    let failures: Vec<DvmJobUpdate> = inner
+        .updates()
+        .into_iter()
+        .filter(|update| update.id == job.id && update.status == DvmJobStatus::Failed)
+        .collect();
+    assert_eq!(failures.len(), 1, "the retained failure is written once");
+    assert_eq!(
+        failures[0].error,
+        FieldUpdate::Set("worker shutting down".to_owned())
     );
 
     second_shutdown.begin_draining();
@@ -931,4 +1202,250 @@ async fn a_dropped_dvm_run_kills_its_child_and_fails_its_in_flight_jobs() {
         .expect("the second run drains")
         .expect("the second run joins");
     assert!(second_result.is_ok(), "a drain is not an error");
+}
+
+#[tokio::test]
+async fn replacement_run_waits_for_the_previous_child_to_exit() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let pid_log = directory.path().join("pids");
+    let record = directory.path().join("requests.jsonl");
+    let script = format!(
+        "echo $$ >> '{0}'; while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{1}'; done",
+        pid_log.display(),
+        record.display()
+    );
+    let first = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "first");
+    let second = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "second");
+    let job_one = job_for(&first);
+    let job_two = job_for(&second);
+    let events = testing::InMemoryEventRepository::with_events(vec![first, second]);
+    let inner = testing::InMemoryDvmJobRepository::new();
+    inner.set_jobs(vec![job_one]);
+    let jobs = ScriptedDvmJobs::new(Arc::clone(&inner));
+    jobs.pause_first_cleanup();
+    jobs.panic_on_second_claim();
+    let context = factory_context_with_jobs(
+        factory_settings(vec!["-c".to_owned(), script]),
+        Arc::clone(&events),
+        Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+    );
+    let spec = dvm_specs(&context)
+        .expect("the dvm spec")
+        .into_iter()
+        .next()
+        .expect("one configured worker");
+    let shutdown = ShutdownState::new();
+    let mut supervisor = Supervisor::new(shutdown.clone())
+        .with_restart_delay(Duration::from_millis(20))
+        .with_drain_deadline(Duration::from_secs(2));
+    supervisor.register(spec);
+    let supervisor_task = tokio::spawn(supervisor.run());
+
+    tokio::time::timeout(DISPATCH_WAIT, jobs.cleanup_entered.notified())
+        .await
+        .expect("the aborted run pauses in its cleanup failure write");
+    await_until(CHILD_WAIT, "the first child records its pid", || {
+        read_pids(&pid_log).len() == 1
+    })
+    .await;
+    let old_pid = read_pids(&pid_log)
+        .into_iter()
+        .next()
+        .expect("the first child's pid");
+    assert!(
+        alive(&old_pid),
+        "the old child is alive while cleanup is paused"
+    );
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        read_pids(&pid_log),
+        vec![old_pid.clone()],
+        "no replacement child starts while the old cleanup and child are outstanding"
+    );
+    assert!(
+        alive(&old_pid),
+        "the old child is still alive during the pause"
+    );
+
+    let mut rows = inner.jobs();
+    rows.push(job_two.clone());
+    inner.set_jobs(rows);
+    jobs.release_cleanup();
+    await_until(
+        DISPATCH_WAIT,
+        "the replacement run starts a new child",
+        || read_pids(&pid_log).len() >= 2,
+    )
+    .await;
+    let pids = read_pids(&pid_log);
+    let new_pid = pids[1].clone();
+    assert_ne!(new_pid, old_pid, "the replacement is a different child");
+    assert!(
+        !alive(&old_pid),
+        "the old child is dead before the replacement child appears"
+    );
+    assert!(alive(&new_pid), "the replacement child is alive");
+    await_until(
+        DISPATCH_WAIT,
+        "the replacement child receives the second job",
+        || {
+            inner
+                .assigned()
+                .iter()
+                .any(|(id, index)| *id == job_two.id && *index == 0)
+        },
+    )
+    .await;
+    let recorded = job_two.id.to_string();
+    await_until(
+        DISPATCH_WAIT,
+        "the replacement records the second job",
+        || {
+            std::fs::read_to_string(&record)
+                .map(|content| content.contains(&recorded))
+                .unwrap_or(false)
+        },
+    )
+    .await;
+
+    shutdown.begin_draining();
+    let result = tokio::time::timeout(CHILD_WAIT, supervisor_task)
+        .await
+        .expect("the supervisor stops")
+        .expect("the supervisor joins");
+    assert!(result.is_ok(), "the supervisor returns Ok");
+}
+
+#[tokio::test]
+async fn supervisor_drain_awaits_the_dropped_runs_cleanup() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let pid_file = directory.path().join("pid");
+    let script = format!(
+        "echo $$ > '{0}.tmp' && mv '{0}.tmp' '{0}'; exec sleep 60",
+        pid_file.display()
+    );
+    let request = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+    let job = job_for(&request);
+    let events = testing::InMemoryEventRepository::with_events(vec![request]);
+    let inner = testing::InMemoryDvmJobRepository::new();
+    inner.set_jobs(vec![job.clone()]);
+    let jobs = ScriptedDvmJobs::new(Arc::clone(&inner));
+    jobs.pause_first_cleanup();
+    jobs.panic_on_second_claim();
+    let context = factory_context_with_jobs(
+        factory_settings(vec!["-c".to_owned(), script]),
+        Arc::clone(&events),
+        Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+    );
+    let spec = dvm_specs(&context)
+        .expect("the dvm spec")
+        .into_iter()
+        .next()
+        .expect("one configured worker");
+    let shutdown = ShutdownState::new();
+    let mut supervisor = Supervisor::new(shutdown.clone())
+        .with_restart_delay(Duration::from_millis(20))
+        .with_drain_deadline(Duration::from_secs(2));
+    supervisor.register(spec);
+    let mut supervisor_task = tokio::spawn(supervisor.run());
+
+    tokio::time::timeout(DISPATCH_WAIT, jobs.cleanup_entered.notified())
+        .await
+        .expect("the aborted run pauses in its cleanup failure write");
+    await_until(CHILD_WAIT, "the first child records its pid", || {
+        read_pids(&pid_file).len() == 1
+    })
+    .await;
+    let pid = read_pids(&pid_file)
+        .into_iter()
+        .next()
+        .expect("the child's pid");
+    assert!(alive(&pid), "the child is alive while cleanup is paused");
+
+    shutdown.begin_draining();
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut supervisor_task).await;
+    assert!(
+        early.is_err(),
+        "the supervisor does not resolve while the dropped run's cleanup is paused"
+    );
+
+    jobs.release_cleanup();
+    let result = tokio::time::timeout(CHILD_WAIT, &mut supervisor_task)
+        .await
+        .expect("the supervisor resolves after the cleanup completes")
+        .expect("the supervisor joins");
+    assert!(result.is_ok(), "the supervisor returns Ok");
+    assert!(
+        !alive(&pid),
+        "the old child is gone when the supervisor resolves"
+    );
+    let stored = inner
+        .jobs()
+        .into_iter()
+        .find(|stored| stored.id == job.id)
+        .expect("the job is stored");
+    assert_eq!(stored.status, DvmJobStatus::Failed);
+    assert_eq!(stored.error.as_deref(), Some("worker shutting down"));
+}
+
+#[tokio::test]
+async fn dispatch_control_is_handled_while_a_picked_up_backlog_exists() {
+    let request = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+    let mut seeded = Vec::new();
+    for byte in 1..=50u8 {
+        let mut picked_up = job_for(&request);
+        picked_up.id = EventId::from_byte_array([byte; 32]);
+        picked_up.status = DvmJobStatus::PickedUp;
+        picked_up.worker_index = Some(0);
+        picked_up.picked_up_at = Some(chrono::Utc::now());
+        seeded.push(picked_up);
+    }
+    let submitted = job_for(&request);
+    seeded.push(submitted.clone());
+    let inner = testing::InMemoryDvmJobRepository::new();
+    inner.set_jobs(seeded);
+    let jobs = ScriptedDvmJobs::new(Arc::clone(&inner));
+    let mut config = worker(vec!["-c", "cat"], 5_000);
+    config.kinds = Some(vec![Kind(5100)]);
+    let (orchestrator, hub) = build_over(
+        vec![request],
+        Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+        config,
+        true,
+    );
+    let mut receiver = hub.subscribe();
+    let shutdown = ShutdownState::new();
+    let running = tokio::spawn(Arc::clone(&orchestrator).run(shutdown.clone()));
+
+    let result = tokio::time::timeout(CHILD_WAIT, await_result(&mut receiver, Kind(6100)))
+        .await
+        .expect("the in-flight reply is handled within CHILD_WAIT behind the backlog");
+    assert_eq!(result.tags[0][1], submitted.id.to_string());
+    assert_eq!(
+        inner.assigned(),
+        vec![(submitted.id, 0)],
+        "only the submitted job behind the backlog is assigned"
+    );
+    let claims = inner.claimable_calls();
+    assert!(!claims.is_empty(), "dispatch reads the claimable page");
+    assert!(
+        claims
+            .iter()
+            .all(|(limit, kinds)| *limit == DISPATCH_BATCH_SIZE
+                && *kinds == Some(vec![Kind(5100)])),
+        "every claimable request stays bounded and filtered: {claims:?}"
+    );
+    assert_eq!(
+        jobs.legacy_calls(),
+        0,
+        "dispatch never calls find_pending_jobs behind the backlog"
+    );
+
+    shutdown.begin_draining();
+    let drained = tokio::time::timeout(CHILD_WAIT, running)
+        .await
+        .expect("the run drains")
+        .expect("the run joins");
+    assert!(drained.is_ok(), "a drain is not an error");
 }

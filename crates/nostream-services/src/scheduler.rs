@@ -4,7 +4,10 @@
 //! One [`Supervisor`] runs every registered worker as its own tokio task, restarts a worker
 //! that returns an error or panics after [`DEFAULT_RESTART_DELAY`] (unless a drain has begun),
 //! leaves a worker that returns `Ok` finished, and on drain waits at most its deadline before
-//! aborting what is left. A worker's error never fails the process.
+//! aborting what is left. A worker's error never fails the process. A spec may carry an
+//! optional cleanup waiter ([`WorkerSpec::with_cleanup_waiter`]); the drain awaits every
+//! registered waiter after the worker tasks have ended or been aborted, so tracked drop
+//! cleanup is always finished before the supervisor returns.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -27,17 +30,35 @@ pub type WorkerFuture = Pin<Box<dyn Future<Output = Result<(), ServicesError>> +
 /// Builds a worker's body. Called again on every restart.
 pub type WorkerFactory = Box<dyn Fn(ShutdownState) -> WorkerFuture + Send + Sync>;
 
+/// Waits for one worker's tracked drop cleanup to become idle.
+pub type CleanupFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Reports a worker's tracked drop cleanup; the returned future resolves once it is idle.
+pub type CleanupWaiter = Box<dyn Fn() -> CleanupFuture + Send + Sync>;
+
 /// One registered worker.
 pub struct WorkerSpec {
     /// The name a restart and a drain log line carries.
     pub name: &'static str,
     pub run: WorkerFactory,
+    /// Optional waiter for the worker's tracked drop cleanup; `None` when it has none.
+    pub cleanup: Option<CleanupWaiter>,
 }
 
 impl WorkerSpec {
     /// A worker from its name and body.
     pub fn new(name: &'static str, run: WorkerFactory) -> Self {
-        Self { name, run }
+        Self {
+            name,
+            run,
+            cleanup: None,
+        }
+    }
+
+    /// Attaches a waiter the drain awaits once the worker tasks have finished or been aborted.
+    pub fn with_cleanup_waiter(mut self, cleanup: CleanupWaiter) -> Self {
+        self.cleanup = Some(cleanup);
+        self
     }
 }
 
@@ -172,8 +193,17 @@ impl Supervisor {
                         "terminating workers after the drain deadline"
                     );
                     tasks.abort_all();
+                    // Dropping an aborted worker future runs its drop cleanup, so join the
+                    // cancelled tasks before waiting on the cleanup waiters below.
+                    while tasks.join_next().await.is_some() {}
                     break;
                 }
+            }
+        }
+
+        for spec in &self.specs {
+            if let Some(cleanup) = &spec.cleanup {
+                cleanup().await;
             }
         }
 

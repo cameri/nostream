@@ -395,12 +395,27 @@ async fn the_repository_traits_are_dyn_compatible() {
             unsupported("noop::dvm::update_status")
         }
 
+        fn update_status_if_pending<'a>(
+            &'a self,
+            _update: &'a DvmJobUpdate,
+        ) -> StorageFuture<'a, Option<DvmJob>> {
+            unsupported("noop::dvm::update_status_if_pending")
+        }
+
         fn find_pending_jobs<'a>(
             &'a self,
             _limit: u64,
             _kinds: Option<&'a [Kind]>,
         ) -> StorageFuture<'a, Vec<DvmJob>> {
             unsupported("noop::dvm::find_pending_jobs")
+        }
+
+        fn find_claimable_jobs<'a>(
+            &'a self,
+            _limit: u64,
+            _kinds: Option<&'a [Kind]>,
+        ) -> StorageFuture<'a, Vec<DvmJob>> {
+            unsupported("noop::dvm::find_claimable_jobs")
         }
     }
 

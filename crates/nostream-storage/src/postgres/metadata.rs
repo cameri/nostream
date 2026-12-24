@@ -402,16 +402,8 @@ where
         > 0)
 }
 
-/// `DvmJobRepository::update_status`: the `FieldUpdate` fields are applied by key presence.
-pub(crate) async fn dvm_update_status<'e, E>(
-    executor: E,
-    update: &DvmJobUpdate,
-    now: DateTime<Utc>,
-) -> Result<Option<DvmJob>, StorageError>
-where
-    E: Executor<'e, Database = Postgres>,
-{
-    let mut args = Args::default();
+/// Builds the assignments one status update writes, pushing their bind values onto `args`.
+fn dvm_assignments(args: &mut Args, update: &DvmJobUpdate, now: DateTime<Utc>) -> Vec<String> {
     let mut assignments = Vec::new();
 
     let status_slot = args.push(Arg::Text(update.status.as_str().to_owned()));
@@ -439,9 +431,51 @@ where
         }
     }
 
+    assignments
+}
+
+/// `DvmJobRepository::update_status`: the `FieldUpdate` fields are applied by key presence.
+pub(crate) async fn dvm_update_status<'e, E>(
+    executor: E,
+    update: &DvmJobUpdate,
+    now: DateTime<Utc>,
+) -> Result<Option<DvmJob>, StorageError>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let mut args = Args::default();
+    let assignments = dvm_assignments(&mut args, update, now);
+
     let id_slot = args.push(Arg::Bytes(update.id.as_bytes().to_vec()));
     let sql = format!(
         "UPDATE dvm_jobs SET {} WHERE id = {id_slot} RETURNING {DVM_COLUMNS}",
+        assignments.join(", ")
+    );
+    let row = EventQuery { sql, args }
+        .into_query()
+        .fetch_optional(executor)
+        .await?;
+
+    row.as_ref().map(super::rows::dvm_job).transpose()
+}
+
+/// `DvmJobRepository::update_status_if_pending`: updates only while the row is still pending.
+pub(crate) async fn dvm_update_status_if_pending<'e, E>(
+    executor: E,
+    update: &DvmJobUpdate,
+    now: DateTime<Utc>,
+) -> Result<Option<DvmJob>, StorageError>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let mut args = Args::default();
+    let assignments = dvm_assignments(&mut args, update, now);
+    let id_slot = args.push(Arg::Bytes(update.id.as_bytes().to_vec()));
+    let submitted_slot = args.push(Arg::Text(DvmJobStatus::Submitted.as_str().to_owned()));
+    let picked_up_slot = args.push(Arg::Text(DvmJobStatus::PickedUp.as_str().to_owned()));
+    let sql = format!(
+        "UPDATE dvm_jobs SET {} WHERE id = {id_slot} \
+         AND status IN ({submitted_slot}, {picked_up_slot}) RETURNING {DVM_COLUMNS}",
         assignments.join(", ")
     );
     let row = EventQuery { sql, args }
@@ -478,6 +512,39 @@ where
     let limit_slot = args.push(Arg::BigInt(limit as i64));
     let sql = format!(
         "SELECT {DVM_COLUMNS} FROM dvm_jobs WHERE status = ANY({statuses}){kinds_clause} \
+         ORDER BY created_at ASC LIMIT {limit_slot}"
+    );
+    let rows = EventQuery { sql, args }
+        .into_query()
+        .fetch_all(executor)
+        .await?;
+
+    rows.iter().map(super::rows::dvm_job).collect()
+}
+
+/// `DvmJobRepository::find_claimable_jobs`: submitted jobs only, oldest first.
+pub(crate) async fn dvm_find_claimable_jobs<'e, E>(
+    executor: E,
+    limit: u64,
+    kinds: Option<&[Kind]>,
+) -> Result<Vec<DvmJob>, StorageError>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let mut args = Args::default();
+    let status_slot = args.push(Arg::Text(DvmJobStatus::Submitted.as_str().to_owned()));
+    let mut kinds_clause = String::new();
+    if let Some(kinds) = kinds.filter(|kinds| !kinds.is_empty()) {
+        let kinds: Vec<i32> = kinds
+            .iter()
+            .map(|kind| int_column("kind", kind.0 as i64))
+            .collect::<Result<_, _>>()?;
+        let kinds_slot = args.push(Arg::IntList(kinds));
+        kinds_clause = format!(" AND kind = ANY({kinds_slot})");
+    }
+    let limit_slot = args.push(Arg::BigInt(limit as i64));
+    let sql = format!(
+        "SELECT {DVM_COLUMNS} FROM dvm_jobs WHERE status = {status_slot}{kinds_clause} \
          ORDER BY created_at ASC LIMIT {limit_slot}"
     );
     let rows = EventQuery { sql, args }

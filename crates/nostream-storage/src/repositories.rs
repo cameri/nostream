@@ -1074,8 +1074,25 @@ pub trait DvmJobRepository: Send + Sync {
     /// Applies a status update and returns the updated row.
     fn update_status<'a>(&'a self, update: &'a DvmJobUpdate) -> StorageFuture<'a, Option<DvmJob>>;
 
+    /// Applies a status update only while the row is still pending (`Submitted` or
+    /// `PickedUp`), returning the updated row, or `None` when the row is missing or already
+    /// terminal. The status check and the write are atomic in the backend, so cleanup cannot
+    /// overwrite a committed completion.
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>>;
+
     /// Loads the pending jobs, oldest first, optionally by kind.
     fn find_pending_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>>;
+
+    /// Loads the claimable (`Submitted`) jobs, oldest first, optionally by kind. A `PickedUp`
+    /// backlog is never walked, so it cannot consume the page.
+    fn find_claimable_jobs<'a>(
         &'a self,
         limit: u64,
         kinds: Option<&'a [Kind]>,

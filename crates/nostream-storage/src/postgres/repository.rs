@@ -434,12 +434,29 @@ impl DvmJobRepository for PostgresBackend {
         Box::pin(async move { metadata::dvm_update_status(&self.master, update, self.now()).await })
     }
 
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>> {
+        Box::pin(async move {
+            metadata::dvm_update_status_if_pending(&self.master, update, self.now()).await
+        })
+    }
+
     fn find_pending_jobs<'a>(
         &'a self,
         limit: u64,
         kinds: Option<&'a [Kind]>,
     ) -> StorageFuture<'a, Vec<DvmJob>> {
         Box::pin(async move { metadata::dvm_find_pending_jobs(&self.master, limit, kinds).await })
+    }
+
+    fn find_claimable_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>> {
+        Box::pin(async move { metadata::dvm_find_claimable_jobs(&self.master, limit, kinds).await })
     }
 }
 

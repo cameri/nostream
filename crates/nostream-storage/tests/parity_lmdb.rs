@@ -1500,6 +1500,84 @@ async fn creating_a_job_that_exists_is_refused() {
     );
 }
 
+/// A `PickedUp` backlog never consumes a claimable page: the claimable query walks only the
+/// `Submitted` status range, honours the optional kind filter, and stops at `limit`.
+#[tokio::test]
+async fn dvm_claimable_query_skips_the_picked_up_backlog() {
+    use nostream_storage::repositories::DvmJobRepository;
+
+    const DISPATCH_BATCH_SIZE: u64 = 10;
+
+    let (_directory, backend) = open_store().await;
+    let requester = Pubkey::from_byte_array([32; 32]);
+
+    for byte in 1..=12u8 {
+        let id = EventId::from_byte_array([byte; 32]);
+        DvmJobRepository::create(&backend, &id, &requester, Kind(5_100))
+            .await
+            .expect("the picked-up job");
+        assert!(backend.assign_worker(&id, 0).await.expect("the assignment"));
+    }
+
+    let submitted_id = EventId::from_byte_array([99; 32]);
+    DvmJobRepository::create(&backend, &submitted_id, &requester, Kind(5_100))
+        .await
+        .expect("the submitted job");
+
+    let claimable = backend
+        .find_claimable_jobs(DISPATCH_BATCH_SIZE, None)
+        .await
+        .expect("the claimable page");
+    assert_eq!(claimable.len(), 1, "only the submitted row is claimable");
+    assert_eq!(claimable[0].id, submitted_id);
+    assert_eq!(claimable[0].status, DvmJobStatus::Submitted);
+
+    assert!(
+        backend
+            .find_claimable_jobs(0, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a zero limit returns no claimable row"
+    );
+
+    let other_id = EventId::from_byte_array([98; 32]);
+    DvmJobRepository::create(&backend, &other_id, &requester, Kind(6_000))
+        .await
+        .expect("the other-kind submitted job");
+
+    let matching = backend
+        .find_claimable_jobs(DISPATCH_BATCH_SIZE, Some(&[Kind(5_100)]))
+        .await
+        .unwrap();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].id, submitted_id);
+    assert_eq!(matching[0].kind, Kind(5_100));
+
+    let other = backend
+        .find_claimable_jobs(DISPATCH_BATCH_SIZE, Some(&[Kind(6_000)]))
+        .await
+        .unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].id, other_id);
+
+    let unfiltered = backend
+        .find_claimable_jobs(DISPATCH_BATCH_SIZE, Some(&[][..]))
+        .await
+        .unwrap();
+    assert_eq!(
+        unfiltered.len(),
+        2,
+        "an empty kind filter means no kind filter"
+    );
+    assert!(
+        unfiltered
+            .iter()
+            .all(|job| job.status == DvmJobStatus::Submitted),
+        "picked-up rows are never part of a claimable page"
+    );
+}
+
 // ---------------------------------------------------------------------------------------
 // NIP-50: the term index, the tokeniser and the rank, over a real store.
 // ---------------------------------------------------------------------------------------
