@@ -660,6 +660,10 @@ fn commented_or_quoted_cfg_test_markers_do_not_mask_production() {
         &[(2, "Utc::now")],
     );
     assert_scan(
+        "const S: &str = \"#[cfg(test)] mod fake {\";\nfn production() { let _ = chrono::Utc::now(); }",
+        &[(2, "Utc::now")],
+    );
+    assert_scan(
         "// #[cfg(test)]\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = chrono::Utc::now(); }\n}\nfn production() { let _ = std::time::SystemTime::now(); }",
         &[(6, "SystemTime::now")],
     );
