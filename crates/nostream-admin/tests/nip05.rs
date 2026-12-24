@@ -6,7 +6,10 @@
 //! | `the_console_lists_the_stored_records` | a stored record is a listed row, newest check first |
 //! | `a_mismatched_reverification_unverifies_the_record` | a definitive failure unverifies the saved row instead of leaving it verified |
 //! | `an_errored_reverification_keeps_the_verified_row` | a transient failure keeps the previous verification and only counts the failure |
-//! | `an_out_of_range_clock_reverification_refuses_and_keeps_the_row` | an unrepresentable clock refuses both rows unchanged |
+//! | `out_of_range_clock_mismatch_invalidates_the_row` | an unrepresentable clock still unverifies a mismatch, keeping stored timestamps, including a mid-fetch clock change |
+//! | `out_of_range_clock_invalid_invalidates_the_row` | an unrepresentable clock still unverifies an invalid document |
+//! | `out_of_range_clock_verified_and_error_keep_the_row` | an unrepresentable verified or transient result leaves the row unchanged |
+//! | `out_of_range_clock_mismatch_saturates_the_failure_count` | the unrepresentable invalidation saturates at `i32::MAX` |
 //! | `an_in_range_clock_reverification_stamps_the_row` | a representable clock, including zero, verifies and stamps the row |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -15,20 +18,27 @@ mod common;
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use common::{Fixture, NOW_MS, TestServer};
 use nostream_core::Pubkey;
+use nostream_core::clock::TestClock;
 use nostream_core::error::CoreError;
 use nostream_core::nip05::{FetchOutcome, Nip05Fetch};
 use nostream_storage::repositories::Nip05Verification;
 use nostream_storage::testing::InMemoryNip05Repository;
 
+/// Where a scripted fetch finds the server's clock so it can move it mid-request.
+type ClockSlot = Arc<Mutex<Option<Arc<TestClock>>>>;
+
 /// A fetch seam with one scripted answer, so a verification outcome is chosen by the case.
+/// When `move_clock_to` is set, the fetch moves the server's clock as it answers, modelling a
+/// clock that becomes unrepresentable while the fetch is in flight.
 struct ScriptedFetch {
     status: u16,
     body: String,
+    move_clock_to: Option<(ClockSlot, u64)>,
 }
 
 impl Nip05Fetch for ScriptedFetch {
@@ -39,6 +49,11 @@ impl Nip05Fetch for ScriptedFetch {
         _max_bytes: usize,
         _max_redirects: usize,
     ) -> Pin<Box<dyn Future<Output = Result<FetchOutcome, CoreError>> + Send + 'a>> {
+        if let Some((slot, to)) = &self.move_clock_to
+            && let Some(clock) = slot.lock().expect("the clock slot").as_ref()
+        {
+            clock.set(*to);
+        }
         let outcome = FetchOutcome {
             status: self.status,
             body: self.body.clone().into_bytes(),
@@ -89,6 +104,63 @@ async fn stored(server: &TestServer, pubkey: &Pubkey) -> Nip05Verification {
         .await
         .expect("the record store")
         .expect("the record")
+}
+
+fn verified_seed(pubkey: &str) -> Nip05Verification {
+    record(pubkey, "bob@example.com", true, at(NOW_MS))
+}
+
+async fn assert_out_of_range_invalidation(
+    server: &TestServer,
+    cookie: &str,
+    seeded: &Nip05Verification,
+    expected_failure_count: i32,
+) {
+    let response = server
+        .send_json(
+            "POST",
+            &format!("/admin/ops/nip05-verifications/{}/reverify", seeded.pubkey),
+            cookie,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status, 502, "{}", response.text());
+    assert_eq!(
+        response.json(),
+        serde_json::json!({ "error": "Re-verification failed" })
+    );
+
+    let saved = stored(server, &seeded.pubkey).await;
+    assert!(
+        !saved.is_verified,
+        "a definitive failure unverifies the row"
+    );
+    assert_eq!(
+        saved.last_verified_at, None,
+        "the last verification is cleared"
+    );
+    assert_eq!(
+        saved.failure_count, expected_failure_count,
+        "the failure count is incremented, saturating at the boundary"
+    );
+    assert_eq!(
+        saved.last_checked_at,
+        at(NOW_MS),
+        "the stored check time is kept rather than replaced by an epoch or fabricated instant"
+    );
+    assert_eq!(
+        saved.updated_at,
+        at(NOW_MS),
+        "the stored update time is kept"
+    );
+    assert_eq!(
+        saved.created_at, seeded.created_at,
+        "the creation time is kept"
+    );
+    assert!(
+        nostream_admin::utils::nip05::is_stale(&saved, 604_800_000, NOW_MS),
+        "the invalidated row is stale at ordinary time"
+    );
 }
 
 #[tokio::test]
@@ -149,6 +221,7 @@ async fn a_mismatched_reverification_unverifies_the_record() {
     fixture.fetch = Some(Arc::new(ScriptedFetch {
         status: 200,
         body: format!(r#"{{"names":{{"bob":"{}"}}}}"#, "03".repeat(32)),
+        move_clock_to: None,
     }));
     let server = TestServer::start_with(fixture).await;
     let cookie = server.login().await;
@@ -187,53 +260,122 @@ async fn a_mismatched_reverification_unverifies_the_record() {
 }
 
 #[tokio::test]
-async fn an_out_of_range_clock_reverification_refuses_and_keeps_the_row() {
-    let verified_pubkey = "03".repeat(32);
-    let unverified_pubkey = "04".repeat(32);
+async fn out_of_range_clock_mismatch_invalidates_the_row() {
+    let pubkey = "02".repeat(32);
+    let mismatch_body = format!(r#"{{"names":{{"bob":"{}"}}}}"#, "03".repeat(32));
+
+    // Unrepresentable from the start.
+    let mut fixture = Fixture::default().with("nip05.mode", serde_json::json!("enabled"));
+    fixture.now_ms = u64::MAX;
+    fixture.nip05 = Some(InMemoryNip05Repository::new());
+    fixture.fetch = Some(Arc::new(ScriptedFetch {
+        status: 200,
+        body: mismatch_body.clone(),
+        move_clock_to: None,
+    }));
+    let server = TestServer::start_with(fixture).await;
+    let cookie = server.login().await;
+    let seeded = verified_seed(&pubkey);
+    seed(&server, &seeded).await;
+    assert_out_of_range_invalidation(&server, &cookie, &seeded, 1).await;
+
+    // Representable at request start, unrepresentable while the fetch is in flight.
+    let clock_slot: ClockSlot = Arc::new(Mutex::new(None));
+    let mut fixture = Fixture::default().with("nip05.mode", serde_json::json!("enabled"));
+    fixture.now_ms = NOW_MS;
+    fixture.nip05 = Some(InMemoryNip05Repository::new());
+    fixture.fetch = Some(Arc::new(ScriptedFetch {
+        status: 200,
+        body: mismatch_body,
+        move_clock_to: Some((Arc::clone(&clock_slot), u64::MAX)),
+    }));
+    let server = TestServer::start_with(fixture).await;
+    *clock_slot.lock().expect("the clock slot") = Some(server.clock.clone());
+    let cookie = server.login().await;
+    let seeded = verified_seed(&pubkey);
+    seed(&server, &seeded).await;
+    assert_out_of_range_invalidation(&server, &cookie, &seeded, 1).await;
+}
+
+#[tokio::test]
+async fn out_of_range_clock_invalid_invalidates_the_row() {
+    let pubkey = "02".repeat(32);
+    let mut fixture = Fixture::default().with("nip05.mode", serde_json::json!("enabled"));
+    fixture.now_ms = u64::MAX;
+    fixture.nip05 = Some(InMemoryNip05Repository::new());
+    fixture.fetch = Some(Arc::new(ScriptedFetch {
+        status: 200,
+        body: r#"{"names":{"bob":123}}"#.to_owned(),
+        move_clock_to: None,
+    }));
+    let server = TestServer::start_with(fixture).await;
+    let cookie = server.login().await;
+    let seeded = verified_seed(&pubkey);
+    seed(&server, &seeded).await;
+
+    assert_out_of_range_invalidation(&server, &cookie, &seeded, 1).await;
+}
+
+#[tokio::test]
+async fn out_of_range_clock_verified_and_error_keep_the_row() {
+    let pubkey = "03".repeat(32);
+    let matching_body = format!(r#"{{"names":{{"bob":"{}"}}}}"#, pubkey);
+    for (status, body, label) in [
+        (200, matching_body, "verified"),
+        (500, String::new(), "error"),
+    ] {
+        let mut fixture = Fixture::default().with("nip05.mode", serde_json::json!("enabled"));
+        fixture.now_ms = u64::MAX;
+        fixture.nip05 = Some(InMemoryNip05Repository::new());
+        fixture.fetch = Some(Arc::new(ScriptedFetch {
+            status,
+            body,
+            move_clock_to: None,
+        }));
+        let server = TestServer::start_with(fixture).await;
+        let cookie = server.login().await;
+        let seeded = verified_seed(&pubkey);
+        seed(&server, &seeded).await;
+
+        let response = server
+            .send_json(
+                "POST",
+                &format!("/admin/ops/nip05-verifications/{pubkey}/reverify"),
+                &cookie,
+                serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(response.status, 502, "{label}: {}", response.text());
+        assert_eq!(
+            response.json(),
+            serde_json::json!({ "error": "Re-verification failed" })
+        );
+        let saved = stored(&server, &seeded.pubkey).await;
+        assert_eq!(
+            &saved, &seeded,
+            "{label}: an out-of-range result that cannot be stamped leaves the row unchanged"
+        );
+    }
+}
+
+#[tokio::test]
+async fn out_of_range_clock_mismatch_saturates_the_failure_count() {
+    let pubkey = "02".repeat(32);
     let mut fixture = Fixture::default().with("nip05.mode", serde_json::json!("enabled"));
     fixture.now_ms = u64::MAX;
     fixture.nip05 = Some(InMemoryNip05Repository::new());
     fixture.fetch = Some(Arc::new(ScriptedFetch {
         status: 200,
         body: format!(r#"{{"names":{{"bob":"{}"}}}}"#, "03".repeat(32)),
+        move_clock_to: None,
     }));
     let server = TestServer::start_with(fixture).await;
     let cookie = server.login().await;
+    let mut seeded = verified_seed(&pubkey);
+    seeded.failure_count = i32::MAX;
+    seed(&server, &seeded).await;
 
-    let verified = record(&verified_pubkey, "bob@example.com", true, at(NOW_MS));
-    let unverified = record(&unverified_pubkey, "bob@example.com", false, at(NOW_MS));
-    seed(&server, &verified).await;
-    seed(&server, &unverified).await;
-
-    for preserved in [&verified, &unverified] {
-        let response = server
-            .send_json(
-                "POST",
-                &format!(
-                    "/admin/ops/nip05-verifications/{}/reverify",
-                    preserved.pubkey
-                ),
-                &cookie,
-                serde_json::json!({}),
-            )
-            .await;
-        assert_eq!(response.status, 502, "{}", response.text());
-        assert_eq!(
-            response.json(),
-            serde_json::json!({ "error": "Re-verification failed" })
-        );
-        let saved = stored(&server, &preserved.pubkey).await;
-        assert_eq!(
-            &saved, preserved,
-            "the out-of-range refusal leaves the row unchanged"
-        );
-    }
-
-    let saved_fresh = stored(&server, &verified.pubkey).await;
-    assert!(
-        !nostream_admin::utils::nip05::is_stale(&saved_fresh, 604_800_000, NOW_MS),
-        "the preserved freshness evidence stays fresh at ordinary time"
-    );
+    assert_out_of_range_invalidation(&server, &cookie, &seeded, i32::MAX).await;
 }
 
 #[tokio::test]
@@ -246,6 +388,7 @@ async fn an_in_range_clock_reverification_stamps_the_row() {
         fixture.fetch = Some(Arc::new(ScriptedFetch {
             status: 200,
             body: format!(r#"{{"names":{{"bob":"{}"}}}}"#, "03".repeat(32)),
+            move_clock_to: None,
         }));
         let server = TestServer::start_with(fixture).await;
         let cookie = server.login().await;
@@ -287,6 +430,7 @@ async fn an_errored_reverification_keeps_the_verified_row() {
     fixture.fetch = Some(Arc::new(ScriptedFetch {
         status: 500,
         body: String::new(),
+        move_clock_to: None,
     }));
     let server = TestServer::start_with(fixture).await;
     let cookie = server.login().await;

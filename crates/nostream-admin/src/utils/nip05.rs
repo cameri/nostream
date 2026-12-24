@@ -166,9 +166,10 @@ pub async fn list_for_admin(
 /// definitive and unverify the row; `error` is transient, so the row keeps its
 /// `isVerified`/`lastVerifiedAt` and only the failure count and check time move. A
 /// non-`Verified` outcome is the caller's `502` (R10), answered after the save so the next
-/// maintenance pass sees the failure. An out-of-range clock is refused with that same `502`
-/// without saving, because no current instant can be stamped and no epoch reading may replace
-/// a row.
+/// maintenance pass sees the failure. An out-of-range clock cannot stamp a current instant, so
+/// a definitive `mismatch`/`invalid` still unverifies the row while keeping its stored
+/// timestamps (a negative decision needs no instant), while `verified`/`error` leave the row
+/// unchanged (#1661).
 pub async fn reverify(
     state: &AdminState,
     record: &Nip05Verification,
@@ -179,6 +180,16 @@ pub async fn reverify(
         .ok()
         .and_then(DateTime::from_timestamp_millis)
     else {
+        if matches!(
+            &outcome,
+            VerificationOutcome::Mismatch | VerificationOutcome::Invalid { .. }
+        ) {
+            let mut invalidated = record.clone();
+            invalidated.is_verified = false;
+            invalidated.last_verified_at = None;
+            invalidated.failure_count = invalidated.failure_count.saturating_add(1);
+            state.stores().nip05.upsert(&invalidated).await?;
+        }
         return Err(AdminError::Internal(InternalFailure::ReVerificationFailed));
     };
 
