@@ -854,6 +854,10 @@ fn attribute_string_literals_do_not_change_bracket_depth() {
         "#[cfg(test)] #[doc = r\"[\"] mod tests { fn t() { let _ = chrono::Utc::now(); } }\nfn prod() { let _ = std::time::SystemTime::now(); }",
         &[(2, "SystemTime::now")],
     );
+    assert_scan(
+        "#[cfg(test)] #[doc = r#\"a \" [\"#] mod tests { fn t() { let _ = chrono::Utc::now(); } }\nfn prod() { let _ = std::time::SystemTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
 }
 
 #[test]
