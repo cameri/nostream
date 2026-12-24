@@ -1459,48 +1459,28 @@ impl Clock for CountingClock {
     }
 }
 
-/// One fresh, migrated scratch database with a backend reading `clock`.
-async fn fresh_clocked_backend(database: &str, clock: Arc<dyn Clock>) -> PostgresBackend {
-    let admin_url = admin_url();
-    let admin = PgPool::connect(&admin_url)
-        .await
-        .expect("the administrative database is reachable");
-    admin
-        .execute(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
-        )))
-        .await
-        .expect("the scratch database drops");
-    admin
-        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
-        .await
-        .expect("the scratch database is created");
-    drop(admin);
-
-    let fixture = fixture();
-    let backend = PostgresBackend::connect(&with_database(&admin_url, database))
-        .await
-        .expect("the scratch database is reachable")
-        .with_settings(Arc::new(settings_from_fixture(&fixture)))
-        .with_clock(clock);
-    backend.migrate().await.expect("the schema migrates");
-    backend
-}
-
 /// The Postgres arm of #1635: equal-timestamp actionable rows come back newest id first even
 /// when the physical row order is the reverse, and one batch still carries one timestamp.
 #[tokio::test]
 #[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
 async fn postgres_actionable_report_ties_order_by_id_descending_across_the_limit() {
+    with_scratch_database(
+        postgres_actionable_report_ties_order_by_id_descending_across_the_limit_body,
+    )
+    .await;
+}
+
+async fn postgres_actionable_report_ties_order_by_id_descending_across_the_limit_body(
+    backend: PostgresBackend,
+) {
     use chrono::{DateTime, Utc};
     use nostream_core::{EventId, Pubkey, TestClock};
     use nostream_storage::repositories::{NewReport, ReportRepository, ReportType};
 
-    const DATABASE: &str = "nostream_parity_pg_report_ties";
     const NOW_MS: u64 = 1_700_000_000_000;
 
     let clock = Arc::new(TestClock::new(NOW_MS));
-    let backend = fresh_clocked_backend(DATABASE, clock).await;
+    let backend = backend.with_clock(clock);
     let instant = DateTime::<Utc>::from_timestamp_millis(NOW_MS as i64).expect("a fixed instant");
 
     let event_id = EventId::from_byte_array([70; 32]);
@@ -1566,8 +1546,6 @@ async fn postgres_actionable_report_ties_order_by_id_descending_across_the_limit
         created.iter().all(|report| report.created_at == instant),
         "one batch shares the frozen clock instant: {created:?}"
     );
-
-    backend.master().close().await;
 }
 
 /// The Postgres arm of #1636: every event write stamps `first_seen` from the injected clock,
@@ -1575,13 +1553,18 @@ async fn postgres_actionable_report_ties_order_by_id_descending_across_the_limit
 #[tokio::test]
 #[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
 async fn postgres_written_event_timestamps_follow_the_injected_clock() {
+    with_scratch_database(postgres_written_event_timestamps_follow_the_injected_clock_body).await;
+}
+
+async fn postgres_written_event_timestamps_follow_the_injected_clock_body(
+    backend: PostgresBackend,
+) {
     use chrono::{DateTime, Duration, Utc};
 
-    const DATABASE: &str = "nostream_parity_pg_event_clock";
     const NOW_MS: u64 = 1_700_000_000_000;
 
     let clock = Arc::new(CountingClock::new(NOW_MS));
-    let backend = fresh_clocked_backend(DATABASE, clock.clone()).await;
+    let backend = backend.with_clock(clock.clone());
     let instant = DateTime::<Utc>::from_timestamp_millis(NOW_MS as i64).expect("a fixed instant");
     assert_eq!(
         instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -1719,8 +1702,6 @@ async fn postgres_written_event_timestamps_follow_the_injected_clock() {
             "upsert_many stamps a new row with the call instant"
         );
     }
-
-    backend.master().close().await;
 }
 
 /// The Postgres arm of #1636: the three soft-delete statements bind the injected clock
@@ -1728,15 +1709,18 @@ async fn postgres_written_event_timestamps_follow_the_injected_clock() {
 #[tokio::test]
 #[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
 async fn postgres_soft_delete_timestamps_follow_the_injected_clock() {
+    with_scratch_database(postgres_soft_delete_timestamps_follow_the_injected_clock_body).await;
+}
+
+async fn postgres_soft_delete_timestamps_follow_the_injected_clock_body(backend: PostgresBackend) {
     use chrono::{DateTime, Utc};
     use nostream_core::{Kind, TestClock};
 
-    const DATABASE: &str = "nostream_parity_pg_soft_delete_clock";
     const T1_MS: u64 = 1_700_000_000_000;
     const T2_MS: u64 = 1_700_000_005_000;
 
     let clock = Arc::new(TestClock::new(T1_MS));
-    let backend = fresh_clocked_backend(DATABASE, clock.clone()).await;
+    let backend = backend.with_clock(clock.clone());
     let t2 = DateTime::<Utc>::from_timestamp_millis(T2_MS as i64).expect("a fixed instant");
 
     let by_ids = common::event_with_content(11, 1, 1_700_000_000, "delete by ids");
@@ -1810,8 +1794,6 @@ async fn postgres_soft_delete_timestamps_follow_the_injected_clock() {
             "the deletion carries the injected instant"
         );
     }
-
-    backend.master().close().await;
 }
 
 /// The Postgres arm of #1636's bind budget: one batch beyond each pre-change chunk size
@@ -1819,11 +1801,14 @@ async fn postgres_soft_delete_timestamps_follow_the_injected_clock() {
 #[tokio::test]
 #[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
 async fn postgres_event_batches_stay_within_the_bind_limit() {
+    with_scratch_database(postgres_event_batches_stay_within_the_bind_limit_body).await;
+}
+
+async fn postgres_event_batches_stay_within_the_bind_limit_body(backend: PostgresBackend) {
     use chrono::{DateTime, Utc};
     use nostream_core::{Event, EventId, Kind, Pubkey, Signature, TestClock};
     use nostream_storage::repositories::EventRecord;
 
-    const DATABASE: &str = "nostream_parity_pg_event_batches";
     const NOW_MS: u64 = 1_700_000_000_000;
     const CREATE_ROWS: u64 = 7_282;
     const UPSERT_ROWS: u64 = 6_554;
@@ -1845,7 +1830,7 @@ async fn postgres_event_batches_stay_within_the_bind_limit() {
     }
 
     let clock = Arc::new(TestClock::new(NOW_MS));
-    let backend = fresh_clocked_backend(DATABASE, clock).await;
+    let backend = backend.with_clock(clock);
     let expected = DateTime::<Utc>::from_timestamp_millis(NOW_MS as i64).expect("a fixed instant");
 
     let created: Vec<EventRecord> = (0..CREATE_ROWS)
@@ -1890,8 +1875,6 @@ async fn postgres_event_batches_stay_within_the_bind_limit() {
             .expect("the batch row reads back");
         assert_eq!(stored.first_seen, Some(expected));
     }
-
-    backend.master().close().await;
 }
 
 /// The Postgres arm of #1638: `claim_batch` samples the injected clock only after
@@ -1899,19 +1882,24 @@ async fn postgres_event_batches_stay_within_the_bind_limit() {
 #[tokio::test]
 #[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
 async fn postgres_claim_batch_samples_the_clock_after_pool_acquisition() {
+    with_scratch_database(postgres_claim_batch_samples_the_clock_after_pool_acquisition_body).await;
+}
+
+async fn postgres_claim_batch_samples_the_clock_after_pool_acquisition_body(
+    backend: PostgresBackend,
+) {
     use chrono::{DateTime, Utc};
     use nostream_core::TestClock;
     use nostream_storage::repositories::{
         NOTIFICATION_OUTBOX_PROCESSING_LEASE_MS, NotificationOutboxRepository,
     };
 
-    const DATABASE: &str = "nostream_parity_pg_outbox_pool_clock";
     const T0_MS: u64 = 1_700_000_000_000;
     const T1_MS: u64 = 1_700_000_001_000;
     const T2_MS: u64 = 1_700_000_002_000;
 
     let clock = Arc::new(TestClock::new(T0_MS));
-    let backend = fresh_clocked_backend(DATABASE, clock.clone()).await;
+    let backend = backend.with_clock(clock.clone());
     let t2 = DateTime::<Utc>::from_timestamp_millis(T2_MS as i64).expect("a fixed instant");
 
     let message = NotificationOutboxRepository::enqueue(
@@ -1979,8 +1967,6 @@ async fn postgres_claim_batch_samples_the_clock_after_pool_acquisition() {
     let reclaimed_at = DateTime::<Utc>::from_timestamp_millis((T2_MS + lease_ms + 1) as i64)
         .expect("a fixed instant");
     assert_eq!(reclaimed[0].updated_at, reclaimed_at);
-
-    backend.master().close().await;
 }
 
 /// The Postgres transaction arm of #1638: `claim_batch` samples the injected clock only after
@@ -1988,16 +1974,24 @@ async fn postgres_claim_batch_samples_the_clock_after_pool_acquisition() {
 #[tokio::test]
 #[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
 async fn postgres_transaction_claim_batch_samples_the_clock_after_mutex_acquisition() {
+    with_scratch_database(
+        postgres_transaction_claim_batch_samples_the_clock_after_mutex_acquisition_body,
+    )
+    .await;
+}
+
+async fn postgres_transaction_claim_batch_samples_the_clock_after_mutex_acquisition_body(
+    backend: PostgresBackend,
+) {
     use chrono::{DateTime, Utc};
     use nostream_core::TestClock;
     use nostream_storage::repositories::{NotificationOutboxRepository, OutboxStatus};
 
-    const DATABASE: &str = "nostream_parity_pg_outbox_tx_clock";
     const T0_MS: u64 = 1_700_000_000_000;
     const T2_MS: u64 = 1_700_000_002_000;
 
     let clock = Arc::new(TestClock::new(T0_MS));
-    let backend = fresh_clocked_backend(DATABASE, clock.clone()).await;
+    let backend = backend.with_clock(clock.clone());
     let t2 = DateTime::<Utc>::from_timestamp_millis(T2_MS as i64).expect("a fixed instant");
 
     let transaction = backend.begin().await.expect("a serializable transaction");
@@ -2066,6 +2060,4 @@ async fn postgres_transaction_claim_batch_samples_the_clock_after_mutex_acquisit
             .await
             .expect("the claimed row reads back");
     assert_eq!(stored, t2);
-
-    backend.master().close().await;
 }

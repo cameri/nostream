@@ -170,7 +170,8 @@ where
 }
 
 /// `claimBatch`: one transaction claims pending-or-stale rows and marks them processing. It
-/// opens its own transaction, exactly as the capture does.
+/// opens its own transaction, exactly as the capture does. The injected clock is read only
+/// after `pool.begin` succeeds, so a wait for a connection is not charged to the lease.
 pub(crate) async fn claim_batch(
     pool: &PgPool,
     limit: u64,
