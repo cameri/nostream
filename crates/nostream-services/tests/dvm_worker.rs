@@ -494,6 +494,76 @@ async fn a_picked_up_job_does_not_starve_the_submitted_one_behind_it() {
 }
 
 #[tokio::test]
+async fn ten_picked_up_jobs_do_not_starve_the_submitted_one_behind_them() {
+    let request = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+    let mut seeded = Vec::new();
+    for byte in 1..=10u8 {
+        let mut picked_up = job_for(&request);
+        picked_up.id = nostream_core::EventId::from_byte_array([byte; 32]);
+        picked_up.status = DvmJobStatus::PickedUp;
+        picked_up.worker_index = Some(0);
+        picked_up.picked_up_at = Some(chrono::Utc::now());
+        seeded.push(picked_up);
+    }
+    let submitted = job_for(&request);
+    seeded.push(submitted.clone());
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let record = directory.path().join("request.json");
+    let mut config = worker(
+        vec![
+            "-c",
+            &format!(
+                "while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; printf '%s\\n' \"$line\"; done",
+                record.display()
+            ),
+        ],
+        5_000,
+    );
+    config.kinds = Some(vec![Kind(5100)]);
+
+    let fixture = build_with(vec![request.clone()], seeded, config, true);
+    let mut receiver = fixture.hub.subscribe();
+    let shutdown = ShutdownState::new();
+    let running = tokio::spawn(Arc::clone(&fixture.orchestrator).run(shutdown.clone()));
+
+    let result = await_result(&mut receiver, Kind(6100)).await;
+    assert_eq!(result.tags[0][1], submitted.id.to_string());
+    assert_eq!(
+        fixture.jobs.assigned(),
+        vec![(submitted.id, 0)],
+        "only the submitted job behind the ten picked-up rows is assigned"
+    );
+    let calls = fixture.jobs.pending_calls();
+    assert_eq!(
+        calls[0],
+        (DISPATCH_BATCH_SIZE, Some(vec![Kind(5100)])),
+        "the first request keeps the batch size and configured kinds"
+    );
+    assert!(
+        calls.len() >= 2 && calls[1].0 > DISPATCH_BATCH_SIZE,
+        "dispatch pages past the ten picked-up rows: {calls:?}"
+    );
+
+    let sent: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&record)
+            .expect("the child recorded the request")
+            .lines()
+            .next()
+            .expect("one line"),
+    )
+    .expect("the request is JSON");
+    assert_eq!(sent["id"], serde_json::json!(submitted.id.to_string()));
+
+    let updates = await_updates(&fixture, 1).await;
+    assert_eq!(updates[0].id, submitted.id);
+    assert_eq!(updates[0].status, DvmJobStatus::Completed);
+
+    shutdown.begin_draining();
+    let _ = tokio::time::timeout(Duration::from_secs(5), running).await;
+}
+
+#[tokio::test]
 async fn a_missing_source_event_fails_the_job() {
     let request = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
     let fixture = build_with(
@@ -594,4 +664,271 @@ fn the_capture_poll_interval_and_job_timeout_are_the_defaults() {
     assert_eq!(DEFAULT_POLL_INTERVAL_MS, 2_000);
     assert_eq!(DEFAULT_JOB_TIMEOUT_MS, 60_000);
     assert_eq!(DISPATCH_BATCH_SIZE, 10);
+}
+
+/// How long a dispatch, result or status update may take in the factory tests.
+const DISPATCH_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a killed child may take to disappear.
+const CHILD_WAIT: Duration = Duration::from_secs(5);
+
+async fn await_until(wait: Duration, what: &str, mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(wait, async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect(what);
+}
+
+fn factory_settings(args: Vec<String>) -> nostream_config::Settings {
+    let mut settings = testing::settings();
+    settings.dvm = Some(Dvm {
+        workers: Some(vec![DvmWorker {
+            command: "sh".to_owned(),
+            args: Some(args),
+            kinds: None,
+            timeout_ms: None,
+        }]),
+    });
+    settings
+}
+
+fn factory_context(
+    settings: nostream_config::Settings,
+    events: Arc<testing::InMemoryEventRepository>,
+    jobs: Arc<testing::InMemoryDvmJobRepository>,
+) -> nostream_services::ServiceContext {
+    let (hub, _receiver) = broadcast::channel(16);
+    let http: Arc<dyn nostream_services::HttpClient> = testing::RecordingHttpClient::new();
+
+    nostream_services::ServiceContext {
+        settings: Arc::new(settings),
+        clock: testing::clock(1_700_000_000_000),
+        random: Arc::new(nostream_core::random::SystemRandom),
+        keys: Arc::new(RelayKeySource::from_values(Some("01".repeat(32)), None)),
+        stores: Arc::new(ServiceStores {
+            events: Arc::clone(&events) as Arc<dyn nostream_storage::repositories::EventRepository>,
+            users: testing::InMemoryUserRepository::new(),
+            invoices: testing::InMemoryInvoiceRepository::new(),
+            nip05: testing::InMemoryNip05Repository::new(),
+            dvm_jobs: Arc::clone(&jobs)
+                as Arc<dyn nostream_storage::repositories::DvmJobRepository>,
+            notification_outbox: testing::InMemoryOutboxRepository::new(),
+            notification_delivery_log: testing::InMemoryDeliveryLogRepository::new(),
+            reports: testing::InMemoryReportRepository::new(),
+        }),
+        hub,
+        http,
+        fetch: testing::FakeNip05Fetch::new(),
+        config_dir: std::path::PathBuf::from("/tmp"),
+    }
+}
+
+#[tokio::test]
+async fn a_second_run_of_the_dvm_spec_factory_starts_a_new_worker_and_dispatches() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let record = directory.path().join("requests.jsonl");
+    let script = format!(
+        "while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done",
+        record.display()
+    );
+    let first = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "first");
+    let second = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "second");
+    let job_one = job_for(&first);
+    let job_two = job_for(&second);
+    let events = testing::InMemoryEventRepository::with_events(vec![first, second]);
+    let jobs = testing::InMemoryDvmJobRepository::new();
+    jobs.set_jobs(vec![job_one.clone()]);
+    let context = factory_context(
+        factory_settings(vec!["-c".to_owned(), script]),
+        Arc::clone(&events),
+        Arc::clone(&jobs),
+    );
+    let spec = dvm_specs(&context)
+        .expect("the dvm spec")
+        .into_iter()
+        .next()
+        .expect("one configured worker");
+
+    let first_shutdown = ShutdownState::new();
+    let first_run = tokio::spawn((spec.run)(first_shutdown.clone()));
+    await_until(DISPATCH_WAIT, "the first run dispatches job 1", || {
+        jobs.assigned()
+            .iter()
+            .any(|(id, index)| *id == job_one.id && *index == 0)
+    })
+    .await;
+
+    first_shutdown.begin_draining();
+    let first_result = tokio::time::timeout(CHILD_WAIT, first_run)
+        .await
+        .expect("the first run drains")
+        .expect("the first run joins");
+    assert!(first_result.is_ok(), "a drain is not an error");
+
+    jobs.set_jobs(vec![job_two.clone()]);
+    let second_shutdown = ShutdownState::new();
+    let second_run = tokio::spawn((spec.run)(second_shutdown.clone()));
+    await_until(
+        DISPATCH_WAIT,
+        "the second factory run dispatches job 2",
+        || {
+            jobs.assigned()
+                .iter()
+                .any(|(id, index)| *id == job_two.id && *index == 0)
+        },
+    )
+    .await;
+    assert_eq!(
+        jobs.jobs()
+            .into_iter()
+            .find(|job| job.id == job_two.id)
+            .expect("job 2")
+            .status,
+        DvmJobStatus::PickedUp
+    );
+    let record_path = record.clone();
+    let expected = job_two.id.to_string();
+    await_until(
+        DISPATCH_WAIT,
+        "the second run's child receives job 2",
+        || {
+            std::fs::read_to_string(&record_path)
+                .map(|content| content.contains(&expected))
+                .unwrap_or(false)
+        },
+    )
+    .await;
+
+    second_shutdown.begin_draining();
+    let second_result = tokio::time::timeout(CHILD_WAIT, second_run)
+        .await
+        .expect("the second run drains")
+        .expect("the second run joins");
+    assert!(second_result.is_ok(), "a drain is not an error");
+}
+
+#[tokio::test]
+async fn a_dropped_dvm_run_kills_its_child_and_fails_its_in_flight_jobs() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let pid_file = directory.path().join("pid");
+    let record = directory.path().join("requests.jsonl");
+    let script = format!(
+        "echo $$ > '{0}.tmp' && mv '{0}.tmp' '{0}'; while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{1}'; done",
+        pid_file.display(),
+        record.display()
+    );
+    let first = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "first");
+    let second = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "second");
+    let job_one = job_for(&first);
+    let job_two = job_for(&second);
+    let events = testing::InMemoryEventRepository::with_events(vec![first, second]);
+    let jobs = testing::InMemoryDvmJobRepository::new();
+    jobs.set_jobs(vec![job_one.clone()]);
+    let context = factory_context(
+        factory_settings(vec!["-c".to_owned(), script]),
+        Arc::clone(&events),
+        Arc::clone(&jobs),
+    );
+    let spec = dvm_specs(&context)
+        .expect("the dvm spec")
+        .into_iter()
+        .next()
+        .expect("one configured worker");
+
+    let shutdown = ShutdownState::new();
+    let run = tokio::spawn((spec.run)(shutdown));
+    let job_one_text = job_one.id.to_string();
+    await_until(
+        DISPATCH_WAIT,
+        "the run reads the child's pid and dispatches job 1",
+        || {
+            std::fs::read_to_string(&pid_file).is_ok()
+                && jobs.assigned().iter().any(|(id, _)| *id == job_one.id)
+                && std::fs::read_to_string(&record)
+                    .map(|content| content.contains(&job_one_text))
+                    .unwrap_or(false)
+        },
+    )
+    .await;
+    let old_pid = std::fs::read_to_string(&pid_file)
+        .expect("the child wrote its pid")
+        .trim()
+        .to_owned();
+    assert!(
+        alive(&old_pid),
+        "the child is alive before the run is dropped"
+    );
+
+    run.abort();
+    let joined = tokio::time::timeout(CHILD_WAIT, run)
+        .await
+        .expect("the aborted run ends");
+    assert!(joined.expect_err("aborted").is_cancelled());
+
+    await_until(
+        CHILD_WAIT,
+        "the dropped run kills its child and fails its in-flight job",
+        || {
+            !alive(&old_pid)
+                && jobs
+                    .jobs()
+                    .into_iter()
+                    .any(|job| job.id == job_one.id && job.status == DvmJobStatus::Failed)
+        },
+    )
+    .await;
+    let failure = jobs
+        .updates()
+        .into_iter()
+        .find(|update| update.id == job_one.id)
+        .expect("the in-flight job failed");
+    assert_eq!(failure.status, DvmJobStatus::Failed);
+    assert_eq!(
+        failure.error,
+        FieldUpdate::Set("worker shutting down".to_owned())
+    );
+
+    jobs.set_jobs(vec![job_two.clone()]);
+    let second_shutdown = ShutdownState::new();
+    let second_run = tokio::spawn((spec.run)(second_shutdown.clone()));
+    await_until(
+        DISPATCH_WAIT,
+        "the next factory run dispatches a seeded job",
+        || {
+            jobs.assigned()
+                .iter()
+                .any(|(id, index)| *id == job_two.id && *index == 0)
+        },
+    )
+    .await;
+    let new_pid = tokio::time::timeout(DISPATCH_WAIT, async {
+        loop {
+            if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+                let pid = pid.trim().to_owned();
+                if !pid.is_empty() && pid != old_pid {
+                    return pid;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the next run starts a new child");
+    assert!(alive(&new_pid), "the new child is alive");
+    assert!(
+        std::fs::read_to_string(&record)
+            .expect("the child recorded the request")
+            .contains(&job_two.id.to_string()),
+        "the new child received the seeded job"
+    );
+
+    second_shutdown.begin_draining();
+    let second_result = tokio::time::timeout(CHILD_WAIT, second_run)
+        .await
+        .expect("the second run drains")
+        .expect("the second run joins");
+    assert!(second_result.is_ok(), "a drain is not an error");
 }
