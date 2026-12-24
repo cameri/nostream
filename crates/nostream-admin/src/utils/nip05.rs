@@ -173,14 +173,14 @@ pub async fn reverify(
     state: &AdminState,
     record: &Nip05Verification,
 ) -> Result<Nip05Verification, AdminError> {
+    let outcome = verify(state.fetch(), &record.nip05, &record.pubkey.to_string()).await;
+
     let Some(now) = i64::try_from(state.clock().now_ms())
         .ok()
         .and_then(DateTime::from_timestamp_millis)
     else {
         return Err(AdminError::Internal(InternalFailure::ReVerificationFailed));
     };
-
-    let outcome = verify(state.fetch(), &record.nip05, &record.pubkey.to_string()).await;
 
     let mut updated = record.clone();
     updated.last_checked_at = now;
