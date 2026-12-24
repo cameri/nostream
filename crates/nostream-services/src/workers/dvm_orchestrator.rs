@@ -631,6 +631,7 @@ impl DvmOrchestrator {
 
         let mut guard = RunGuard {
             orchestrator: Arc::clone(&self),
+            handle: tokio::runtime::Handle::current(),
             disarmed: false,
         };
 
@@ -669,10 +670,11 @@ impl DvmOrchestrator {
 }
 
 /// Cleanup for a run whose future ends without `shutdown_worker`: dropping the guard spawns
-/// the drain on the runtime, so an aborted, dropped or panicking run still kills its child and
-/// fails its in-flight jobs with `worker shutting down`.
+/// the drain on the runtime that owns the run, so an aborted, dropped or panicking run still
+/// kills its child and fails its in-flight jobs with `worker shutting down`.
 struct RunGuard {
     orchestrator: Arc<DvmOrchestrator>,
+    handle: tokio::runtime::Handle,
     disarmed: bool,
 }
 
@@ -682,12 +684,10 @@ impl Drop for RunGuard {
             return;
         }
 
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let orchestrator = Arc::clone(&self.orchestrator);
-            handle.spawn(async move {
-                orchestrator.shutdown_worker().await;
-            });
-        }
+        let orchestrator = Arc::clone(&self.orchestrator);
+        self.handle.spawn(async move {
+            orchestrator.shutdown_worker().await;
+        });
     }
 }
 
