@@ -16,8 +16,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::HashMap;
+use std::future::{Future, poll_fn};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::Poll;
 
+use nostream_core::Clock;
 use serde_json::{Value, json};
 use sqlx::Executor;
 use sqlx::postgres::PgPool;
@@ -1422,4 +1426,646 @@ async fn postgres_expiry_boundaries_follow_the_injected_clock() {
         .await
         .expect("the scratch database drops");
     admin.close().await;
+}
+
+/// A test clock that counts every `now_ms` reading.
+#[derive(Debug)]
+struct CountingClock {
+    inner: nostream_core::TestClock,
+    reads: AtomicU64,
+}
+
+impl CountingClock {
+    fn new(now_ms: u64) -> Self {
+        Self {
+            inner: nostream_core::TestClock::new(now_ms),
+            reads: AtomicU64::new(0),
+        }
+    }
+
+    fn reads(&self) -> u64 {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    fn advance(&self, delta_ms: u64) {
+        self.inner.advance(delta_ms);
+    }
+}
+
+impl Clock for CountingClock {
+    fn now_ms(&self) -> u64 {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.now_ms()
+    }
+}
+
+/// One fresh, migrated scratch database with a backend reading `clock`.
+async fn fresh_clocked_backend(database: &str, clock: Arc<dyn Clock>) -> PostgresBackend {
+    let admin_url = admin_url();
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let fixture = fixture();
+    let backend = PostgresBackend::connect(&with_database(&admin_url, database))
+        .await
+        .expect("the scratch database is reachable")
+        .with_settings(Arc::new(settings_from_fixture(&fixture)))
+        .with_clock(clock);
+    backend.migrate().await.expect("the schema migrates");
+    backend
+}
+
+/// The Postgres arm of #1635: equal-timestamp actionable rows come back newest id first even
+/// when the physical row order is the reverse, and one batch still carries one timestamp.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn postgres_actionable_report_ties_order_by_id_descending_across_the_limit() {
+    use chrono::{DateTime, Utc};
+    use nostream_core::{EventId, Pubkey, TestClock};
+    use nostream_storage::repositories::{NewReport, ReportRepository, ReportType};
+
+    const DATABASE: &str = "nostream_parity_pg_report_ties";
+    const NOW_MS: u64 = 1_700_000_000_000;
+
+    let clock = Arc::new(TestClock::new(NOW_MS));
+    let backend = fresh_clocked_backend(DATABASE, clock).await;
+    let instant = DateTime::<Utc>::from_timestamp_millis(NOW_MS as i64).expect("a fixed instant");
+
+    let event_id = EventId::from_byte_array([70; 32]);
+    let reporter = Pubkey::from_byte_array([71; 32]);
+    // Seed id 10 before id 6: a backward scan of the (actionable, created_at) index then
+    // visits 6 before 10 unless the statement carries its own id tie-break.
+    for id in [10_i32, 6_i32] {
+        sqlx::query(
+            "INSERT INTO reports (id, event_id, reporter_pubkey, report_type, weight, \
+             actionable, created_at) VALUES ($1, $2, $3, 'spam', 1.0, true, $4)",
+        )
+        .bind(id)
+        .bind(event_id.as_bytes().to_vec())
+        .bind(reporter.as_bytes().to_vec())
+        .bind(instant)
+        .execute(backend.master())
+        .await
+        .expect("the explicit report row inserts");
+    }
+
+    let two = ReportRepository::find_actionable(&backend, 2)
+        .await
+        .expect("the actionable read");
+    assert_eq!(
+        two.iter().map(|report| report.id).collect::<Vec<_>>(),
+        vec![10, 6]
+    );
+    let one = ReportRepository::find_actionable(&backend, 1)
+        .await
+        .expect("the limited actionable read");
+    assert_eq!(
+        one.iter().map(|report| report.id).collect::<Vec<_>>(),
+        vec![10]
+    );
+
+    let created = ReportRepository::create_many(
+        &backend,
+        &[
+            NewReport {
+                event_id: EventId::from_byte_array([72; 32]),
+                reporter_pubkey: Pubkey::from_byte_array([73; 32]),
+                reported_pubkey: None,
+                reported_event_id: None,
+                report_type: ReportType::Spam,
+                weight: 1.0,
+                actionable: false,
+            },
+            NewReport {
+                event_id: EventId::from_byte_array([74; 32]),
+                reporter_pubkey: Pubkey::from_byte_array([75; 32]),
+                reported_pubkey: None,
+                reported_event_id: None,
+                report_type: ReportType::Spam,
+                weight: 1.0,
+                actionable: false,
+            },
+        ],
+    )
+    .await
+    .expect("the batch stores");
+    assert_eq!(created.len(), 2);
+    assert!(
+        created.iter().all(|report| report.created_at == instant),
+        "one batch shares the frozen clock instant: {created:?}"
+    );
+
+    backend.master().close().await;
+}
+
+/// The Postgres arm of #1636: every event write stamps `first_seen` from the injected clock,
+/// one reading per call, while an upsert merge keeps the stored `first_seen`.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn postgres_written_event_timestamps_follow_the_injected_clock() {
+    use chrono::{DateTime, Duration, Utc};
+
+    const DATABASE: &str = "nostream_parity_pg_event_clock";
+    const NOW_MS: u64 = 1_700_000_000_000;
+
+    let clock = Arc::new(CountingClock::new(NOW_MS));
+    let backend = fresh_clocked_backend(DATABASE, clock.clone()).await;
+    let instant = DateTime::<Utc>::from_timestamp_millis(NOW_MS as i64).expect("a fixed instant");
+    assert_eq!(
+        instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "2023-11-14T22:13:20.000Z"
+    );
+
+    let one = common::event_with_content(1, 1, 1_700_000_000, "created");
+    let reads = clock.reads();
+    assert_eq!(
+        EventRepository::create(&backend, &one)
+            .await
+            .expect("the event stores"),
+        1
+    );
+    assert_eq!(clock.reads() - reads, 1, "create reads the clock once");
+    let stored = EventRepository::find_stored(&backend, &one.event.id)
+        .await
+        .expect("the read")
+        .expect("the event reads back");
+    assert_eq!(stored.first_seen, Some(instant));
+
+    let mut batch = [
+        common::event_with_content(2, 1, 1_700_000_000, "batch-a"),
+        common::event_with_content(3, 1, 1_700_000_000, "batch-b"),
+    ];
+    batch[0].first_seen = Some(
+        DateTime::<Utc>::from_timestamp(1_600_000_000, 0).expect("a misleading caller timestamp"),
+    );
+    let reads = clock.reads();
+    assert_eq!(
+        EventRepository::create_many(&backend, &batch)
+            .await
+            .expect("the batch stores"),
+        2
+    );
+    assert_eq!(clock.reads() - reads, 1, "create_many reads the clock once");
+    for record in &batch {
+        let stored = EventRepository::find_stored(&backend, &record.event.id)
+            .await
+            .expect("the read")
+            .expect("the batch row reads back");
+        assert_eq!(
+            stored.first_seen,
+            Some(instant),
+            "the caller's first_seen is not bound"
+        );
+    }
+
+    clock.advance(1_000);
+    let advanced = instant + Duration::milliseconds(1_000);
+    let after = common::event_with_content(4, 1, 1_700_000_000, "after advance");
+    let reads = clock.reads();
+    assert_eq!(
+        EventRepository::create(&backend, &after)
+            .await
+            .expect("the event stores"),
+        1
+    );
+    assert_eq!(clock.reads() - reads, 1);
+    let stored = EventRepository::find_stored(&backend, &after.event.id)
+        .await
+        .expect("the read")
+        .expect("the row reads back");
+    assert_eq!(stored.first_seen, Some(advanced));
+
+    let replaceable = common::event_with_content(5, 3, 1_700_000_100, "replaceable v1");
+    let reads = clock.reads();
+    assert_eq!(
+        EventRepository::upsert(&backend, &replaceable)
+            .await
+            .expect("the replaceable row stores"),
+        1
+    );
+    assert_eq!(clock.reads() - reads, 1, "upsert reads the clock once");
+    let stored = EventRepository::find_stored(&backend, &replaceable.event.id)
+        .await
+        .expect("the read")
+        .expect("the replaceable row reads back");
+    assert_eq!(stored.first_seen, Some(advanced));
+
+    clock.advance(5_000);
+    let later = advanced + Duration::milliseconds(5_000);
+    let replacement = common::event_with_content(5, 3, 1_700_000_200, "replaceable v2");
+    let reads = clock.reads();
+    assert_eq!(
+        EventRepository::upsert(&backend, &replacement)
+            .await
+            .expect("the replacement merges"),
+        1
+    );
+    assert_eq!(clock.reads() - reads, 1);
+    let stored = EventRepository::find_stored(&backend, &replacement.event.id)
+        .await
+        .expect("the read")
+        .expect("the merged row reads back");
+    assert_eq!(stored.event.content, "replaceable v2");
+    assert_eq!(
+        stored.first_seen,
+        Some(advanced),
+        "a merge keeps the first_seen it had"
+    );
+
+    let merge_again = common::event_with_content(5, 3, 1_700_000_300, "replaceable v3");
+    let fresh_one = common::event_with_content(6, 3, 1_700_000_400, "new one");
+    let fresh_two = common::event_with_content(7, 3, 1_700_000_500, "new two");
+    let reads = clock.reads();
+    assert_eq!(
+        EventRepository::upsert_many(
+            &backend,
+            &[merge_again.clone(), fresh_one.clone(), fresh_two.clone()]
+        )
+        .await
+        .expect("the upsert batch stores"),
+        3
+    );
+    assert_eq!(clock.reads() - reads, 1, "upsert_many reads the clock once");
+    let merged = EventRepository::find_stored(&backend, &merge_again.event.id)
+        .await
+        .expect("the read")
+        .expect("the merged row reads back");
+    assert_eq!(merged.event.content, "replaceable v3");
+    assert_eq!(
+        merged.first_seen,
+        Some(advanced),
+        "upsert_many also keeps the existing first_seen"
+    );
+    for record in [&fresh_one, &fresh_two] {
+        let stored = EventRepository::find_stored(&backend, &record.event.id)
+            .await
+            .expect("the read")
+            .expect("the new row reads back");
+        assert_eq!(
+            stored.first_seen,
+            Some(later),
+            "upsert_many stamps a new row with the call instant"
+        );
+    }
+
+    backend.master().close().await;
+}
+
+/// The Postgres arm of #1636: the three soft-delete statements bind the injected clock
+/// instant while keeping their match predicates and affected-row counts.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn postgres_soft_delete_timestamps_follow_the_injected_clock() {
+    use chrono::{DateTime, Utc};
+    use nostream_core::{Kind, TestClock};
+
+    const DATABASE: &str = "nostream_parity_pg_soft_delete_clock";
+    const T1_MS: u64 = 1_700_000_000_000;
+    const T2_MS: u64 = 1_700_000_005_000;
+
+    let clock = Arc::new(TestClock::new(T1_MS));
+    let backend = fresh_clocked_backend(DATABASE, clock.clone()).await;
+    let t2 = DateTime::<Utc>::from_timestamp_millis(T2_MS as i64).expect("a fixed instant");
+
+    let by_ids = common::event_with_content(11, 1, 1_700_000_000, "delete by ids");
+    assert_eq!(
+        EventRepository::create(&backend, &by_ids)
+            .await
+            .expect("the event stores"),
+        1
+    );
+
+    let addressable = common::event_with_tags(
+        12,
+        30_023,
+        1_700_000_000,
+        "delete by address",
+        vec![vec!["d".to_owned(), "post-1".to_owned()]],
+    )
+    .with_deduplication(vec![serde_json::Value::String("post-1".to_owned())]);
+    assert_eq!(
+        EventRepository::upsert(&backend, &addressable)
+            .await
+            .expect("the addressable event stores"),
+        1
+    );
+
+    let except = common::event_with_content(13, 1, 1_700_000_000, "delete except kinds");
+    assert_eq!(
+        EventRepository::create(&backend, &except)
+            .await
+            .expect("the event stores"),
+        1
+    );
+
+    clock.advance(T2_MS - T1_MS);
+    assert_eq!(
+        EventRepository::delete_by_pubkey_and_ids(
+            &backend,
+            &by_ids.event.pubkey,
+            &[by_ids.event.id]
+        )
+        .await
+        .expect("the ids delete"),
+        1
+    );
+    assert_eq!(
+        EventRepository::delete_by_addresses(
+            &backend,
+            &addressable.event.pubkey,
+            &[(Kind(30_023), "post-1".to_owned())],
+            addressable.event.created_at
+        )
+        .await
+        .expect("the address delete"),
+        1
+    );
+    assert_eq!(
+        EventRepository::delete_by_pubkey_except_kinds(&backend, &except.event.pubkey, &[Kind(7)])
+            .await
+            .expect("the except-kinds delete"),
+        1
+    );
+
+    for record in [&by_ids, &addressable, &except] {
+        let stored = EventRepository::find_stored(&backend, &record.event.id)
+            .await
+            .expect("the read")
+            .expect("the deleted row reads back");
+        assert_eq!(
+            stored.deleted_at,
+            Some(t2),
+            "the deletion carries the injected instant"
+        );
+    }
+
+    backend.master().close().await;
+}
+
+/// The Postgres arm of #1636's bind budget: one batch beyond each pre-change chunk size
+/// still writes every row within PostgreSQL's 65 535-parameter statement limit.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn postgres_event_batches_stay_within_the_bind_limit() {
+    use chrono::{DateTime, Utc};
+    use nostream_core::{Event, EventId, Kind, Pubkey, Signature, TestClock};
+    use nostream_storage::repositories::EventRecord;
+
+    const DATABASE: &str = "nostream_parity_pg_event_batches";
+    const NOW_MS: u64 = 1_700_000_000_000;
+    const CREATE_ROWS: u64 = 7_282;
+    const UPSERT_ROWS: u64 = 6_554;
+
+    fn batch_event(index: u64, kind: u64) -> EventRecord {
+        let mut id = [0u8; 32];
+        id[..8].copy_from_slice(&index.to_be_bytes());
+        let mut pubkey = [0u8; 32];
+        pubkey[..8].copy_from_slice(&index.to_be_bytes());
+        EventRecord::from_event(&Event {
+            id: EventId::from_byte_array(id),
+            pubkey: Pubkey::from_byte_array(pubkey),
+            created_at: 1_700_000_000,
+            kind: Kind(kind),
+            tags: Vec::new(),
+            content: format!("batch-{index}"),
+            sig: Signature::from_byte_array([0; 64]),
+        })
+    }
+
+    let clock = Arc::new(TestClock::new(NOW_MS));
+    let backend = fresh_clocked_backend(DATABASE, clock).await;
+    let expected = DateTime::<Utc>::from_timestamp_millis(NOW_MS as i64).expect("a fixed instant");
+
+    let created: Vec<EventRecord> = (0..CREATE_ROWS)
+        .map(|index| batch_event(index, 1))
+        .collect();
+    assert_eq!(
+        EventRepository::create_many(&backend, &created)
+            .await
+            .expect("the large insert succeeds"),
+        CREATE_ROWS
+    );
+    let upserted: Vec<EventRecord> = (CREATE_ROWS..CREATE_ROWS + UPSERT_ROWS)
+        .map(|index| batch_event(index, 1))
+        .collect();
+    assert_eq!(
+        EventRepository::upsert_many(&backend, &upserted)
+            .await
+            .expect("the large upsert succeeds"),
+        UPSERT_ROWS
+    );
+
+    let stored_at_clock: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM events WHERE first_seen = $1")
+            .bind(expected.naive_utc())
+            .fetch_one(backend.master())
+            .await
+            .expect("the stored first_seen rows count");
+    assert_eq!(
+        stored_at_clock,
+        (CREATE_ROWS + UPSERT_ROWS) as i64,
+        "every written row carries the injected instant"
+    );
+    for record in [
+        &created[0],
+        &created[CREATE_ROWS as usize - 1],
+        &upserted[0],
+        &upserted[UPSERT_ROWS as usize - 1],
+    ] {
+        let stored = EventRepository::find_stored(&backend, &record.event.id)
+            .await
+            .expect("the read")
+            .expect("the batch row reads back");
+        assert_eq!(stored.first_seen, Some(expected));
+    }
+
+    backend.master().close().await;
+}
+
+/// The Postgres arm of #1638: `claim_batch` samples the injected clock only after
+/// `pool.begin` has acquired a connection, so a wait advances the stored lease instant.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn postgres_claim_batch_samples_the_clock_after_pool_acquisition() {
+    use chrono::{DateTime, Utc};
+    use nostream_core::TestClock;
+    use nostream_storage::repositories::{
+        NOTIFICATION_OUTBOX_PROCESSING_LEASE_MS, NotificationOutboxRepository,
+    };
+
+    const DATABASE: &str = "nostream_parity_pg_outbox_pool_clock";
+    const T0_MS: u64 = 1_700_000_000_000;
+    const T1_MS: u64 = 1_700_000_001_000;
+    const T2_MS: u64 = 1_700_000_002_000;
+
+    let clock = Arc::new(TestClock::new(T0_MS));
+    let backend = fresh_clocked_backend(DATABASE, clock.clone()).await;
+    let t2 = DateTime::<Utc>::from_timestamp_millis(T2_MS as i64).expect("a fixed instant");
+
+    let message = NotificationOutboxRepository::enqueue(
+        &backend,
+        "note.created",
+        &json!({ "id": "pool-clock" }),
+    )
+    .await
+    .expect("the message enqueues");
+
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        held.push(
+            backend
+                .master()
+                .acquire()
+                .await
+                .expect("a pool connection is held"),
+        );
+    }
+
+    clock.set(T1_MS);
+    let mut claim = NotificationOutboxRepository::claim_batch(&backend, 10);
+    let mut polled = false;
+    poll_fn(|cx| {
+        if polled {
+            return Poll::Ready(());
+        }
+        polled = true;
+        match claim.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(result) => {
+                panic!("the claim completed while every pool connection was held: {result:?}")
+            }
+        }
+    })
+    .await;
+
+    clock.set(T2_MS);
+    drop(held.pop());
+    let claimed = claim
+        .await
+        .expect("the claim succeeds after a connection releases");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, message.id);
+    assert_eq!(claimed[0].updated_at, t2);
+    held.clear();
+
+    let lease_ms =
+        u64::try_from(NOTIFICATION_OUTBOX_PROCESSING_LEASE_MS).expect("the lease fits in u64");
+    clock.set(T2_MS + lease_ms);
+    assert!(
+        NotificationOutboxRepository::claim_batch(&backend, 10)
+            .await
+            .expect("the boundary claim")
+            .is_empty(),
+        "updated_at == now - lease is not reclaimed (strict <)"
+    );
+    clock.set(T2_MS + lease_ms + 1);
+    let reclaimed = NotificationOutboxRepository::claim_batch(&backend, 10)
+        .await
+        .expect("the reclaim claim");
+    assert_eq!(reclaimed.len(), 1);
+    assert_eq!(reclaimed[0].id, message.id);
+    let reclaimed_at = DateTime::<Utc>::from_timestamp_millis((T2_MS + lease_ms + 1) as i64)
+        .expect("a fixed instant");
+    assert_eq!(reclaimed[0].updated_at, reclaimed_at);
+
+    backend.master().close().await;
+}
+
+/// The Postgres transaction arm of #1638: `claim_batch` samples the injected clock only after
+/// the transaction mutex is acquired, so a wait behind an earlier call advances the lease.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn postgres_transaction_claim_batch_samples_the_clock_after_mutex_acquisition() {
+    use chrono::{DateTime, Utc};
+    use nostream_core::TestClock;
+    use nostream_storage::repositories::{NotificationOutboxRepository, OutboxStatus};
+
+    const DATABASE: &str = "nostream_parity_pg_outbox_tx_clock";
+    const T0_MS: u64 = 1_700_000_000_000;
+    const T2_MS: u64 = 1_700_000_002_000;
+
+    let clock = Arc::new(TestClock::new(T0_MS));
+    let backend = fresh_clocked_backend(DATABASE, clock.clone()).await;
+    let t2 = DateTime::<Utc>::from_timestamp_millis(T2_MS as i64).expect("a fixed instant");
+
+    let transaction = backend.begin().await.expect("a serializable transaction");
+    let mut locker = backend
+        .master()
+        .begin()
+        .await
+        .expect("a connection for the table lock");
+    sqlx::query("LOCK TABLE notification_outbox IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *locker)
+        .await
+        .expect("the table lock is held");
+
+    let payload = json!({ "id": "tx-clock" });
+    let mut enqueue = NotificationOutboxRepository::enqueue(&transaction, "note.created", &payload);
+    let mut enqueue_polled = false;
+    poll_fn(|cx| {
+        if enqueue_polled {
+            return Poll::Ready(());
+        }
+        enqueue_polled = true;
+        match enqueue.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(result) => {
+                panic!("the enqueue completed through the table lock: {result:?}")
+            }
+        }
+    })
+    .await;
+
+    let mut claim = NotificationOutboxRepository::claim_batch(&transaction, 10);
+    let mut claim_polled = false;
+    poll_fn(|cx| {
+        if claim_polled {
+            return Poll::Ready(());
+        }
+        claim_polled = true;
+        match claim.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(result) => {
+                panic!("the claim completed while the transaction mutex was held: {result:?}")
+            }
+        }
+    })
+    .await;
+
+    clock.set(T2_MS);
+    locker.rollback().await.expect("the table lock releases");
+
+    let enqueued = enqueue
+        .await
+        .expect("the enqueue succeeds after the lock releases");
+    let claimed = claim
+        .await
+        .expect("the claim succeeds after the mutex releases");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, enqueued.id);
+    assert_eq!(claimed[0].status, OutboxStatus::Processing);
+    assert_eq!(claimed[0].updated_at, t2);
+
+    transaction.commit().await.expect("the transaction commits");
+    let stored: DateTime<Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM notification_outbox WHERE id = $1::uuid")
+            .bind(enqueued.id.as_str())
+            .fetch_one(backend.master())
+            .await
+            .expect("the claimed row reads back");
+    assert_eq!(stored, t2);
+
+    backend.master().close().await;
 }

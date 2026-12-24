@@ -3,6 +3,7 @@
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use chrono::{DateTime, Utc};
 use futures_core::Stream;
 use nostream_core::{EventId, Filter, Kind, KindSelector, Pubkey};
 use sqlx::postgres::{PgRow, Postgres};
@@ -28,10 +29,11 @@ const REPLACEABLE_MERGE: &str = "WHERE (events.event_created_at < excluded.event
 (events.event_created_at = excluded.event_created_at AND events.event_id > excluded.event_id))";
 
 const INSERT_COLUMNS: &str = "(event_id, event_pubkey, event_created_at, event_kind, event_tags, \
-event_content, event_signature, remote_address, expires_at)";
+event_content, event_signature, remote_address, expires_at, first_seen)";
 
 const UPSERT_COLUMNS: &str = "(event_id, event_pubkey, event_created_at, event_kind, event_tags, \
-event_content, event_signature, remote_address, expires_at, event_deduplication, deleted_at)";
+event_content, event_signature, remote_address, expires_at, first_seen, event_deduplication, \
+deleted_at)";
 
 /// The kind of the capture's `REQUEST_TO_VANISH`, which every retention whitelist keeps.
 const REQUEST_TO_VANISH: i32 = 62;
@@ -42,25 +44,30 @@ const EVENT_ID_UNIQUE_VIOLATION_CODE: &str = "23505";
 const EVENT_ID_UNIQUE_CONSTRAINT: &str = "events_event_id_unique";
 
 /// PostgreSQL's bind limit is 65 535 parameters per statement. One `create` row binds the
-/// nine insert values; one `upsert` row binds those nine plus the deduplication value
-/// (`deleted_at` is the literal NULL in the tuple, so its column costs no parameter). These
-/// are the largest single-statement batches the server accepts; up to one batch, this is
-/// exactly the capture's one statement.
-const CREATE_BATCH_ROWS: usize = 65_535 / 9;
-const UPSERT_BATCH_ROWS: usize = 65_535 / 10;
+/// ten insert values (the previous nine plus `first_seen`); one `upsert` row binds those ten
+/// plus the deduplication value (`deleted_at` is the literal NULL in the tuple, so its column
+/// costs no parameter). These are the largest single-statement batches the server accepts; up
+/// to one batch, this is exactly the capture's one statement.
+const CREATE_BATCH_ROWS: usize = 65_535 / 10;
+const UPSERT_BATCH_ROWS: usize = 65_535 / 11;
 
 /// `create`: `INSERT ... ON CONFLICT (event_id) DO NOTHING`, returning the row count.
-pub(crate) async fn create<'e, E>(executor: E, record: &EventRecord) -> Result<u64, StorageError>
+pub(crate) async fn create<'e, E>(
+    executor: E,
+    record: &EventRecord,
+    now: DateTime<Utc>,
+) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres> + Copy,
 {
-    create_many(executor, std::slice::from_ref(record)).await
+    create_many(executor, std::slice::from_ref(record), now).await
 }
 
 /// `create_many`: one multi-row insert, in batches the parameter limit allows.
 pub(crate) async fn create_many<'e, E>(
     executor: E,
     records: &[EventRecord],
+    now: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres> + Copy,
@@ -74,7 +81,7 @@ where
         let mut args = Args::default();
         let values = batch
             .iter()
-            .map(|record| push_insert_values(&mut args, record))
+            .map(|record| push_insert_values(&mut args, record, now))
             .collect::<Result<Vec<_>, _>>()?;
         let sql = format!(
             "INSERT INTO events {INSERT_COLUMNS} VALUES {} ON CONFLICT (event_id) DO NOTHING",
@@ -91,12 +98,16 @@ where
 }
 
 /// `upsert`: one replaceable insert, merging only when the incoming row wins.
-pub(crate) async fn upsert<'e, E>(executor: E, record: &EventRecord) -> Result<u64, StorageError>
+pub(crate) async fn upsert<'e, E>(
+    executor: E,
+    record: &EventRecord,
+    now: DateTime<Utc>,
+) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
 {
     let mut args = Args::default();
-    let values = push_upsert_values(&mut args, record)?;
+    let values = push_upsert_values(&mut args, record, now)?;
     let sql = format!(
         "INSERT INTO events {UPSERT_COLUMNS} VALUES {values} ON CONFLICT {REPLACEABLE_CONFLICT} \
          DO UPDATE SET deleted_at = NULL, event_content = excluded.event_content, \
@@ -133,6 +144,7 @@ fn duplicate_event(error: sqlx::Error) -> StorageError {
 pub(crate) async fn upsert_many<'e, E>(
     executor: E,
     records: &[EventRecord],
+    now: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres> + Copy,
@@ -150,7 +162,7 @@ where
         let mut args = Args::default();
         let values = batch
             .iter()
-            .map(|record| push_upsert_values(&mut args, record))
+            .map(|record| push_upsert_values(&mut args, record, now))
             .collect::<Result<Vec<_>, _>>()?;
         let sql = format!(
             "INSERT INTO events {UPSERT_COLUMNS} VALUES {} ON CONFLICT {REPLACEABLE_CONFLICT} \
@@ -408,6 +420,7 @@ pub(crate) async fn delete_by_pubkey_and_ids<'e, E>(
     executor: E,
     pubkey: &Pubkey,
     ids: &[EventId],
+    now: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
@@ -417,8 +430,9 @@ where
     let ids_slot = args.push(Arg::BytesList(
         ids.iter().map(|id| id.as_bytes().to_vec()).collect(),
     ));
+    let now_slot = args.push(Arg::NaiveTimestamp(now.naive_utc()));
     let sql = format!(
-        "UPDATE events SET deleted_at = now() WHERE event_pubkey = {pubkey_slot} \
+        "UPDATE events SET deleted_at = {now_slot} WHERE event_pubkey = {pubkey_slot} \
          AND event_id = ANY({ids_slot}) AND event_kind <> {REQUEST_TO_VANISH} AND deleted_at IS NULL"
     );
 
@@ -442,6 +456,7 @@ pub(crate) async fn delete_by_addresses<'e, E>(
     pubkey: &Pubkey,
     addresses: &[(Kind, String)],
     not_after: i64,
+    now: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
@@ -460,9 +475,10 @@ where
         let identifier_slot = args.push(Arg::Text(identifier.clone()));
         pairs.push(format!("({kind_slot}, {identifier_slot})"));
     }
+    let now_slot = args.push(Arg::NaiveTimestamp(now.naive_utc()));
 
     let sql = format!(
-        "UPDATE events SET deleted_at = now() WHERE event_pubkey = {pubkey_slot} \
+        "UPDATE events SET deleted_at = {now_slot} WHERE event_pubkey = {pubkey_slot} \
          AND (event_kind, event_deduplication->>0) IN ({}) \
          AND event_created_at <= {not_after_slot} AND event_kind <> {REQUEST_TO_VANISH} \
          AND deleted_at IS NULL",
@@ -481,6 +497,7 @@ pub(crate) async fn delete_by_pubkey_except_kinds<'e, E>(
     executor: E,
     pubkey: &Pubkey,
     excluded_kinds: &[Kind],
+    now: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
@@ -497,9 +514,10 @@ where
         let kinds_slot = args.push(Arg::IntList(kinds));
         format!(" AND event_kind <> ALL({kinds_slot})")
     };
+    let now_slot = args.push(Arg::NaiveTimestamp(now.naive_utc()));
     let sql = format!(
-        "UPDATE events SET deleted_at = now() WHERE event_pubkey = {pubkey_slot} {kinds_clause} \
-         AND deleted_at IS NULL"
+        "UPDATE events SET deleted_at = {now_slot} WHERE event_pubkey = {pubkey_slot} \
+         {kinds_clause} AND deleted_at IS NULL"
     );
 
     Ok(EventQuery { sql, args }
@@ -629,7 +647,11 @@ fn push_retention_kinds(args: &mut Args, whitelist: &[KindSelector]) -> String {
     parts.join(" OR ")
 }
 
-fn push_insert_values(args: &mut Args, record: &EventRecord) -> Result<String, StorageError> {
+fn push_insert_values(
+    args: &mut Args,
+    record: &EventRecord,
+    now: DateTime<Utc>,
+) -> Result<String, StorageError> {
     let id = args.push(Arg::Bytes(record.event.id.as_bytes().to_vec()));
     let pubkey = args.push(Arg::Bytes(record.event.pubkey.as_bytes().to_vec()));
     let created_at = args.push(Arg::Int(int_column(
@@ -651,15 +673,20 @@ fn push_insert_values(args: &mut Args, record: &EventRecord) -> Result<String, S
         Some(expires_at) => args.push(Arg::Int(int_column("expires_at", expires_at)?)),
         None => args.push(Arg::NullInt),
     };
+    let first_seen = args.push(Arg::NaiveTimestamp(now.naive_utc()));
 
     Ok(format!(
         "({id}, {pubkey}, {created_at}, {kind}, {tags}::jsonb, {content}, {signature}, \
-         {remote_address}::text::inet, {expires_at})"
+         {remote_address}::text::inet, {expires_at}, {first_seen})"
     ))
 }
 
-fn push_upsert_values(args: &mut Args, record: &EventRecord) -> Result<String, StorageError> {
-    let insert = push_insert_values(args, record)?;
+fn push_upsert_values(
+    args: &mut Args,
+    record: &EventRecord,
+    now: DateTime<Utc>,
+) -> Result<String, StorageError> {
+    let insert = push_insert_values(args, record, now)?;
     let deduplication =
         serde_json::to_string(&record.deduplication()).map_err(|_| StorageError::InvalidRow {
             table: "events",

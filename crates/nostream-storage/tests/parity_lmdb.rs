@@ -2697,3 +2697,74 @@ async fn peering_payments_lock_by_peer_is_not_implemented_without_transactions()
         "unexpected error: {error:?}"
     );
 }
+
+/// The LMDB parity guard for #1635: one frozen-clock batch cuts by descending id.
+#[tokio::test]
+async fn actionable_report_ties_order_by_id_descending_across_the_limit() {
+    use nostream_core::TestClock;
+    use nostream_storage::repositories::ReportRepository;
+
+    const NOW_MS: u64 = 1_700_000_000_000;
+    let directory = tempfile::tempdir().expect("tempdir");
+    let clock = Arc::new(TestClock::new(NOW_MS));
+    let backend = LmdbBackend::open(directory.path())
+        .await
+        .expect("the store opens")
+        .with_clock(clock);
+    let expected = DateTime::<Utc>::from_timestamp_millis(NOW_MS as i64).expect("a fixed instant");
+
+    let created = ReportRepository::create_many(
+        &backend,
+        &[
+            NewReport {
+                event_id: EventId::from_byte_array([81; 32]),
+                reporter_pubkey: Pubkey::from_byte_array([82; 32]),
+                reported_pubkey: None,
+                reported_event_id: None,
+                report_type: ReportType::Spam,
+                weight: 1.0,
+                actionable: true,
+            },
+            NewReport {
+                event_id: EventId::from_byte_array([83; 32]),
+                reporter_pubkey: Pubkey::from_byte_array([84; 32]),
+                reported_pubkey: None,
+                reported_event_id: None,
+                report_type: ReportType::Spam,
+                weight: 1.0,
+                actionable: true,
+            },
+            NewReport {
+                event_id: EventId::from_byte_array([85; 32]),
+                reporter_pubkey: Pubkey::from_byte_array([86; 32]),
+                reported_pubkey: None,
+                reported_event_id: None,
+                report_type: ReportType::Spam,
+                weight: 1.0,
+                actionable: true,
+            },
+        ],
+    )
+    .await
+    .expect("the reports store");
+    assert_eq!(created.len(), 3);
+    assert!(
+        created.iter().all(|report| report.created_at == expected),
+        "the batch shares the frozen clock instant"
+    );
+
+    let two = ReportRepository::find_actionable(&backend, 2)
+        .await
+        .expect("the limited actionable read");
+    assert_eq!(
+        two.iter().map(|report| report.id).collect::<Vec<_>>(),
+        vec![3, 2]
+    );
+    let three = ReportRepository::find_actionable(&backend, 3)
+        .await
+        .expect("the full actionable read");
+    assert_eq!(
+        three.iter().map(|report| report.id).collect::<Vec<_>>(),
+        vec![3, 2, 1]
+    );
+}

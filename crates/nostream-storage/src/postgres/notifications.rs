@@ -3,6 +3,7 @@
 //! `src/repositories/notification-outbox-repository.ts`.
 
 use chrono::{DateTime, Duration, Utc};
+use nostream_core::Clock;
 use sqlx::postgres::Postgres;
 use sqlx::{Executor, PgPool};
 
@@ -173,9 +174,10 @@ where
 pub(crate) async fn claim_batch(
     pool: &PgPool,
     limit: u64,
-    now: DateTime<Utc>,
+    clock: &dyn Clock,
 ) -> Result<Vec<OutboxMessage>, StorageError> {
     let mut transaction = pool.begin().await?;
+    let now = crate::backend::clock_now(clock);
     let claimed = claim_batch_in(&mut transaction, limit, now).await?;
     transaction.commit().await?;
     Ok(claimed)
