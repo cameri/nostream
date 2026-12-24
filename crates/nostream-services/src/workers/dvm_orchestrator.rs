@@ -740,14 +740,7 @@ impl DvmOrchestrator {
         let Some(mut exited) = exited else {
             return;
         };
-        loop {
-            if *exited.borrow() {
-                return;
-            }
-            if exited.changed().await.is_err() {
-                return;
-            }
-        }
+        let _ = exited.wait_for(|exited| *exited).await;
     }
 
     /// Fails every in-flight job, then kills the child and waits for it to exit. The run loop
@@ -1997,6 +1990,21 @@ mod tests {
             "one tick examines at most DISPATCH_BATCH_SIZE rows and tries each submitted id once"
         );
         orchestrator.kill_worker().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_without_a_child_returns_promptly() {
+        let events = InMemoryEventRepository::with_events(Vec::new());
+        let jobs = InMemoryDvmJobRepository::new();
+        let orchestrator = orchestrator_over(
+            Arc::clone(&events) as Arc<dyn EventRepository>,
+            Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+            "sleep 60",
+        );
+
+        tokio::time::timeout(Duration::from_secs(1), orchestrator.shutdown_worker())
+            .await
+            .expect("shutdown does not wait for a child that was never started");
     }
 
     #[tokio::test]
