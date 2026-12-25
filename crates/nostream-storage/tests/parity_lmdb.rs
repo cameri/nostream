@@ -2630,6 +2630,13 @@ async fn set_actionable_answers_zero_for_an_unknown_event() {
 }
 
 #[tokio::test]
+async fn a_deletion_request_is_never_deleted_by_a_later_one() {
+    let (_directory, backend) = open_store().await;
+
+    common::assert_a_deletion_request_is_never_deleted(&backend).await;
+}
+
+#[tokio::test]
 async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
     let (_directory, backend) = open_store().await;
     let mut corpus = common::assert_geohash_prefix_matches_literally(&backend).await;

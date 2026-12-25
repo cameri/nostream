@@ -1093,6 +1093,97 @@ pub async fn assert_geohash_prefix_matches_literally(
     corpus
 }
 
+/// A signed event of `kind` by the key `secret`, carrying `tags`.
+pub fn signed_event(
+    secret: u8,
+    kind: Kind,
+    created_at: i64,
+    tags: Vec<Vec<String>>,
+) -> EventRecord {
+    let mut event = Event {
+        id: EventId::from_byte_array([0; 32]),
+        pubkey: Pubkey::from_byte_array([0; 32]),
+        created_at,
+        kind,
+        tags,
+        content: format!("kind-{}-{secret}-{created_at}", kind.0),
+        sig: Signature::from_byte_array([0; 64]),
+    };
+    nostream_core::crypto::sign_event(&[secret; 32], &mut event).expect("the event signs");
+    EventRecord::from_event(&event)
+}
+
+/// NIP-09: "Publishing a deletion request against a deletion request has no effect" (#1599).
+///
+/// `delete_by_pubkey_and_ids` is what the delete strategy, the importer and peering sync call for
+/// a kind-5's `e` tags, so a kind-5 named there must be left alone exactly as a kind 62 is: a
+/// client that has not seen the first request has to be able to learn the note is gone. The
+/// ordinary row beside it is still deleted, so the guard is the kind and not the call.
+pub async fn assert_a_deletion_request_is_never_deleted(repo: &dyn EventRepository) {
+    let target = |id: &EventRecord| vec![vec!["e".to_owned(), id.event.id.to_string()]];
+    let note = signed_event(91, Kind::TEXT_NOTE, 1_700_000_001, Vec::new());
+    let first_request = signed_event(91, Kind(5), 1_700_000_002, target(&note));
+    let second_request = signed_event(91, Kind(5), 1_700_000_003, target(&first_request));
+    let other_note = signed_event(91, Kind::TEXT_NOTE, 1_700_000_004, Vec::new());
+    let author = note.event.pubkey;
+    repo.create_many(&[
+        note.clone(),
+        first_request.clone(),
+        second_request.clone(),
+        other_note.clone(),
+    ])
+    .await
+    .expect("events insert");
+
+    assert_eq!(
+        repo.delete_by_pubkey_and_ids(&author, &[note.event.id])
+            .await
+            .expect("the first request deletes the note"),
+        1
+    );
+    assert_eq!(
+        repo.delete_by_pubkey_and_ids(&author, &[first_request.event.id])
+            .await
+            .expect("the second request names a deletion request"),
+        0,
+        "a deletion request named by a later one has no effect"
+    );
+    assert_eq!(
+        repo.delete_by_pubkey_and_ids(&author, &[first_request.event.id, other_note.event.id])
+            .await
+            .expect("a mixed request"),
+        1,
+        "only the ordinary row in a mixed request is deleted"
+    );
+
+    let first = repo
+        .find_stored(&first_request.event.id)
+        .await
+        .expect("a read")
+        .expect("the first request is stored");
+    assert!(first.deleted_at.is_none(), "the first request stays live");
+
+    let live = collect_records(
+        repo.find_by_filters(&[Filter {
+            authors: Some(vec![author.to_string()]),
+            kinds: Some(vec![Kind(5)]),
+            ..Filter::default()
+        }])
+        .await
+        .expect("a read"),
+    )
+    .await
+    .expect("the page collects");
+    let mut ids: Vec<_> = live.iter().map(|record| record.event.id).collect();
+    ids.sort();
+    let mut expected = vec![first_request.event.id, second_request.event.id];
+    expected.sort();
+    assert_eq!(
+        ids, expected,
+        "both deletion requests are still returned to a client that asks"
+    );
+}
+
 /// Shared peering payment ledger contract: the same sequence of reads, writes, state
 /// transitions, and cursor pages must hold for Postgres and LMDB.
 pub async fn assert_peering_payment_ledger(repo: &dyn PeeringPaymentRepository) {

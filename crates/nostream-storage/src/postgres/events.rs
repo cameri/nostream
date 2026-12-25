@@ -37,6 +37,9 @@ deleted_at)";
 
 /// The kind of the capture's `REQUEST_TO_VANISH`, which every retention whitelist keeps.
 const REQUEST_TO_VANISH: i32 = 62;
+/// The kind of a NIP-09 deletion request. `09.md` says a request against a deletion request "has no
+/// effect", so [`delete_by_pubkey_and_ids`] leaves it alone (#1599).
+const DELETION_REQUEST: i32 = 5;
 
 /// PostgreSQL's `unique_violation` SQLSTATE, and the constraint the capture's two catching
 /// arms match by message.
@@ -415,7 +418,11 @@ where
         .transpose()
 }
 
-/// `delete_by_pubkey_and_ids`: a soft delete, never touching kind 62 or a deleted row.
+/// `delete_by_pubkey_and_ids`: a soft delete, never touching a deletion request (kind 5), kind 62 or
+/// a deleted row.
+///
+/// Both kinds are written into the statement, not bound, so the bind count the importer's
+/// `MAX_IMPORTED_DELETION_TARGETS` bounds is unchanged.
 pub(crate) async fn delete_by_pubkey_and_ids<'e, E>(
     executor: E,
     pubkey: &Pubkey,
@@ -433,7 +440,8 @@ where
     let now_slot = args.push(Arg::NaiveTimestamp(now.naive_utc()));
     let sql = format!(
         "UPDATE events SET deleted_at = {now_slot} WHERE event_pubkey = {pubkey_slot} \
-         AND event_id = ANY({ids_slot}) AND event_kind <> {REQUEST_TO_VANISH} AND deleted_at IS NULL"
+         AND event_id = ANY({ids_slot}) AND event_kind NOT IN ({DELETION_REQUEST}, {REQUEST_TO_VANISH}) \
+         AND deleted_at IS NULL"
     );
 
     Ok(EventQuery { sql, args }

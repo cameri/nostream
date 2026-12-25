@@ -13,8 +13,9 @@ plumbing both need. Three facts at the base commit shaped it.
 `delete_by_pubkey_and_ids` takes the pubkey **as well as** the ids, so a caller that has not read
 the row cannot call it truthfully; both backends skip a row whose pubkey does not match. Its rules
 are the store's, implemented twice and nowhere else: the row keeps its value with `deleted_at`
-set, kind 62 is never touched, an already-deleted row is not re-deleted, and the return value is
-the count of rows flipped. The relay compensates on its read path only (a subscription drops a row
+set, kinds 5 (NIP-09: a request against a deletion request has no effect, #1599) and 62 are never
+touched, an already-deleted row is not re-deleted, and the return value is the count of rows
+flipped. The relay compensates on its read path only (a subscription drops a row
 whose `deleted_at` is set); the two MCP event tools read through `collect_records` and
 `collect_page`, which do not, so a soft delete leaves the row visible to `get_event` and
 `list_events`.
@@ -60,11 +61,12 @@ the tool never looked up would be the one lie this tool must not tell.
 
 The call is `delete_by_pubkey_and_ids` with **the row's own** pubkey and id, then one read-back,
 and the answer is `{outcome, event}` with one of four literals: `deleted`, `already_deleted`,
-`not_deleteable` (kind 62), `not_found`. The outcome is decided by the row **as it stands after**
-the call, not by the read before it: a pre-read is stale under two deletes in flight, and the
+`not_deleteable` (kind 5 or 62), `not_found`. The outcome is decided by the row **as it stands
+after** the call, not by the read before it: a pre-read is stale under two deletes in flight, and the
 second call would answer `not_deleteable` for a row that was merely already deleted. `count > 0`
-stays authoritative; the post-read only explains a zero, and kind 62 is the store's only remaining
-skip once the pubkey is the row's own.
+stays authoritative; the post-read only explains a zero, and kinds 5 and 62 are the store's only
+remaining skips once the pubkey is the row's own (NIP-09: a request against a deletion request has
+no effect, #1599).
 
 The event leaves REQ and COUNT and keeps its row: `get_event` and `list_events` still return it
 with `deleted_at` set — **unless an actionable report hides it**, in which case it stays hidden

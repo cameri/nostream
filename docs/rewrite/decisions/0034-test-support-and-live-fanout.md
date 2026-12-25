@@ -104,7 +104,7 @@ agrees:
 | `find_by_filters` extras | `unmatched` injection, `Vanished` markers, `fail_reads`, per-item gate | none; a read counter and an owned-permit gate |
 | `count_by_filters` | real count, `fail_queries` | always `Ok(0)` (`:590-592`) |
 | `find_stored` | `fail_find_stored` flag | plain lookup |
-| `delete_by_pubkey_and_ids` | soft-deletes, skips kind 62, counts | records, returns `ids.len()`, deletes nothing (`:644-657`) |
+| `delete_by_pubkey_and_ids` | soft-deletes, skips kinds 5 and 62, counts | records, returns `ids.len()`, deletes nothing (`:644-657`) |
 | `delete_by_addresses` | soft-deletes by `(kind,d)` and `not_after` | records only |
 | `delete_by_pubkey_except_kinds` | soft-deletes and records | returns 0 |
 | `delete_expired_and_retained` | `EventPurgeCounts::default()` | records `purge_calls`, answers a configured value |

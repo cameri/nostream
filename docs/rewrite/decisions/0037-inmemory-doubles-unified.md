@@ -55,7 +55,7 @@ side's test was migrated if it relied on the loser.
 | `find_by_filters` matcher | `Filter::matches` (ids, kinds, authors, since/until, tags, search) plus the seeded-unmatched and vanished test seams |
 | `find_by_filters` ordering | each filter applies its own `limit` before the union is deduplicated; a filter with a `limit` orders newest-first by `created_at`, one without orders oldest-first, and timestamp ties keep insertion order — the direction both backends give |
 | `count_by_filters` | counts every stored row matching any filter with `Filter::matches`; honours the filters instead of answering zero |
-| `delete` | `delete_by_pubkey_and_ids` soft-deletes matching live rows, skips kind 62, and returns the count |
+| `delete` | `delete_by_pubkey_and_ids` soft-deletes matching live rows, skips kinds 5 and 62, and returns the count |
 | `delete_by_addresses` | soft-deletes the author's matching addressable rows at or before `not_after`, skips kind 62, and returns the count; the recorder stores one `(pubkey, kind, d, not_after)` entry per address |
 | `delete_by_pubkey_except_kinds` | soft-deletes every live row of the author whose kind is not excluded and returns the count; the call is recorded |
 | `delete_by_until` | the current seam is `delete_by_criteria` with `EventCleanCriteria::before` as the cutoff: `count_by_criteria` and `delete_by_criteria` both report the selected count, and the delete removes those rows |

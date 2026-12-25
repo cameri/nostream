@@ -565,6 +565,15 @@ where
 
 #[tokio::test]
 #[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn a_deletion_request_is_never_deleted_by_a_later_one() {
+    with_scratch_database(|backend| async move {
+        common::assert_a_deletion_request_is_never_deleted(&backend).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
 async fn a_geohash_prefix_with_an_underscore_selects_only_the_literal_prefix() {
     with_scratch_database(|backend| async move {
         let mut corpus = common::assert_geohash_prefix_matches_literally(&backend).await;
