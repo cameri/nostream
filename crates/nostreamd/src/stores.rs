@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use nostream_config::Settings;
 use nostream_core::EventStoreBackend;
-use nostream_storage::{LmdbBackend, PostgresBackend, Repositories};
+use nostream_storage::Repositories;
 
 use crate::DaemonError;
 
@@ -40,25 +40,7 @@ pub async fn open<F>(
 where
     F: Fn(&str) -> Option<String> + Sync,
 {
-    match backend {
-        EventStoreBackend::Lmdb => {
-            let Some(root) = data_dir else {
-                return Err(DaemonError::Store(
-                    "the lmdb backend needs --data-dir <path>".to_owned(),
-                ));
-            };
-            let store = LmdbBackend::open(root)
-                .await
-                .map_err(|error| DaemonError::Store(error.to_string()))?
-                .with_settings(Arc::clone(settings));
-            Ok(Repositories::over(store))
-        }
-        EventStoreBackend::Postgres => {
-            let store = PostgresBackend::from_lookup(lookup)
-                .await
-                .map_err(|error| DaemonError::Store(error.to_string()))?
-                .with_settings(Arc::clone(settings));
-            Ok(Repositories::over(store))
-        }
-    }
+    Repositories::open(backend, settings, data_dir, lookup)
+        .await
+        .map_err(|error| DaemonError::Store(error.to_string()))
 }

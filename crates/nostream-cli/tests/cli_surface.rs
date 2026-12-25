@@ -1781,6 +1781,87 @@ fn ac24_the_event_count_is_live_rows_only() {
 }
 
 #[test]
+fn the_info_count_agrees_with_the_relays_count_when_nip56_is_on() {
+    use std::sync::Arc;
+
+    use nostream_core::EventStoreBackend;
+    use nostream_storage::Repositories;
+    use nostream_storage::repositories::{NewReport, ReportType};
+
+    let work = Work::new();
+    let config = work.with_lmdb_settings(
+        "eventStore:\n  backend: lmdb\nnip56:\n  enabled: true\n  hideActionableReports: true\n",
+    );
+    let (config_str, data) = (
+        config.display().to_string(),
+        work.data().display().to_string(),
+    );
+
+    let hidden = note(1, 1, 1_700_000_000);
+    let visible = note(2, 1, 1_700_000_100);
+
+    block_on_store(async {
+        let backend = LmdbBackend::open(&work.data())
+            .await
+            .expect("the store opens");
+        let seeded = Repositories::over(backend);
+        seeded
+            .events
+            .create_many(&[
+                EventRecord::from_event(&hidden),
+                EventRecord::from_event(&visible),
+            ])
+            .await
+            .expect("the rows write");
+        seeded
+            .reports
+            .create(&NewReport {
+                event_id: EventId::from_byte_array([9; 32]),
+                reporter_pubkey: Pubkey::from_byte_array([8; 32]),
+                reported_pubkey: None,
+                reported_event_id: Some(hidden.id),
+                report_type: ReportType::Spam,
+                weight: 1.0,
+                actionable: true,
+            })
+            .await
+            .expect("the report stores");
+    });
+
+    // The daemon/relay COUNT path opens the store via the shared opener with settings attached.
+    let paths = nostream_config::SettingsPaths::from_config_dir(work.path(), &config);
+    let outcome = nostream_config::load(&paths).expect("the settings load");
+    let relay_count = block_on_store(async {
+        let repositories = Repositories::open(
+            EventStoreBackend::Lmdb,
+            &Arc::new(outcome.settings),
+            Some(&work.data()),
+            &|_| None,
+        )
+        .await
+        .expect("the shared opener opens lmdb");
+        repositories
+            .events
+            .count_by_filters(&[nostream_core::Filter::default()])
+            .await
+            .expect("the count succeeds")
+    });
+
+    let output = run_env(
+        work.path(),
+        &["info", "--json", "--data-dir", &data],
+        &[("NOSTR_CONFIG_DIR", &config_str)],
+    );
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let payload: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert_eq!(relay_count, 1, "NIP-56 hides the reported event");
+    assert_eq!(
+        payload["runtime"]["eventCount"], relay_count,
+        "nostream-cli info must agree with the relay COUNT store when NIP-56 hiding is enabled"
+    );
+}
+
+#[test]
 fn ac25_the_two_hostname_modes() {
     let (work, config, data) = info_work();
 

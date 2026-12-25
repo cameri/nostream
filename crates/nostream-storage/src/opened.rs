@@ -8,8 +8,13 @@
 //! The remaining capture repository, `user_subscriptions`, has no trait yet (see the crate
 //! doc), so it is not here.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use nostream_config::Settings;
+use nostream_core::EventStoreBackend;
+
+use crate::StorageError;
 use crate::repositories::{
     DvmJobRepository, EventRepository, InviteCodeRepository, InvoiceRepository,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
@@ -59,6 +64,54 @@ impl Repositories {
             notification_outbox: backend.clone(),
             notification_delivery_log: backend.clone(),
             peering_payments: backend,
+        }
+    }
+
+    /// Opens the backend named by `backend` with `settings` attached so every caller — daemon
+    /// and CLI alike — runs with the same `nip50`/`nip56` gates.
+    pub async fn open<F>(
+        backend: EventStoreBackend,
+        settings: &Arc<Settings>,
+        data_dir: Option<&Path>,
+        lookup: &F,
+    ) -> Result<Self, StorageError>
+    where
+        F: Fn(&str) -> Option<String> + Sync,
+    {
+        match backend {
+            EventStoreBackend::Lmdb => {
+                #[cfg(feature = "lmdb")]
+                {
+                    let Some(root) = data_dir else {
+                        return Err(StorageError::MissingDataDir);
+                    };
+                    let store = crate::LmdbBackend::open(root)
+                        .await?
+                        .with_settings(Arc::clone(settings));
+                    Ok(Self::over(store))
+                }
+                #[cfg(not(feature = "lmdb"))]
+                {
+                    let _ = (settings, data_dir);
+                    Err(StorageError::BackendNotEnabled { backend: "lmdb" })
+                }
+            }
+            EventStoreBackend::Postgres => {
+                #[cfg(feature = "postgres")]
+                {
+                    let store = crate::PostgresBackend::from_lookup(lookup)
+                        .await?
+                        .with_settings(Arc::clone(settings));
+                    Ok(Self::over(store))
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = (settings, lookup);
+                    Err(StorageError::BackendNotEnabled {
+                        backend: "postgres",
+                    })
+                }
+            }
         }
     }
 }

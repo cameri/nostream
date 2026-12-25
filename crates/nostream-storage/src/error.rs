@@ -283,6 +283,14 @@ pub enum StorageError {
     /// (`src/utils/event-store.ts` `Unsupported ${source} "${value}"`).
     #[error("Unsupported {env} \"{value}\". Supported backends: postgres, lmdb")]
     UnsupportedBackend { value: String, env: &'static str },
+
+    /// The LMDB backend was selected without `--data-dir <path>`.
+    #[error("the lmdb backend needs --data-dir <path>")]
+    MissingDataDir,
+
+    /// The selected backend feature was compiled out of `nostream-storage`.
+    #[error("the {backend} backend is not enabled in this build")]
+    BackendNotEnabled { backend: &'static str },
 }
 
 #[cfg(test)]
