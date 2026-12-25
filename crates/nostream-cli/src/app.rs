@@ -133,8 +133,8 @@ pub enum Invocation {
 /// The top-level words, in the page's order. A word not here is the capture's unknown command
 /// (`src/cli/index.ts:514-518`), which is answered before the parser runs.
 pub const COMMANDS: &[&str] = &[
-    "clean", "clean-db", "config", "export", "import", "info", "invite", "migrate", "seed",
-    "setup", "start", "stop", "tui", "update",
+    "clean", "clean-db", "config", "export", "import", "info", "invite", "migrate", "peering",
+    "seed", "setup", "start", "stop", "tui", "update",
 ];
 
 /// `src/cli/index.ts:470-531`: the four answers that are not a command's, before `parse` — the
@@ -344,6 +344,12 @@ fn dispatch(command: Command, context: &Context) -> Result<CommandOutput, CliErr
                 commands::migrate::run(options, &mut stdout)
             }
         },
+        Command::Peering { command } => match command {
+            PeeringCommand::Ledger { data_dir, json } => commands::peering::run(
+                context,
+                &commands::peering::LedgerOptions { data_dir, json },
+            ),
+        },
         Command::Seed { count, data_dir } => {
             commands::seed::run(context, &commands::seed::SeedOptions { count, data_dir })
         }
@@ -479,6 +485,11 @@ enum Command {
     Migrate {
         #[command(subcommand)]
         command: MigrateCommand,
+    },
+    /// Inspect peering state from an LMDB store.
+    Peering {
+        #[command(subcommand)]
+        command: PeeringCommand,
     },
     /// Seed the database.
     Seed {
@@ -678,6 +689,19 @@ enum ConfigEnvCommand {
     },
     /// Validate the `.env` entries.
     Validate,
+}
+
+#[derive(Debug, Subcommand)]
+enum PeeringCommand {
+    /// List the seller ledger read-only from a retained LMDB store.
+    Ledger {
+        /// The store root (the LMDB environment lives under `<DIR>/lmdb`).
+        #[arg(long, value_name = "DIR")]
+        data_dir: Option<PathBuf>,
+        /// Print the rows as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

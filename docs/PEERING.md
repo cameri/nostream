@@ -210,6 +210,12 @@ one relationship, `find_by_peer` returns the same row; `find_due_for_renewal`
 and `find_period_ended` return cursor-paged rows ordered by `(period_end,
 peer_pubkey)`.
 
+For a retained LMDB store after a binary rollback, `nostream-cli peering ledger --data-dir
+<store-root>` (optionally `--json`) is the read-only seller-ledger inspector. It opens the
+retained store through `LmdbBackend::open_existing`, reads both version-1 empty-history rows
+and version-2 rows with `settled_invoice_ids` intact, and writes no rows; it works with the
+relay stopped and does not require the older binary or a writable store open.
+
 Postgres and LMDB return the same rows, ordering and state transitions. On
 Postgres the backend-managed `PostgresBackend::settle_invoice` runs in a
 serializable transaction with a locked seller row and retries SQLSTATE 40001 a
