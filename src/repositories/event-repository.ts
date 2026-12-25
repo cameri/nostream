@@ -533,6 +533,9 @@ export class EventRepository implements IEventRepository {
       .where('event_pubkey', toBuffer(pubkey))
       .whereIn('event_id', map(toBuffer)(eventIdsToDelete))
       .whereNot('event_kind', EventKinds.REQUEST_TO_VANISH)
+      // NIP-09: a deletion request against a deletion request has no effect. The kind is written into the statement
+      // rather than bound, so the bind parameters MAX_IMPORTED_DELETION_TARGETS counts on stay as they are.
+      .whereRaw(`"event_kind" <> ${EventKinds.DELETE}`)
       .whereNull('deleted_at')
       .update({
         deleted_at: this.masterDbClient.raw('now()'),
