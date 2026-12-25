@@ -1,7 +1,6 @@
 //! The NIP-05 rows the ops panel lists and the re-verification `POST …/:pubkey/reverify`
 //! runs. Mirrors `src/utils/admin-ops-nip05.ts` and `src/utils/nip05-reverification.ts`.
 
-use chrono::{DateTime, Utc};
 use nostream_config::Settings;
 use nostream_core::Pubkey;
 use nostream_core::nip05::{VerificationOutcome, verify};
@@ -9,7 +8,7 @@ use nostream_storage::repositories::Nip05Verification;
 use serde::Serialize;
 
 use crate::error::{AdminError, InternalFailure};
-use crate::state::AdminState;
+use crate::state::{AdminState, format_utc};
 
 /// `DEFAULT_NIP05_VERIFY_EXPIRATION_MS` (`src/utils/nip05.ts:21`).
 pub const DEFAULT_VERIFY_EXPIRATION_MS: u64 = 604_800_000;
@@ -64,10 +63,6 @@ pub struct Nip05Row {
     pub stale: bool,
 }
 
-fn iso8601(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
 /// `toAdminNip05Row`.
 pub fn to_row(verification: &Nip05Verification, expiration_ms: u64, now_ms: u64) -> Nip05Row {
     Nip05Row {
@@ -76,8 +71,8 @@ pub fn to_row(verification: &Nip05Verification, expiration_ms: u64, now_ms: u64)
         domain: verification.domain.clone(),
         is_verified: verification.is_verified,
         failure_count: verification.failure_count,
-        last_verified_at: verification.last_verified_at.map(iso8601),
-        last_checked_at: iso8601(verification.last_checked_at),
+        last_verified_at: verification.last_verified_at.map(format_utc),
+        last_checked_at: format_utc(verification.last_checked_at),
         stale: is_stale(verification, expiration_ms, now_ms),
     }
 }
