@@ -762,8 +762,8 @@ fn corpus_event(index: u64, seed: u64) -> Event {
         // 64 hex characters of the index, then `x` to CONTENT_LEN: a fixed-width content that is
         // never a real note but costs what one costs to store.
         content: format!("{index:064x}{}", "x".repeat(CONTENT_LEN - 64)),
-        // Nothing on the store path verifies a signature (`lmdb/events.rs` writes the record as
-        // given), and signing would add a dependency to the timed path's build for no measurement.
+        // The store writes the record as given (`lmdb/events/write.rs`). Signing would add
+        // a dependency to the timed path's build for no measurement.
         sig: Signature::from_byte_array([0; 64]),
     }
 }
