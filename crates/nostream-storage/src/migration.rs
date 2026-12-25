@@ -132,9 +132,13 @@ pub enum MigrationRow {
     User(MigratedUser),
 }
 
-/// The pre-peering invoice projection: the fields the canonical projection serialised before
-/// the peering columns existed. It is kept so an admission invoice with no terms keeps the same
-/// canonical bytes after the manifest format moved to 3 for `peering_payments`.
+/// The frozen pre-peering invoice projection: invoice rows that predate the peering
+/// columns keep the bytes they serialised before those columns existed.
+///
+/// Format 4 keeps this projection for admission invoices without terms. Peering payment rows
+/// are no longer frozen without settlement history: format 4 serialises the whole row so the
+/// checksum covers `settled_invoice_ids`, and format-3 manifests are refused rather than
+/// verified under a weaker checksum.
 #[derive(serde::Serialize)]
 enum LegacyMigrationRow<'a> {
     Invoice(LegacyInvoice<'a>),
@@ -201,9 +205,11 @@ impl MigrationRow {
     /// (`crate::lmdb::rows` sets it to `None` on every read) — and every instant is truncated
     /// to the microsecond precision a PostgreSQL `timestamp` column has.
     ///
-    /// An invoice's projection is also frozen at the pre-peering shape: one that is admission and
+    /// An invoice's projection is frozen at the pre-peering shape: one that is admission and
     /// carries no terms serialises without the peering columns, so its canonical bytes did not
-    /// move when the manifest format advanced (ADR 0013 D4/D7).
+    /// move when the manifest format advanced (ADR 0013 D4/D7). Every other row, including a
+    /// peering payment, serialises as the whole row: format 4 therefore covers
+    /// `settled_invoice_ids`, so a target that loses settlement history cannot verify.
     pub fn canonical(&self) -> Result<Vec<u8>, StorageError> {
         let row = self.normalised();
         let bytes = match &row {
@@ -318,6 +324,14 @@ impl MigrationRow {
 /// migration never writes to the source
 /// (`docs/rewrite/decisions/0013-pg-to-lmdb-migration.md`, D12).
 pub trait MigrationSource: Send + Sync {
+    /// Refuses a source whose schema predates what this build reads, before the caller copies
+    /// a single row or writes a checkpoint.
+    ///
+    /// The Postgres implementation checks the additive `settled_invoice_ids` column so an
+    /// older schema fails with the upgrade prerequisite rather than after earlier tables were
+    /// already checkpointed. Sources with no schema of their own return `Ok(())`.
+    fn check_schema<'a>(&'a self) -> StorageFuture<'a, ()>;
+
     /// The number of rows `table` holds in the source, asked once before the table's first
     /// page.
     ///

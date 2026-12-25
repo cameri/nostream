@@ -5,9 +5,11 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::encoding::{self, EVENT_HEADER_LEN, EventHeader, ROW_FORMAT_VERSION};
+use super::encoding::{
+    self, EVENT_HEADER_LEN, EventHeader, PEERING_PAYMENT_ROW_FORMAT_VERSION, ROW_FORMAT_VERSION,
+};
 use crate::error::StorageError;
-use crate::repositories::{EventRecord, User};
+use crate::repositories::{EventRecord, PeeringPayment, User};
 
 /// One stored `users` row: the seam's [`User`] plus `tos_accepted_at`, which
 /// `fromDBUser` omits from the read shape but a write still carries.
@@ -54,7 +56,15 @@ pub(crate) fn encode<T>(table: &'static str, row: &T) -> Result<Vec<u8>, Storage
 where
     T: Serialize,
 {
-    let mut value = Vec::from([ROW_FORMAT_VERSION]);
+    encode_versioned(table, ROW_FORMAT_VERSION, row)
+}
+
+/// Encodes one value under an explicit format version.
+fn encode_versioned<T>(table: &'static str, version: u8, row: &T) -> Result<Vec<u8>, StorageError>
+where
+    T: Serialize,
+{
+    let mut value = Vec::from([version]);
     value.extend(
         serde_json::to_vec(row).map_err(|error| StorageError::InvalidRow {
             table,
@@ -70,12 +80,45 @@ pub(crate) fn decode<T>(table: &'static str, value: &[u8]) -> Result<T, StorageE
 where
     T: DeserializeOwned,
 {
-    encoding::check_version(table, value)?;
+    decode_versions(table, value, &[ROW_FORMAT_VERSION])
+}
+
+/// Decodes one value accepting any of `accepted` format versions.
+fn decode_versions<T>(table: &'static str, value: &[u8], accepted: &[u8]) -> Result<T, StorageError>
+where
+    T: DeserializeOwned,
+{
+    encoding::check_versions(table, value, accepted)?;
     serde_json::from_slice(&value[1..]).map_err(|error| StorageError::InvalidRow {
         table,
         column: "value",
         value: error.to_string(),
     })
+}
+
+/// Encodes a `peering_payments` row.
+///
+/// A row carrying settlement history uses format version 2 so an older writer refuses it
+/// before saving a replacement without history. A row with empty history keeps version 1:
+/// there is no history to lose if an older writer rewrites it, and older readers can still
+/// inspect it.
+pub(crate) fn encode_peering_payment(payment: &PeeringPayment) -> Result<Vec<u8>, StorageError> {
+    let version = if payment.settled_invoice_ids.is_empty() {
+        ROW_FORMAT_VERSION
+    } else {
+        PEERING_PAYMENT_ROW_FORMAT_VERSION
+    };
+    encode_versioned("peering_payments", version, payment)
+}
+
+/// Decodes a `peering_payments` row, reading the version-1 rows written before settlement
+/// history existed as well as current version-2 rows.
+pub(crate) fn decode_peering_payment(value: &[u8]) -> Result<PeeringPayment, StorageError> {
+    decode_versions(
+        "peering_payments",
+        value,
+        &[ROW_FORMAT_VERSION, PEERING_PAYMENT_ROW_FORMAT_VERSION],
+    )
 }
 
 /// Encodes one event value: version byte, fixed header, JSON of the whole record.
@@ -213,5 +256,80 @@ mod tests {
             }
             other => panic!("expected InvalidRow, got {other:?}"),
         }
+    }
+
+    fn payment(history: Vec<String>) -> PeeringPayment {
+        PeeringPayment {
+            peer_pubkey: nostream_core::Pubkey::from_byte_array([7; 32]),
+            direction: crate::repositories::PeeringPaymentDirection::Sell,
+            status: crate::repositories::PeeringPaymentStatus::Active,
+            current_invoice_id: None,
+            renewal_invoice_id: None,
+            period_start: Some(DateTime::UNIX_EPOCH),
+            period_end: Some(DateTime::UNIX_EPOCH),
+            term_amount_msats: Some(21_000),
+            term_period_seconds: Some(2_592_000),
+            last_settled_invoice_id: history.last().cloned(),
+            last_settled_at: Some(DateTime::UNIX_EPOCH),
+            last_checked_at: Some(DateTime::UNIX_EPOCH),
+            last_error: None,
+            created_at: DateTime::UNIX_EPOCH,
+            updated_at: DateTime::UNIX_EPOCH,
+            settled_invoice_ids: history,
+        }
+    }
+
+    #[test]
+    fn a_version_2_peering_payment_round_trips_and_the_format_1_decoder_refuses_it() {
+        let row = payment(vec!["invoice-a".to_owned(), "invoice-b".to_owned()]);
+        let value = encode_peering_payment(&row).expect("an encoded peering payment");
+        assert_eq!(value[0], PEERING_PAYMENT_ROW_FORMAT_VERSION);
+        assert_eq!(value[0], 2, "the format byte older builds refuse");
+        assert_eq!(
+            decode_peering_payment(&value).expect("the current decoder reads version 2"),
+            row
+        );
+
+        // An older binary's decoder accepts only version 1: it refuses the value rather than
+        // ignoring the history field and saving a replacement without it.
+        let error = decode::<PeeringPayment>("peering_payments", &value)
+            .expect_err("a merge-base decoder must refuse a version-2 row");
+        match error {
+            StorageError::InvalidRow { value, .. } => {
+                assert_eq!(value, "unsupported format version 2");
+            }
+            other => panic!("expected InvalidRow, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_history_peering_payment_stays_version_1_for_older_readers() {
+        let row = payment(Vec::new());
+        let value = encode_peering_payment(&row).expect("an encoded peering payment");
+        assert_eq!(
+            value[0], ROW_FORMAT_VERSION,
+            "a row with no history does not need version 2"
+        );
+        assert_eq!(
+            decode::<PeeringPayment>("peering_payments", &value)
+                .expect("the version-1 decoder reads an empty-history row"),
+            row
+        );
+    }
+
+    #[test]
+    fn a_version_1_peering_payment_without_history_decodes_with_empty_history() {
+        let row = payment(Vec::new());
+        let mut legacy = serde_json::to_value(&row).expect("the row serialises");
+        legacy
+            .as_object_mut()
+            .expect("a JSON object")
+            .remove("settled_invoice_ids");
+        let mut value = vec![ROW_FORMAT_VERSION];
+        value.extend(serde_json::to_vec(&legacy).expect("the legacy row serialises"));
+        assert_eq!(
+            decode_peering_payment(&value).expect("the current decoder reads version 1"),
+            row
+        );
     }
 }

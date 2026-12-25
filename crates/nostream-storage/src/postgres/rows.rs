@@ -102,6 +102,7 @@ pub(crate) fn peering_payment(row: &PgRow) -> Result<PeeringPayment, StorageErro
         last_error: row.try_get::<Option<String>, _>("last_error")?,
         created_at: timestamptz(row, "created_at")?,
         updated_at: timestamptz(row, "updated_at")?,
+        settled_invoice_ids: row.try_get::<Vec<String>, _>("settled_invoice_ids")?,
     })
 }
 

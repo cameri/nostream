@@ -201,6 +201,7 @@ fn a_peering_payment_key_is_the_pubkey_then_the_direction_byte() {
         last_error: None,
         created_at: epoch,
         updated_at: epoch,
+        settled_invoice_ids: Vec::new(),
     };
     let row = MigrationRow::PeeringPayment(payment.clone());
     let mut expected = vec![7; 32];
@@ -210,9 +211,32 @@ fn a_peering_payment_key_is_the_pubkey_then_the_direction_byte() {
 
     let buy = MigrationRow::PeeringPayment(PeeringPayment {
         direction: PeeringPaymentDirection::Buy,
-        ..payment
+        ..payment.clone()
     });
     let mut expected_buy = vec![7; 32];
     expected_buy.push(1);
     assert_eq!(buy.key(), expected_buy);
+
+    // Format 4 serialises the whole peering-payment row, so settlement history enters the
+    // canonical bytes and a target that loses it cannot match the manifest checksum.
+    let frozen = canonical(&row);
+    let empty_rendered =
+        String::from_utf8(frozen.clone()).expect("the canonical projection is utf-8");
+    assert!(empty_rendered.starts_with("{\"PeeringPayment\":{"));
+    assert!(
+        empty_rendered.contains("\"settled_invoice_ids\":[]"),
+        "an empty history is part of the format-4 projection: {empty_rendered}"
+    );
+
+    let with_history = MigrationRow::PeeringPayment(PeeringPayment {
+        settled_invoice_ids: vec!["invoice-a".to_owned(), "invoice-b".to_owned()],
+        ..payment
+    });
+    let history_bytes = canonical(&with_history);
+    assert_ne!(history_bytes, frozen);
+    let rendered = String::from_utf8(history_bytes).expect("the canonical projection is utf-8");
+    assert!(
+        rendered.contains("\"settled_invoice_ids\":[\"invoice-a\",\"invoice-b\"]"),
+        "settlement history must enter the format-4 projection: {rendered}"
+    );
 }

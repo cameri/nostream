@@ -326,6 +326,30 @@ pub struct PeeringPayment {
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Every invoice id whose settlement has been applied to this row, oldest first.
+    ///
+    /// `last_settled_invoice_id` stays the latest applied invoice for operator summaries;
+    /// this append-only history is the settlement deduplication record, so replaying an
+    /// older settled invoice after a newer one cannot extend the period again. Empty on rows
+    /// written before settlement history existed.
+    ///
+    /// Read with `default` so version-1 LMDB values written before the field existed decode;
+    /// written always so the canonical format-4 projection and stored rows carry it even when
+    /// empty.
+    #[serde(default)]
+    pub settled_invoice_ids: Vec<String>,
+}
+
+/// The result of applying a paid peering invoice to the seller ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeeringSettlementOutcome {
+    /// The invoice settled and activated or extended the paid period.
+    Applied(PeeringPayment),
+    /// The invoice was already recorded as settled; the row is unchanged.
+    Duplicate(PeeringPayment),
+    /// The payment was below the invoice term; `last_error` records the shortfall and the row
+    /// was not activated.
+    Underpaid(PeeringPayment),
 }
 
 /// The last row a page of peering payments ended on. Pages are ordered by
@@ -932,7 +956,36 @@ pub trait PeeringPaymentRepository: Send + Sync {
     /// row with [`ensure_row`](Self::ensure_row) first.
     fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment>;
 
-    /// Lists the seller-side payment rows, ordered by peer pubkey.
+    /// Applies one paid peering invoice to the seller ledger exactly once.
+    ///
+    /// The settlement is atomic with the seller row and idempotent by invoice id: when
+    /// `invoice_id` is already in `settled_invoice_ids` (or equals the summary
+    /// `last_settled_invoice_id`), returns [`PeeringSettlementOutcome::Duplicate`] and leaves
+    /// the row unchanged, so a redelivered callback cannot extend the period twice even after
+    /// a newer invoice has settled. Otherwise a still-running period extends from
+    /// its existing `period_end` and a lapsed or first period starts at `settled_at`, ending at
+    /// `period_start + term_period_seconds`; the row becomes `active` (or stays
+    /// `renewal_pending` when an outstanding renewal pointer remains), clears only the open
+    /// invoice pointer naming the settled invoice, preserves pointers to other outstanding
+    /// invoices, records the settlement and clears `last_error`. A payment below
+    /// `term_amount_msats` records `last_error` and returns
+    /// [`PeeringSettlementOutcome::Underpaid`] without activating access.
+    fn settle_invoice<'a>(
+        &'a self,
+        peer_pubkey: &'a Pubkey,
+        invoice_id: &'a str,
+        amount_paid_msats: i64,
+        term_amount_msats: i64,
+        term_period_seconds: i32,
+        settled_at: DateTime<Utc>,
+    ) -> StorageFuture<'a, PeeringSettlementOutcome>;
+
+    /// The operator read: lists the seller-side payment rows ordered by peer pubkey.
+    ///
+    /// Each returned row carries the peer, term amount/period snapshot, period start/end,
+    /// status, current and renewal invoice ids, last error and settlement/check metadata from
+    /// the ledger row alone, so an operator reads the relationship state without joining the
+    /// invoices table. Postgres and LMDB return the same rows in the same order.
     fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>>;
 
     /// Active or renewal-pending relationships whose period ends by `before`, ordered by

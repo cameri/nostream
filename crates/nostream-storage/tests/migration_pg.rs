@@ -26,10 +26,10 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::postgres::PgPool;
 use sqlx::{Executor, Row};
 
-use nostream_storage::LmdbBackend;
 use nostream_storage::migration::{MigratedTable, MigrationRow, MigrationSource, MigrationTarget};
 use nostream_storage::postgres::PostgresBackend;
 use nostream_storage::repositories::PeeringPaymentRepository;
+use nostream_storage::{LmdbBackend, StorageError};
 
 const DATABASE: &str = "nostream_migration_rust";
 
@@ -342,6 +342,122 @@ async fn every_text_and_uuid_cursor_pages_over_its_own_column_type() {
     }
 }
 
+/// The additive settlement-history migration is a copy prerequisite: an older source is
+/// refused by `check_schema` before any row is read, and applying the embedded migrations makes
+/// it answer Ok.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; the Rust Checks job sets it"]
+async fn check_schema_refuses_a_pre_settlement_history_database_until_it_is_migrated() {
+    let admin = PgPool::connect(&admin_url())
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {DATABASE}")))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let source = PostgresBackend::connect(&with_database(&admin_url(), DATABASE))
+        .await
+        .expect("the scratch database is reachable");
+    // Through `20261217120000_add_users_revision_seq`: the peering eras exist, but
+    // `peering_payments.settled_invoice_ids` has not been added yet.
+    sqlx::migrate!("./migrations")
+        .run_to(20261217120000, source.master())
+        .await
+        .expect("the pre-history schema migrates");
+
+    let error = MigrationSource::check_schema(&source)
+        .await
+        .expect_err("the pre-history schema is refused");
+    match error {
+        StorageError::OutdatedSource { missing } => assert_eq!(
+            missing, "peering_payments.settled_invoice_ids",
+            "the refusal names the missing column"
+        ),
+        other => panic!("expected an outdated-source refusal, got {other:?}"),
+    }
+
+    source
+        .migrate()
+        .await
+        .expect("the embedded migrations apply to the source");
+    MigrationSource::check_schema(&source)
+        .await
+        .expect("the upgraded schema passes the prerequisite check");
+
+    source.master().close().await;
+}
+
+/// `check_schema` must inspect the relation the unqualified copy statement resolves through
+/// `search_path`, not any schema listed in `search_path` that happens to carry the column.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; the Rust Checks job sets it"]
+async fn check_schema_inspects_the_search_path_resolved_relation() {
+    let source = scratch().await;
+    source
+        .master()
+        .execute("CREATE SCHEMA old_schema")
+        .await
+        .expect("the shadowing schema is created");
+    source
+        .master()
+        .execute(
+            "CREATE TABLE old_schema.peering_payments ( \
+                 peer_pubkey bytea NOT NULL, direction text NOT NULL)",
+        )
+        .await
+        .expect("the older peering_payments table is created");
+    source
+        .master()
+        .execute(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {DATABASE} SET search_path TO old_schema, public"
+        )))
+        .await
+        .expect("the database search_path puts old_schema first");
+    source.master().close().await;
+
+    let source = PostgresBackend::connect(&with_database(&admin_url(), DATABASE))
+        .await
+        .expect("the scratch database reconnects");
+    let error = MigrationSource::check_schema(&source)
+        .await
+        .expect_err("old_schema.peering_payments lacks the column even though public has it");
+    match error {
+        StorageError::OutdatedSource { missing } => assert_eq!(
+            missing, "peering_payments.settled_invoice_ids",
+            "the refusal names the missing column"
+        ),
+        other => panic!("expected an outdated-source refusal, got {other:?}"),
+    }
+
+    // Removing the shadowing table resolves the unqualified name to public.peering_payments,
+    // which has the column and must be accepted.
+    source
+        .master()
+        .execute("DROP TABLE old_schema.peering_payments")
+        .await
+        .expect("the shadowing table drops");
+    MigrationSource::check_schema(&source)
+        .await
+        .expect("the resolved public table has the column");
+    source
+        .master()
+        .execute(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {DATABASE} RESET search_path"
+        )))
+        .await
+        .expect("the database search_path resets");
+
+    source.master().close().await;
+}
+
 /// The manifest's `source_rows` is this number, so the source's own count must match the
 /// `count(*)` the copy is compared against — one statement per table, asked through the seam.
 #[tokio::test]
@@ -555,4 +671,18 @@ async fn seed(backend: &PostgresBackend) {
         .await
         .expect("the peering payment row inserts");
     }
+
+    // One row carries nonempty settlement history so the copy and canonical bytes cover it.
+    sqlx::query(
+        "UPDATE peering_payments SET settled_invoice_ids = $1 \
+         WHERE peer_pubkey = $2 AND direction = 'sell'",
+    )
+    .bind(vec![
+        "inv-history-sell".to_owned(),
+        "inv-settled-sell".to_owned(),
+    ])
+    .bind(vec![50u8; 32])
+    .execute(pool)
+    .await
+    .expect("the settlement history seeds");
 }

@@ -16,8 +16,8 @@ use crate::repositories::{
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
     OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
-    QueryStream, ReconciliationItem, Report, ReportRepository, ScanCursor, SearchRule,
-    StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    PeeringSettlementOutcome, QueryStream, ReconciliationItem, Report, ReportRepository,
+    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
 };
 
 impl EventRepository for PostgresBackend {
@@ -235,6 +235,60 @@ impl PeeringPaymentRepository for PostgresBackend {
 
     fn save<'a>(&'a self, payment: &'a PeeringPayment) -> StorageFuture<'a, PeeringPayment> {
         Box::pin(async move { peering_payments::save(&self.master, payment, self.now()).await })
+    }
+
+    fn settle_invoice<'a>(
+        &'a self,
+        peer_pubkey: &'a Pubkey,
+        invoice_id: &'a str,
+        amount_paid_msats: i64,
+        term_amount_msats: i64,
+        term_period_seconds: i32,
+        settled_at: chrono::DateTime<chrono::Utc>,
+    ) -> StorageFuture<'a, PeeringSettlementOutcome> {
+        Box::pin(async move {
+            let now = self.now();
+            // A concurrent settlement of the same invoice can commit between this transaction's
+            // snapshot and its `FOR UPDATE` lock, which PostgreSQL reports as SQLSTATE 40001.
+            // Retry the whole serializable transaction so the next attempt reads the committed
+            // settlement and returns `Duplicate` instead of failing the callback.
+            const ATTEMPTS: usize = 3;
+            let mut attempt = 1;
+            loop {
+                let result: Result<PeeringSettlementOutcome, StorageError> = async {
+                    let mut transaction = self
+                        .master
+                        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                        .await?;
+                    let outcome = peering_payments::settle_invoice(
+                        &mut transaction,
+                        peer_pubkey,
+                        invoice_id,
+                        amount_paid_msats,
+                        term_amount_msats,
+                        term_period_seconds,
+                        settled_at,
+                        now,
+                    )
+                    .await?;
+                    transaction.commit().await?;
+                    Ok(outcome)
+                }
+                .await;
+
+                match result {
+                    Ok(outcome) => return Ok(outcome),
+                    Err(error)
+                        if attempt < ATTEMPTS
+                            && peering_payments::is_serialization_failure(&error) =>
+                    {
+                        attempt += 1;
+                        tokio::task::yield_now().await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        })
     }
 
     fn list<'a>(&'a self) -> StorageFuture<'a, Vec<PeeringPayment>> {
@@ -764,6 +818,33 @@ impl PeeringPaymentRepository for PostgresTransaction {
             let now = self.now();
             with_transaction!(self, |transaction| {
                 peering_payments::save(&mut **transaction, payment, now).await
+            })
+        })
+    }
+
+    fn settle_invoice<'a>(
+        &'a self,
+        peer_pubkey: &'a Pubkey,
+        invoice_id: &'a str,
+        amount_paid_msats: i64,
+        term_amount_msats: i64,
+        term_period_seconds: i32,
+        settled_at: chrono::DateTime<chrono::Utc>,
+    ) -> StorageFuture<'a, PeeringSettlementOutcome> {
+        Box::pin(async move {
+            let now = self.now();
+            with_transaction!(self, |transaction| {
+                peering_payments::settle_invoice(
+                    transaction,
+                    peer_pubkey,
+                    invoice_id,
+                    amount_paid_msats,
+                    term_amount_msats,
+                    term_period_seconds,
+                    settled_at,
+                    now,
+                )
+                .await
             })
         })
     }

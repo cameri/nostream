@@ -13,6 +13,15 @@ use crate::error::StorageError;
 /// written by a later field set cannot be decoded as this one.
 pub(crate) const ROW_FORMAT_VERSION: u8 = 1;
 
+/// The format version new `peering_payments` values carry.
+///
+/// Settlement history (`settled_invoice_ids`) was added after the first peering-payment rows
+/// were written. Keeping those new values on version 1 would let an older writer decode the
+/// JSON (ignoring the unknown field) and save a replacement without the history. Version 2
+/// makes the older decoder refuse the value before it can save, while this decoder still reads
+/// the version-1 rows written before history existed.
+pub(crate) const PEERING_PAYMENT_ROW_FORMAT_VERSION: u8 = 2;
+
 /// The fixed event header before the JSON body: flags, `created_at`, `kind`, `expires_at`,
 /// `pubkey` and one reserved byte, so a live test reads at most 55 bytes of a value.
 pub(crate) const EVENT_HEADER_LEN: usize = 54;
@@ -182,8 +191,17 @@ pub(crate) fn event_header(table: &'static str, value: &[u8]) -> Result<EventHea
 
 /// Rejects a value written by a different row format, and one too short to carry a version.
 pub(crate) fn check_version(table: &'static str, value: &[u8]) -> Result<(), StorageError> {
+    check_versions(table, value, &[ROW_FORMAT_VERSION])
+}
+
+/// [`check_version`] for a row type whose decoder still reads earlier format versions.
+pub(crate) fn check_versions(
+    table: &'static str,
+    value: &[u8],
+    accepted: &[u8],
+) -> Result<(), StorageError> {
     match value.split_first() {
-        Some((version, _)) if *version == ROW_FORMAT_VERSION => Ok(()),
+        Some((version, _)) if accepted.contains(version) => Ok(()),
         Some((version, _)) => Err(invalid(
             table,
             format!("unsupported format version {version}"),

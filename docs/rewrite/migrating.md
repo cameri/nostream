@@ -67,6 +67,17 @@ exit 1
 That last sentence is the preflight's own: the target was accepted, and the run stopped at the
 source, having read nothing.
 
+**A source schema older than the copy.** Before the first row is read or the manifest is
+written, the copy makes one read-only `information_schema` check that
+`peering_payments.settled_invoice_ids` exists. A source that predates the additive settlement-
+history migration is refused with the embedded-migration prerequisite rather than failing after
+earlier tables were checkpointed. On a fresh target the refusal is not marked resumable; on a
+target whose manifest already records progress it is, so applying the migrations with the relay
+stopped and re-running resumes the copy. [unverified] because no Postgres was reachable here:
+the sentence is code-read from `crates/nostream-storage/src/postgres/migration.rs` and
+`crates/nostream-storage/src/error.rs`, and the ignored `migration_pg` target exercises the
+refusal and upgrade in CI.
+
 ## Refusals
 
 Each sentence below is the tool's own, measured against a target built to trip it. They are the
@@ -165,13 +176,16 @@ Starting over therefore takes a fresh `--target`, or removing the manifest and t
 together — which is what the help text says and what the two refusals protect.
 
 **A manifest of the previous format is the same dead end.** A copy interrupted under a build
-that wrote `format: 1` or `format: 2` cannot advance that manifest: this tool refuses it by its
-format, `… manifest format 1 is not supported; this tool reads and writes 3; restart on a fresh
---target` (`crates/nostream-cli/src/commands/migrate.rs:697-705`), and because a store that holds
-rows and carries no manifest is refused too, the run restarts on a fresh `--target` (ADR 0013,
-D7). The format-2 refusal is deliberate: that manifest has no `peering_payments` entry. The
-refusal is the copy arm's as well as `--verify`'s: the copy reads the manifest before it dials
-the source (`crates/nostream-cli/src/commands/migrate.rs:96`, `:170`).
+that wrote `format: 1`, `format: 2` or `format: 3` cannot advance that manifest: this tool
+refuses it by its format, `… manifest format 1 is not supported; this tool reads and writes
+4; restart on a fresh --target` (`crates/nostream-cli/src/commands/migrate.rs:697-705`), and
+because a store that holds rows and carries no manifest is refused too, the run restarts on a
+fresh `--target` (ADR 0013, D7). The format-2 refusal is deliberate: that manifest has no
+`peering_payments` entry. The format-3 refusal is deliberate: its checksum was computed
+without `settled_invoice_ids`, so a pre-history copy that lost settlement history could still
+verify; restarting under format 4 makes the checksum cover the history. The refusal is the
+copy arm's as well as `--verify`'s: the copy reads the manifest before it dials the source
+(`crates/nostream-cli/src/commands/migrate.rs:96`, `:170`).
 
 [unverified] because the copy's own rows refusal is only reached after the source connects, and
 no Postgres exists here: its sentence above is a code reading
@@ -226,7 +240,9 @@ row sum against the manifest's `checksum`, and the same row count against the ma
 `source_rows` — the source's own `count(*)`, taken once before that table's first page
 (`crates/nostream-cli/src/commands/migrate.rs:311-392`). It reads nothing from the source. A
 store that matches the manifest verifies clean only when its row count also matches what the
-source held, so a copy that ended a table early is refused rather than called complete.
+source held, so a copy that ended a table early is refused rather than called complete. Format
+4's checksum also covers `peering_payments.settled_invoice_ids`, so a target that lost
+settlement history fails verification instead of passing under the old frozen projection.
 
 A clean run prints the claim it checked:
 
@@ -234,7 +250,7 @@ A clean run prints the claim it checked:
 Verified 10 tables, 30 rows: the store matches the manifest, and the copy read every source row
 ```
 
-Demonstrated by handing the tool a manifest of the right shape (format 3) that records no rows,
+Demonstrated by handing the tool a manifest of the right shape (format 4) that records no rows,
 beside a store holding three events:
 
 ```
@@ -273,7 +289,7 @@ the copy arm too, and what it means for an interrupted run is §Resume's:
 ```
 $ echo '{"format":1,...}' > /tmp/046-scratch/mig/seed/migration-manifest.json
 $ nostream-cli migrate pg-to-lmdb --target /tmp/046-scratch/mig/seed --verify
-Migration failed: /tmp/046-scratch/mig/seed/migration-manifest.json: manifest format 1 is not supported; this tool reads and writes 3; restart on a fresh --target
+Migration failed: /tmp/046-scratch/mig/seed/migration-manifest.json: manifest format 1 is not supported; this tool reads and writes 4; restart on a fresh --target
 exit 1
 
 $ nostream-cli migrate pg-to-lmdb --target /tmp/046-scratch/mig/empty --verify
@@ -336,17 +352,30 @@ The LMDB store is left where it is; it is a second copy and deleting it is not p
 rollback. What the Rust daemon then serves is the Postgres store as the rewrite reads it, which
 is the parity the storage targets measure — not the TypeScript relay's reading of it.
 
+**Rolling the binary back over a retained LMDB store.** Peering-payment LMDB values carrying
+settlement history use row format version 2; rows with empty history stay version 1, and this
+build reads both. An older binary accepts only version 1: it can still inspect empty-history
+rows, but refuses a version-2 value before its `save` can rewrite the row without
+`settled_invoice_ids`, so binary rollback cannot silently drop settlement history and let a
+later head treat an older paid invoice as new. Its seller-ledger `list` returns an error at the
+first version-2 row rather than skipping it, so use a current build for inspection/recovery
+when any history row exists instead of treating the older binary as a read-only fallback
+(#1609 tracks a dedicated compatible read-only inspector). Rows
+written before settlement history existed carry only `last_settled_invoice_id`; an invoice
+older than that displaced summary cannot be recovered from the store, so the replay guarantee
+covers history recorded after upgrade (and the legacy summary id). See ADR 0011 and `docs/PEERING.md`.
+
 [unverified] because no Postgres was reachable, so the settings switch was not run: the
 sentence rests on the copy's read-only source access, which is
 `crates/nostream-storage/src/postgres/migration.rs:8-11`'s.
 
 ## Not covered
 
-- **The Postgres side's own preflight.** Whether the database is reachable, migrated and sized
-  for the copy is `DB_URI`'s and the pool's
-  (`crates/nostream-storage/src/postgres/mod.rs:355-373`); nothing in the migration tool
-  migrates or checks the source's schema, and a source that has not been migrated fails with
-  the driver's own error (ADR 0013, D12).
+- **The Postgres side's own preflight beyond the additive column.** Whether the database is
+  reachable and sized for the copy is `DB_URI`'s and the pool's
+  (`crates/nostream-storage/src/postgres/mod.rs:355-373`); the copy checks only the additive
+  `peering_payments.settled_invoice_ids` prerequisite (above) and never migrates the source, so
+  further schema drift fails with the driver's own error (ADR 0013, D12).
 - **The two tables that do not move.** `event_tags` is a trigger-maintained index the LMDB
   event write keeps instead, and `user_subscriptions` has a TypeScript repository and no Rust
   trait yet. Both are recorded in the manifest as `not_migrated`

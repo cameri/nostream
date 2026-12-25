@@ -1012,6 +1012,146 @@ async fn invoices_round_trip_purpose_and_terms_through_the_repository() {
     backend.master().close().await;
 }
 
+/// Duplicate settlement is idempotent across the invoice and payment rows: replaying the same
+/// confirmed peering invoice and settled ledger row leaves the first confirmation, period and
+/// payee balance unchanged.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn duplicate_peering_settlement_is_idempotent() {
+    let admin_url = admin_url();
+    let database = "nostream_parity_duplicate_settlement";
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let fixture = fixture();
+    let backend = PostgresBackend::connect(&with_database(&admin_url, database))
+        .await
+        .expect("the scratch database is reachable")
+        .with_settings(Arc::new(settings_from_fixture(&fixture)));
+    backend.migrate().await.expect("the schema migrates");
+
+    common::assert_duplicate_peering_settlement_is_idempotent(&backend, &backend, &backend).await;
+
+    backend.master().close().await;
+}
+
+/// Two overlapping settlements of the same invoice: the second transaction waits on the
+/// first's `FOR UPDATE` lock, then retries after the committed update raises SQLSTATE 40001
+/// and returns `Duplicate` without extending the period again.
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; scripts/storage-parity.sh sets it"]
+async fn overlapping_settlements_retry_serialization_failure_and_return_duplicate() {
+    use chrono::{Duration, TimeZone, Utc};
+    use nostream_core::Pubkey;
+    use nostream_storage::repositories::{
+        PeeringPaymentRepository, PeeringPaymentStatus, PeeringSettlementOutcome,
+    };
+
+    let admin_url = admin_url();
+    let database = "nostream_parity_overlapping_settlement";
+    let admin = PgPool::connect(&admin_url)
+        .await
+        .expect("the administrative database is reachable");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
+        )))
+        .await
+        .expect("the scratch database drops");
+    admin
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .await
+        .expect("the scratch database is created");
+    drop(admin);
+
+    let fixture = fixture();
+    let backend = PostgresBackend::connect(&with_database(&admin_url, database))
+        .await
+        .expect("the scratch database is reachable")
+        .with_settings(Arc::new(settings_from_fixture(&fixture)));
+    backend.migrate().await.expect("the schema migrates");
+
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 16, 12, 0, 0)
+        .single()
+        .expect("a fixture instant");
+    let period_end = now + Duration::days(30);
+    let peer = Pubkey::from_byte_array([92; 32]);
+    let invoice_id = "invoice-overlapping-settlement";
+    backend.ensure_row(&peer).await.expect("ensure_row");
+
+    // First settlement holds the row lock and writes the applied invoice in its transaction.
+    let first = backend.begin().await.expect("the first transaction begins");
+    let first_outcome = first
+        .settle_invoice(&peer, invoice_id, 21_000, 21_000, 2_592_000, now)
+        .await
+        .expect("the first settlement applies");
+    assert!(matches!(
+        first_outcome,
+        PeeringSettlementOutcome::Applied(_)
+    ));
+
+    // The second transaction starts while the first still holds the row lock, so its
+    // serializable snapshot predates the committed settlement and its lock attempt blocks.
+    let second_backend = backend.clone();
+    let second = tokio::spawn(async move {
+        second_backend
+            .settle_invoice(&peer, invoice_id, 21_000, 21_000, 2_592_000, now)
+            .await
+    });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(backend.master())
+        .await
+        .expect("pg_stat_activity is readable");
+        if waiting >= 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the second settlement never blocked on the first transaction's row lock"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    first.commit().await.expect("the first settlement commits");
+    let second_outcome = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+        .await
+        .expect("the second settlement finishes")
+        .expect("the second settlement task does not panic")
+        .expect("the serialization failure is retried into a duplicate outcome");
+    let duplicate = match second_outcome {
+        PeeringSettlementOutcome::Duplicate(payment) => payment,
+        other => panic!("expected Duplicate after retrying SQLSTATE 40001, got {other:?}"),
+    };
+    assert_eq!(duplicate.status, PeeringPaymentStatus::Active);
+    assert_eq!(duplicate.period_start, Some(now));
+    assert_eq!(duplicate.period_end, Some(period_end));
+    assert_eq!(
+        duplicate.settled_invoice_ids,
+        vec![invoice_id.to_owned()],
+        "the retried duplicate did not apply the invoice a second time"
+    );
+
+    backend.master().close().await;
+}
+
 /// The peering payment repository: the shared ledger contract, then the Postgres-only
 /// composite-key uniqueness and transactional row lock.
 #[tokio::test]

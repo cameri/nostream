@@ -174,7 +174,7 @@ fn decode(table: MigratedTable, value: &[u8]) -> Result<MigrationRow, StorageErr
             rows::decode("notification_outbox", value).map(MigrationRow::OutboxMessage)
         }
         MigratedTable::PeeringPayments => {
-            rows::decode("peering_payments", value).map(MigrationRow::PeeringPayment)
+            rows::decode_peering_payment(value).map(MigrationRow::PeeringPayment)
         }
         MigratedTable::Reports => rows::decode("reports", value).map(MigrationRow::Report),
         MigratedTable::Users => {

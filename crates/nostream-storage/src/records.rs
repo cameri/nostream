@@ -13,8 +13,8 @@ use nostream_core::{Event, EventId, Kind, Pubkey};
 use crate::error::StorageError;
 use crate::repositories::{
     DvmJobStatus, EventRecord, FieldUpdate, InvoicePurpose, InvoiceStatus, InvoiceUnit,
-    NotificationDeliveryStatus, NotificationTargetType, OutboxStatus, PeeringPaymentDirection,
-    PeeringPaymentStatus, ReportType,
+    NotificationDeliveryStatus, NotificationTargetType, OutboxStatus, PeeringPayment,
+    PeeringPaymentDirection, PeeringPaymentStatus, PeeringSettlementOutcome, ReportType,
 };
 
 // `#[derive(Default)]` would require `T: Default`, which a `FieldUpdate<DateTime<Utc>>` is
@@ -236,6 +236,114 @@ column_enum!(PeeringPaymentStatus {
     RenewalPending => "renewal_pending",
     Lapsed => "lapsed",
 } table "peering_payments", column "status");
+
+/// The seller-ledger settlement transition: applies one paid peering invoice to a seller row.
+///
+/// A row whose `last_settled_invoice_id` or `settled_invoice_ids` already carries
+/// `invoice_id` is returned unchanged as [`PeeringSettlementOutcome::Duplicate`], so a
+/// duplicate callback cannot extend a period twice even when a newer invoice has settled
+/// since. A payment below `term_amount_msats` records `last_error` and returns
+/// [`PeeringSettlementOutcome::Underpaid`]. A full payment activates the relationship from
+/// its running `period_end` (or `settled_at` when no period is running) for
+/// `term_period_seconds`, clears only an open invoice pointer that names the settled
+/// invoice, and preserves any pointer to a different outstanding invoice; a preserved
+/// renewal pointer keeps the row `renewal_pending`. The backends persist the returned row in
+/// the same transaction as the read; this function only computes the transition.
+pub fn settle_peering_payment(
+    payment: &PeeringPayment,
+    invoice_id: &str,
+    amount_paid_msats: i64,
+    term_amount_msats: i64,
+    term_period_seconds: i32,
+    settled_at: DateTime<Utc>,
+) -> Result<PeeringSettlementOutcome, StorageError> {
+    if term_amount_msats <= 0 || term_period_seconds <= 0 {
+        return Err(StorageError::InvalidArgument {
+            message: "peering invoice has no term snapshot",
+        });
+    }
+    if payment.last_settled_invoice_id.as_deref() == Some(invoice_id)
+        || payment
+            .settled_invoice_ids
+            .iter()
+            .any(|id| id == invoice_id)
+    {
+        return Ok(PeeringSettlementOutcome::Duplicate(payment.clone()));
+    }
+    if amount_paid_msats < term_amount_msats {
+        return Ok(PeeringSettlementOutcome::Underpaid(PeeringPayment {
+            last_checked_at: Some(settled_at),
+            last_error: Some(format!(
+                "underpaid: received {amount_paid_msats} of {term_amount_msats} msats"
+            )),
+            ..payment.clone()
+        }));
+    }
+
+    let period_start = match payment.period_end {
+        Some(end) if end > settled_at => end,
+        _ => settled_at,
+    };
+    let period =
+        chrono::TimeDelta::try_seconds(i64::from(term_period_seconds)).ok_or_else(|| {
+            StorageError::ValueOutOfRange {
+                column: "peering_payments.term_period_seconds",
+                value: term_period_seconds.to_string(),
+            }
+        })?;
+    let period_end =
+        period_start
+            .checked_add_signed(period)
+            .ok_or_else(|| StorageError::ValueOutOfRange {
+                column: "peering_payments.period_end",
+                value: term_period_seconds.to_string(),
+            })?;
+
+    let mut settled_invoice_ids = payment.settled_invoice_ids.clone();
+    if let Some(previous) = &payment.last_settled_invoice_id
+        && !settled_invoice_ids.contains(previous)
+    {
+        settled_invoice_ids.push(previous.clone());
+    }
+    if !settled_invoice_ids.iter().any(|id| id == invoice_id) {
+        settled_invoice_ids.push(invoice_id.to_owned());
+    }
+
+    // Only the pointer naming the invoice this settlement applied is completed work; a
+    // pointer to another invoice is still outstanding and must stay on the row. A preserved
+    // renewal pointer keeps the relationship in `renewal_pending`, its open-renewal state.
+    let current_invoice_id = payment
+        .current_invoice_id
+        .as_ref()
+        .filter(|id| id.as_str() != invoice_id)
+        .cloned();
+    let renewal_invoice_id = payment
+        .renewal_invoice_id
+        .as_ref()
+        .filter(|id| id.as_str() != invoice_id)
+        .cloned();
+    let status = if renewal_invoice_id.is_some() {
+        PeeringPaymentStatus::RenewalPending
+    } else {
+        PeeringPaymentStatus::Active
+    };
+
+    Ok(PeeringSettlementOutcome::Applied(PeeringPayment {
+        status,
+        current_invoice_id,
+        renewal_invoice_id,
+        period_start: Some(period_start),
+        period_end: Some(period_end),
+        term_amount_msats: Some(term_amount_msats),
+        term_period_seconds: Some(term_period_seconds),
+        last_settled_invoice_id: Some(invoice_id.to_owned()),
+        last_settled_at: Some(settled_at),
+        last_checked_at: Some(settled_at),
+        last_error: None,
+        settled_invoice_ids,
+        ..payment.clone()
+    }))
+}
 
 column_enum!(DvmJobStatus {
     Submitted => "submitted",

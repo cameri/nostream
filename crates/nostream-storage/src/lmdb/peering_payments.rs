@@ -18,6 +18,7 @@ use super::rows;
 use crate::error::StorageError;
 use crate::repositories::{
     PeeringPayment, PeeringPaymentCursor, PeeringPaymentDirection, PeeringPaymentStatus,
+    PeeringSettlementOutcome,
 };
 
 const SELL: u8 = 0;
@@ -59,7 +60,7 @@ fn load(
     else {
         return Ok(None);
     };
-    rows::decode("peering_payments", value).map(Some)
+    rows::decode_peering_payment(value).map(Some)
 }
 
 /// `findByPeer`: the seller-side payment row for one peer.
@@ -99,8 +100,9 @@ pub(crate) fn ensure_row(
         last_error: None,
         created_at: now,
         updated_at: now,
+        settled_invoice_ids: Vec::new(),
     };
-    let value = rows::encode("peering_payments", &payment)?;
+    let value = rows::encode_peering_payment(&payment)?;
     databases.peering_payments.put(txn, &key, &value)?;
     Ok(())
 }
@@ -117,7 +119,7 @@ pub(crate) fn write_migrated(
     let previous = databases
         .peering_payments
         .get(txn, &key)?
-        .map(|value| rows::decode("peering_payments", value))
+        .map(rows::decode_peering_payment)
         .transpose()?;
     if let Some(previous) = previous
         && in_sweep(&previous)
@@ -127,7 +129,7 @@ pub(crate) fn write_migrated(
             .peering_payments_by_status_period_end
             .delete(txn, &sweep_key(period_end, &previous.peer_pubkey))?;
     }
-    let value = rows::encode("peering_payments", payment)?;
+    let value = rows::encode_peering_payment(payment)?;
     databases.peering_payments.put(txn, &key, &value)?;
     if in_sweep(payment)
         && let Some(period_end) = payment.period_end
@@ -154,7 +156,7 @@ pub(crate) fn save(
             message: "peering payment row does not exist",
         });
     };
-    let previous: PeeringPayment = rows::decode("peering_payments", value)?;
+    let previous: PeeringPayment = rows::decode_peering_payment(value)?;
     let stored = PeeringPayment {
         peer_pubkey: previous.peer_pubkey,
         direction: previous.direction,
@@ -171,8 +173,9 @@ pub(crate) fn save(
         last_error: payment.last_error.clone(),
         created_at: previous.created_at,
         updated_at: encoding::micros(now),
+        settled_invoice_ids: payment.settled_invoice_ids.clone(),
     };
-    let value = rows::encode("peering_payments", &stored)?;
+    let value = rows::encode_peering_payment(&stored)?;
     databases.peering_payments.put(txn, &key, &value)?;
 
     if in_sweep(&previous)
@@ -194,6 +197,50 @@ pub(crate) fn save(
     Ok(stored)
 }
 
+/// Applies one paid peering invoice to the seller row in the caller's write transaction.
+///
+/// The read, transition and save share one transaction, and the transition checks
+/// `last_settled_invoice_id`, so a duplicate settlement returns
+/// [`PeeringSettlementOutcome::Duplicate`] without moving the period or the sweep entry.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settle_invoice(
+    txn: &mut RwTxn<'_>,
+    databases: &Databases,
+    peer_pubkey: &Pubkey,
+    invoice_id: &str,
+    amount_paid_msats: i64,
+    term_amount_msats: i64,
+    term_period_seconds: i32,
+    settled_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<PeeringSettlementOutcome, StorageError> {
+    let Some(payment) = load(txn, databases, peer_pubkey, PeeringPaymentDirection::Sell)? else {
+        return Err(StorageError::InvalidArgument {
+            message: "peering payment row does not exist",
+        });
+    };
+    match crate::records::settle_peering_payment(
+        &payment,
+        invoice_id,
+        amount_paid_msats,
+        term_amount_msats,
+        term_period_seconds,
+        settled_at,
+    )? {
+        PeeringSettlementOutcome::Duplicate(payment) => {
+            Ok(PeeringSettlementOutcome::Duplicate(payment))
+        }
+        PeeringSettlementOutcome::Applied(payment) => {
+            let stored = save(txn, databases, &payment, now)?;
+            Ok(PeeringSettlementOutcome::Applied(stored))
+        }
+        PeeringSettlementOutcome::Underpaid(payment) => {
+            let stored = save(txn, databases, &payment, now)?;
+            Ok(PeeringSettlementOutcome::Underpaid(stored))
+        }
+    }
+}
+
 /// `list`: the seller-side rows in peer-pubkey order.
 pub(crate) fn list(
     txn: &RoTxn<'_>,
@@ -205,7 +252,7 @@ pub(crate) fn list(
         if key.get(32) != Some(&SELL) {
             continue;
         }
-        payments.push(rows::decode("peering_payments", value)?);
+        payments.push(rows::decode_peering_payment(value)?);
     }
     Ok(payments)
 }
@@ -255,7 +302,7 @@ fn page_ending_by(
         else {
             continue;
         };
-        let payment: PeeringPayment = rows::decode("peering_payments", value)?;
+        let payment: PeeringPayment = rows::decode_peering_payment(value)?;
         if !in_sweep(&payment) {
             continue;
         }
