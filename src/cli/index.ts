@@ -179,7 +179,7 @@ cli
   .action(
     withErrorBoundary(async (args: unknown, options: unknown) => {
       const resolved = options as Record<string, unknown>
-      const port = parseStartPort(process.argv.slice(3))
+      const port = parseStartPort(process.argv.slice(2))
       const passthrough = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
       // cac supplies option fields dynamically; this is the CLI boundary for them.
       return runStart({ ...(resolved as unknown as StartOptions), port }, passthrough)
