@@ -34,6 +34,7 @@ import {
 import { runInviteCreate } from './commands/invite'
 import { runPeeringRequest } from './commands/peering'
 import { runTui } from './tui/main'
+import type { StartOptions, StopOptions } from './types'
 import { logError, logInfo } from './utils/output'
 
 class CliUsageError extends Error {}
@@ -152,8 +153,11 @@ cli
   .action(
     withErrorBoundary(async (args: unknown, options: unknown) => {
       const resolved = options as Record<string, unknown>
-      const normalizedPort = Array.isArray(resolved.port) ? resolved.port[0] : resolved.port
-      return runStart({ ...(resolved as any), port: normalizedPort as number | undefined }, args as string[])
+      const rawPort = Array.isArray(resolved.port) ? resolved.port[0] : resolved.port
+      const port = typeof rawPort === 'number' && Number.isFinite(rawPort) ? rawPort : undefined
+      const passthrough = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
+      // cac supplies option fields dynamically; this is the CLI boundary for them.
+      return runStart({ ...(resolved as unknown as StartOptions), port }, passthrough)
     }),
   )
 
@@ -166,7 +170,9 @@ cli
   .option('--all', 'Include all known overlays')
   .action(
     withErrorBoundary(async (args: unknown, options: unknown) => {
-      return runStop(options as any, args as string[])
+      const resolved = options as Record<string, unknown>
+      const passthrough = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
+      return runStop(resolved as unknown as StopOptions, passthrough)
     }),
   )
 
@@ -182,8 +188,10 @@ cli
   )
 
 cli.command('update [...args]', 'Pull latest git changes and restart relay').action(
-  withErrorBoundary(async (args: unknown) => {
-    return runUpdate(args as string[])
+  withErrorBoundary(async (args: unknown, options: unknown) => {
+    const resolved = options as Record<string, unknown>
+    const passthrough = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
+    return runUpdate(passthrough)
   }),
 )
 

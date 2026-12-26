@@ -515,6 +515,22 @@ describe('cli integration (spawn)', function () {
     expect(logs).to.include('up --build --remove-orphans')
   })
 
+  it('forwards arguments after -- to docker compose', async () => {
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-passthrough-'))
+    const logPath = path.join(shimDir, 'docker.log')
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-passthrough-config-'))
+
+    createShimCommand(shimDir, 'docker', [`echo "$*" >> "${logPath}"`, 'exit 0'].join('\n'))
+
+    const start = await runCli(['start', '--', '--no-start'], {
+      PATH: `${shimDir}:${process.env.PATH}`,
+      NOSTR_CONFIG_DIR: configDir,
+    })
+
+    expect(start.code, start.stderr).to.equal(0)
+    expect(fs.readFileSync(logPath, 'utf-8')).to.include('up --build --remove-orphans --no-start')
+  })
+
   describe('stop with the nginx overlay', () => {
     // Fails like `docker compose` does when the nginx overlay's required variables are unset, and logs what it saw.
     const createComposeShim = (shimDir: string, logPath: string) =>
