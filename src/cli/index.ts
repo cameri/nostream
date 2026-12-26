@@ -512,10 +512,11 @@ cli.help()
 cli.version(packageJson.version)
 
 withErrorBoundary(async () => {
-  // pnpm forwards the `--` in `pnpm run cli -- <command>` (npm strips it). cac treats a leading `--`
-  // as the end of options, so the command never runs and the CLI exits 0 silently. Drop it here,
-  // before anything reads process.argv; a `--` after the command still reaches its passthrough args.
-  if (process.argv[2] === '--') {
+  // pnpm forwards the `--` in `pnpm run cli -- <command>` (npm strips it) as the first script
+  // argument. cac treats a leading `--` as the end of options, so the command never runs and the
+  // CLI exits 0 silently. Drop leading separators here; a `--` after the command is the command's
+  // own end-of-options marker (e.g. `config set <path> -- -1`) and stays untouched.
+  while (process.argv[2] === '--') {
     process.argv.splice(2, 1)
   }
 

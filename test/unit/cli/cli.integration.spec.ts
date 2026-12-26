@@ -218,6 +218,11 @@ describe('cli integration (spawn)', function () {
 
     expect(unknown.code).to.equal(2)
     expect(unknown.stderr + unknown.stdout).to.include('Unknown command: nope')
+
+    const repeated = await runCli(['--', '--', 'nope'])
+
+    expect(repeated.code).to.equal(2)
+    expect(repeated.stderr + repeated.stdout).to.include('Unknown command: nope')
   })
 
   it('returns usage exit code for unknown command', async () => {
