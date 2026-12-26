@@ -50,20 +50,8 @@ fn content_security_policy(nonce: &str, relay_url: &str, grafana_origin: &str) -
                 "https://cdnjs.cloudflare.com/ajax/libs/".to_owned(),
             ],
         ),
-        (
-            "style-src",
-            vec![
-                "'self'".to_owned(),
-                "https://cdn.jsdelivr.net/npm/".to_owned(),
-            ],
-        ),
-        (
-            "font-src",
-            vec![
-                "'self'".to_owned(),
-                "https://cdn.jsdelivr.net/npm/".to_owned(),
-            ],
-        ),
+        ("style-src", vec!["'self'".to_owned()]),
+        ("font-src", vec!["'self'".to_owned()]),
     ];
     directives
         .iter()
@@ -164,6 +152,7 @@ mod tests {
             policy.contains("connect-src 'self' wss://relay.example/nostr https://relay.example")
         );
         assert!(policy.contains("frame-src 'self' http://127.0.0.1:7777"));
+        assert!(policy.contains("style-src 'self'; font-src 'self'"));
         assert!(!policy.ends_with("; "));
     }
 }
