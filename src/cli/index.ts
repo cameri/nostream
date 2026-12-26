@@ -43,6 +43,32 @@ const printHandledError = (message: string): void => {
   logError(`Error: ${message}`)
 }
 
+const parseStartPort = (args: string[]): number | undefined => {
+  const separator = args.indexOf('--')
+  const optionArgs = separator === -1 ? args : args.slice(0, separator)
+  let port: number | undefined
+
+  for (let index = 0; index < optionArgs.length; index += 1) {
+    const arg = optionArgs[index]
+    if (arg === '--port') {
+      const raw = optionArgs[index + 1]
+      if (raw === undefined || raw.startsWith('-')) {
+        throw new Error('Port must be a safe integer between 1 and 65535')
+      }
+      port = Number(raw)
+      index += 1
+    } else if (arg.startsWith('--port=')) {
+      port = Number(arg.slice('--port='.length))
+    }
+  }
+
+  if (port === undefined) return undefined
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Port must be a safe integer between 1 and 65535')
+  }
+  return port
+}
+
 const isStructuredExportFormat = (value: string): value is 'json' | 'jsonl' => {
   return value === 'json' || value === 'jsonl'
 }
@@ -153,8 +179,7 @@ cli
   .action(
     withErrorBoundary(async (args: unknown, options: unknown) => {
       const resolved = options as Record<string, unknown>
-      const rawPort = Array.isArray(resolved.port) ? resolved.port[0] : resolved.port
-      const port = typeof rawPort === 'number' && Number.isFinite(rawPort) ? rawPort : undefined
+      const port = parseStartPort(process.argv.slice(3))
       const passthrough = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
       // cac supplies option fields dynamically; this is the CLI boundary for them.
       return runStart({ ...(resolved as unknown as StartOptions), port }, passthrough)

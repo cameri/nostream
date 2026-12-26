@@ -492,6 +492,11 @@ describe('cli integration (spawn)', function () {
 
     expect(result.code).to.equal(1)
     expect(result.stderr).to.include('Port must be a safe integer between 1 and 65535')
+
+    const missing = await runCli(['start', '--port'])
+
+    expect(missing.code).to.equal(1)
+    expect(missing.stderr).to.include('Port must be a safe integer between 1 and 65535')
   })
 
   it('invokes docker compose stack through start command using shims', async () => {
