@@ -54,13 +54,21 @@ Nostream uses the following Redis commands internally:
 
 | Command | Used For |
 |---|---|
-| `EXISTS` | Checking if a rate limit key exists |
-| `GET` | Retrieving a cached value |
-| `SET` | Storing a cached value |
-| `ZADD` | Adding a request timestamp to the sliding window |
-| `ZRANGE` | Reading request timestamps from the sliding window |
-| `ZREMRANGEBYSCORE` | Removing expired timestamps from the sliding window |
-| `EXPIRE` | Setting expiry on rate limit keys |
+| `EXISTS` | Checking if a key exists |
+| `GET`, `SET`, `DEL` | Reading, storing and deleting cached values, counters and trust state |
+| `EXPIRE`, `PEXPIRE` | Setting expiry on rate-limit windows and cached keys |
+| `ZADD`, `ZRANGE`, `ZREMRANGEBYSCORE`, `ZREMRANGEBYRANK`, `ZSCORE` | Sorted sets for sliding-window rate limits, moderation stats and peering stats |
+| `ZINCRBY`, `ZREVRANGE`, `ZUNIONSTORE` | Moderation rate-limit stats |
+| `HGET`, `HSET`, `HGETALL`, `HINCRBY` | Hash fields for the EWMA rate limiter and peering request stats |
+| `SADD`, `SREM`, `SMEMBERS` | Set membership for the peering request index |
+| `SCRIPT LOAD`, `EVALSHA` | Loading and running the Lua scripts (rate limiting, statistics and trust notifications) |
+| `PING` | Redis health checks |
+| `XADD`, `XREAD`, `XINFO STREAM` | Relay broadcast stream, when `RELAY_BROADCAST_FANOUT` is enabled |
+
+The Lua scripts run some of these commands themselves (for example `HGET`/`HSET` in the EWMA
+limiter and `ZSCORE`/`PEXPIRE` in the sliding-window limiter), so the ACL user must be granted those
+commands as well. `+SCRIPT` permits `SCRIPT LOAD`. `XADD`, `XREAD` and `XINFO` are needed only
+when relay broadcast fan-out is enabled.
 
 #### Example Configuration
 
@@ -75,7 +83,7 @@ aclfile /etc/redis/users.acl
 Then create `/etc/redis/users.acl` with the following:
 
 ```
-user nostream on >your_password ~* &* +EXISTS +GET +SET +ZADD +ZRANGE +ZREMRANGEBYSCORE +EXPIRE
+user nostream on >your_password ~* &* +EXISTS +GET +SET +DEL +EXPIRE +PEXPIRE +ZADD +ZRANGE +ZREMRANGEBYSCORE +ZREMRANGEBYRANK +ZSCORE +ZINCRBY +ZREVRANGE +ZUNIONSTORE +HGET +HSET +HGETALL +HINCRBY +SADD +SREM +SMEMBERS +SCRIPT +EVALSHA +PING +XADD +XREAD +XINFO
 ```
 
 **Using redis-cli:**
@@ -83,7 +91,7 @@ user nostream on >your_password ~* &* +EXISTS +GET +SET +ZADD +ZRANGE +ZREMRANGE
 You can also set the ACL rule directly via `redis-cli`:
 
 ```bash
-ACL SETUSER nostream on >your_password ~* &* +EXISTS +GET +SET +ZADD +ZRANGE +ZREMRANGEBYSCORE +EXPIRE
+ACL SETUSER nostream on >your_password ~* &* +EXISTS +GET +SET +DEL +EXPIRE +PEXPIRE +ZADD +ZRANGE +ZREMRANGEBYSCORE +ZREMRANGEBYRANK +ZSCORE +ZINCRBY +ZREVRANGE +ZUNIONSTORE +HGET +HSET +HGETALL +HINCRBY +SADD +SREM +SMEMBERS +SCRIPT +EVALSHA +PING +XADD +XREAD +XINFO
 ```
 
 Verify the user was created correctly:
@@ -121,6 +129,26 @@ Then update your `.env` file:
 REDIS_URI=redis://nostream:your_password@localhost:6379
 ```
 
+### Sharing one Redis between relays
+
+Set `REDIS_KEY_PREFIX` to give each relay its own key space in a shared Redis. The prefix goes in front of
+every key the relay reads or writes, including the keys its scripts touch and the broadcast stream
+(`RELAY_BROADCAST_STREAM_KEY`). It is used exactly as written, so include a separator:
+
+```
+REDIS_KEY_PREFIX=relay-a:
+```
+
+With a prefix set, an ACL can confine each relay's user to its own keys by replacing `~*` with the prefix:
+
+```
+user relay-a on >relay_a_password ~relay-a:* &* +EXISTS +GET +SET +DEL +EXPIRE +PEXPIRE +ZADD +ZRANGE +ZREMRANGEBYSCORE +ZREMRANGEBYRANK +ZSCORE +ZINCRBY +ZREVRANGE +ZUNIONSTORE +HGET +HSET +HGETALL +HINCRBY +SADD +SREM +SMEMBERS +SCRIPT +EVALSHA +PING +XADD +XREAD +XINFO
+user relay-b on >relay_b_password ~relay-b:* &* +EXISTS +GET +SET +DEL +EXPIRE +PEXPIRE +ZADD +ZRANGE +ZREMRANGEBYSCORE +ZREMRANGEBYRANK +ZSCORE +ZINCRBY +ZREVRANGE +ZUNIONSTORE +HGET +HSET +HGETALL +HINCRBY +SADD +SREM +SMEMBERS +SCRIPT +EVALSHA +PING +XADD +XREAD +XINFO
+```
+
+Changing the prefix of an existing relay starts it on an empty key space: rate-limit windows and the other
+state under the old keys are no longer read. Most of them expire; delete the rest if you no longer need them.
+
 ## Troubleshooting
 
 **NOAUTH Authentication required**
@@ -133,11 +161,7 @@ The username or password provided is incorrect. Double check your `REDIS_USER` a
 
 **NOPERM this user has no permissions to run the command**
 
-The Redis user does not have permission to run a specific command. Ensure all 7 required commands are granted in your ACL rule:
-
-```
-+EXISTS +GET +SET +ZADD +ZRANGE +ZREMRANGEBYSCORE +EXPIRE
-```
+The Redis user does not have permission to run a specific command. Ensure the ACL rule grants every command listed under [Required Commands](#required-commands), including the commands run inside the Lua scripts and `PING`.
 
 **Connection refused (ECONNREFUSED)**
 

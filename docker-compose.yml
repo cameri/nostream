@@ -42,6 +42,7 @@ services:
       REDIS_PORT: 6379
       REDIS_USER: default
       REDIS_PASSWORD: nostr_ts_relay
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-}
       TOR_HOST: tor_proxy
       TOR_CONTROL_PORT: 9051
       TOR_PASSWORD: nostr_ts_relay
