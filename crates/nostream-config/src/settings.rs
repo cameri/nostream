@@ -801,10 +801,9 @@ pub struct Nip43Settings {
 
 /// `nip77` (`src/@types/settings.ts` `Nip77Settings`).
 ///
-/// Modelled here so the defaults document round-trips; the Rust relay does not
-/// answer NIP-77 yet, and the guided editor deliberately has no category for it
-/// (`deferred_nip77_surface_is_not_modelled`). An implementation reads these
-/// fields when it lands — the settings exist because the document has them.
+/// Modelled here so the defaults document round-trips. The relay reads these when it answers
+/// NIP-77; the guided editor deliberately has no category for it yet
+/// (`deferred_nip77_surface_is_not_modelled`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Nip77Settings {

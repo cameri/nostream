@@ -3,7 +3,7 @@
 //! | case | what it proves |
 //! |---|---|
 //! | `the_key_set_is_the_decided_one` | the nine always-present keys, the four kept-when-set keys, and every dropped key absent |
-//! | `supported_nips_is_the_advertised_set_filtered_by_what_runs` | 43/50 follow their switches, 77 never appears, and the order is `SUPPORTED_NIPS`'s |
+//! | `supported_nips_is_the_advertised_set_filtered_by_what_runs` | 43/50/77 follow their switches, and the order is `SUPPORTED_NIPS`'s |
 //! | `the_limitation_block_reports_the_enforced_limits` | the enforced numbers, and a configured `0` omitted |
 //! | `the_advertised_difficulty_is_the_shared_functions_answer` | `min_pow_difficulty` is `required_difficulty`'s answer at a zero rate and no distance, over six settings rows |
 //! | `restricted_writes_folds_the_arms_the_event_handler_enforces` | each arm alone flips it; the all-off fixture is false; a subscription plan alone does not |
@@ -19,9 +19,10 @@
 use std::path::Path;
 
 use nostream_config::settings::{
-    AdaptivePowSettings, EventIdLimits, EventLimits, FeeSchedule, PeeringScope, PeeringSettings,
-    PeeringTerm, Settings, SubscriptionPlan, WotPowThreshold,
+    AdaptivePowSettings, EventIdLimits, EventLimits, EventStoreSettings, FeeSchedule, PeeringScope,
+    PeeringSettings, PeeringTerm, Settings, SubscriptionPlan, WotPowThreshold,
 };
+use nostream_core::EventStoreBackend;
 use nostream_core::constants::SUPPORTED_NIPS;
 use nostream_core::{Kind, KindSelector, Pubkey, SettingsPubkey};
 use nostream_relay::handlers::event::required_difficulty;
@@ -130,7 +131,7 @@ fn supported_nips_is_the_advertised_set_filtered_by_what_runs() {
     let list = advertised(&document);
     assert!(list.contains(&43), "43 runs: {list:?}");
     assert!(list.contains(&50), "50 runs: {list:?}");
-    assert!(!list.contains(&77), "77 is a stub and never advertised");
+    assert!(!list.contains(&77), "77 is off by default: {list:?}");
     let expected: Vec<u16> = SUPPORTED_NIPS
         .iter()
         .copied()
@@ -140,6 +141,18 @@ fn supported_nips_is_the_advertised_set_filtered_by_what_runs() {
         list, expected,
         "the advertised list keeps SUPPORTED_NIPS's order"
     );
+
+    // 77 is advertised only when the feature is enabled and the backend is PostgreSQL.
+    settings.nip77.as_mut().expect("the shipped nip77").enabled = true;
+    let list = advertised(&value(&settings, "0.1.0", None));
+    assert!(list.contains(&77), "77 runs on PostgreSQL: {list:?}");
+    assert_eq!(list, SUPPORTED_NIPS.to_vec());
+
+    settings.event_store = Some(EventStoreSettings {
+        backend: EventStoreBackend::Lmdb,
+    });
+    let list = advertised(&value(&settings, "0.1.0", None));
+    assert!(!list.contains(&77), "77 does not run on LMDB: {list:?}");
 
     let mut settings = shipped();
     settings.nip43.as_mut().expect("the shipped nip43").enabled = false;

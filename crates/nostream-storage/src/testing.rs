@@ -806,11 +806,54 @@ impl EventRepository for InMemoryEventRepository {
 
     fn find_reconciliation_items<'a>(
         &'a self,
-        _filter: &'a Filter,
+        filter: &'a Filter,
     ) -> StorageFuture<'a, QueryStream<'a, ReconciliationItem>> {
-        Box::pin(
-            async move { Ok(Box::pin(stream::empty()) as QueryStream<'a, ReconciliationItem>) },
-        )
+        let failing = self.fail_reads.load(Ordering::SeqCst);
+        let empty_tag_index = self.empty_tag_index.load(Ordering::SeqCst);
+
+        Box::pin(async move {
+            if failing {
+                let failed: Vec<Result<ReconciliationItem, StorageError>> =
+                    vec![Err(StorageError::InvalidArgument {
+                        message: "in-memory double: the reconciliation read failed",
+                    })];
+
+                return Ok(Box::pin(stream::iter(failed)) as QueryStream<'a, ReconciliationItem>);
+            }
+
+            let stripped = if empty_tag_index && has_empty_tag_criterion(filter) {
+                match without_empty_tag_criteria(filter) {
+                    Some(stripped) => Some(stripped),
+                    None => {
+                        return Ok(Box::pin(stream::empty()) as QueryStream<'a, ReconciliationItem>);
+                    }
+                }
+            } else {
+                None
+            };
+            let filter = stripped.as_ref().unwrap_or(filter);
+            let records = self
+                .records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            let mut items: Vec<ReconciliationItem> = records
+                .into_iter()
+                .filter(|record| record.deleted_at.is_none() && filter.matches(&record.event))
+                .map(|record| ReconciliationItem {
+                    created_at: record.event.created_at,
+                    event_id: record.event.id,
+                })
+                .collect();
+            items.sort_by(|left, right| {
+                left.created_at
+                    .cmp(&right.created_at)
+                    .then_with(|| left.event_id.cmp(&right.event_id))
+            });
+
+            Ok(Box::pin(stream::iter(items.into_iter().map(Ok)))
+                as QueryStream<'a, ReconciliationItem>)
+        })
     }
 
     /// The recorded rows, by exact id, ungated: this double applies no NIP-56 rule at all.

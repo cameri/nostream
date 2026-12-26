@@ -23,7 +23,8 @@ use nostream_core::event::{Event, EventId, Kind, Pubkey, Signature};
 use nostream_core::filter::{Filter, count_filter_values, is_generic_tag_query};
 use nostream_core::messages::{
     ClientMessage, ClosedMessage, CommandResult, CountResultMessage, EoseMessage, MessageType,
-    NoticeMessage, OutgoingEventMessage, RelayMessage, WireError, decode,
+    NegCloseMessage, NegErrMessage, NegMsgMessage, NegOpenMessage, NoticeMessage,
+    OutgoingEventMessage, RelayMessage, WireError, decode,
 };
 use nostream_core::validation::validate_event;
 use serde_json::json;
@@ -855,4 +856,143 @@ fn decode_refuses_an_over_long_fixed_arity_frame() {
             "{frame}"
         );
     }
+}
+
+#[test]
+fn neg_msg_and_neg_err_frames_encode_their_array_shapes() {
+    assert_eq!(
+        RelayMessage::NegMsg(NegMsgMessage {
+            subscription_id: "sync1".to_owned(),
+            message: vec![0x61, 0x00, 0x02],
+        })
+        .to_text(),
+        r#"["NEG-MSG","sync1","610002"]"#
+    );
+
+    assert_eq!(
+        RelayMessage::NegErr(NegErrMessage {
+            subscription_id: "sync1".to_owned(),
+            message: "closed: unknown negentropy subscription".to_owned(),
+            max_records: None,
+        })
+        .to_text(),
+        r#"["NEG-ERR","sync1","closed: unknown negentropy subscription"]"#
+    );
+
+    assert_eq!(
+        RelayMessage::NegErr(NegErrMessage {
+            subscription_id: "sync1".to_owned(),
+            message: "blocked: this query is too big".to_owned(),
+            max_records: Some(100),
+        })
+        .to_text(),
+        r#"["NEG-ERR","sync1","blocked: this query is too big",100]"#
+    );
+}
+
+#[test]
+fn decode_accepts_the_three_neg_client_frames() {
+    let open = decode(r#"["NEG-OPEN","sync1",{"kinds":[1],"since":1000},"61000002"]"#).unwrap();
+    let msg = decode(r#"["NEG-MSG","sync1","61ABCDEF"]"#).unwrap();
+    let close = decode(r#"["NEG-CLOSE","sync1"]"#).unwrap();
+
+    assert_eq!(open.message_type(), MessageType::NegOpen);
+    assert_eq!(msg.message_type(), MessageType::NegMsg);
+    assert_eq!(close.message_type(), MessageType::NegClose);
+
+    let ClientMessage::NegOpen(open) = open else {
+        panic!("NEG-OPEN did not decode as NEG-OPEN");
+    };
+    assert_eq!(open.subscription_id, "sync1");
+    assert_eq!(open.filter.kinds, Some(vec![Kind(1)]));
+    assert_eq!(open.filter.since, Some(1000));
+    assert_eq!(open.initial_message, vec![0x61, 0x00, 0x00, 0x02]);
+
+    assert_eq!(
+        msg,
+        ClientMessage::NegMsg(NegMsgMessage {
+            subscription_id: "sync1".to_owned(),
+            message: vec![0x61, 0xab, 0xcd, 0xef],
+        })
+    );
+    assert_eq!(
+        close,
+        ClientMessage::NegClose(NegCloseMessage {
+            subscription_id: "sync1".to_owned(),
+        })
+    );
+
+    let encoded = nostream_core::nip77::encode_neg_open(&NegOpenMessage {
+        subscription_id: "sync1".to_owned(),
+        filter: Filter {
+            kinds: Some(vec![Kind(1)]),
+            since: Some(1000),
+            ..Filter::default()
+        },
+        initial_message: vec![0x61, 0x00, 0x00, 0x02],
+    })
+    .unwrap();
+    assert_eq!(decode(&encoded).unwrap(), ClientMessage::NegOpen(open));
+}
+
+#[test]
+fn decode_refuses_invalid_nip77_frames() {
+    let cases = [
+        (r#"["NEG-OPEN","sub1",{}]"#, "Invalid input"),
+        (r#"["NEG-OPEN"]"#, "Invalid input"),
+        (
+            r#"["NEG-OPEN","",{},"00"]"#,
+            "String must contain at least 1 character(s)",
+        ),
+        (r#"["NEG-OPEN","sub1",null,"00"]"#, "Invalid input"),
+        (
+            r#"["NEG-OPEN","sub1",{"limit":-1},"00"]"#,
+            "Number must be greater than or equal to 0",
+        ),
+        (
+            r#"["NEG-OPEN","sub1",{},"zz"]"#,
+            "negentropy message must be hex-encoded bytes",
+        ),
+        (
+            r#"["NEG-OPEN","sub1",{},""]"#,
+            "negentropy message must be hex-encoded bytes",
+        ),
+        (
+            r#"["NEG-OPEN","sub1",{},"610"]"#,
+            "negentropy message must be hex-encoded bytes",
+        ),
+        (
+            r#"["NEG-OPEN","sub1",{},"00","x"]"#,
+            "Array must contain at most 4 element(s)",
+        ),
+        (r#"["NEG-MSG","sub1"]"#, "Invalid input"),
+        (
+            r#"["NEG-MSG","","00"]"#,
+            "String must contain at least 1 character(s)",
+        ),
+        (
+            r#"["NEG-MSG","sub1","not hex"]"#,
+            "negentropy message must be hex-encoded bytes",
+        ),
+        (r#"["NEG-CLOSE"]"#, "Invalid input"),
+        (
+            r#"["NEG-CLOSE",""]"#,
+            "String must contain at least 1 character(s)",
+        ),
+        (r#"["NEG-ERR","sub1","blocked: no"]"#, "Invalid input"),
+    ];
+
+    for (frame, detail) in cases {
+        assert_eq!(
+            decode(frame).unwrap_err(),
+            WireError::Validation(detail.to_owned()),
+            "{frame}"
+        );
+    }
+
+    let long_id = "a".repeat(257);
+    assert_eq!(
+        decode(&format!(r#"["NEG-CLOSE","{long_id}"]"#)).unwrap_err(),
+        WireError::Validation("String must contain at most 256 character(s)".to_owned())
+    );
 }
