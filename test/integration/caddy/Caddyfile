@@ -2,6 +2,8 @@
 	# Only the relay under test talks to this server, so there is nothing to redirect and no trust store to update.
 	auto_https disable_redirects
 	skip_install_trust
+	# A name with no certificate of its own gets the one for nip05.test, which the client has to refuse.
+	default_sni nip05.test
 }
 
 # Caddy issues these names from its own CA. The `tests` service trusts that CA through NODE_EXTRA_CA_CERTS.

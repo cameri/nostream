@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPath": "/.well-known/nostr.json",
+    "queryParameters": { "name": { "equalTo": "redirect" } },
+    "headers": { "Host": { "equalTo": "other.test" } }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "names": { "redirect": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" } }
+  }
+}

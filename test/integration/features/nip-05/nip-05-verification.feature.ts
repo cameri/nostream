@@ -10,8 +10,9 @@ const { expect } = chai
 
 // The pubkeys `test/integration/wiremock/mappings` answers with.
 const POINTED_AT: Record<string, string> = {
-  'alice@nip05.test': 'a'.repeat(64),
-  'bob@nip05.test': 'b'.repeat(64),
+  alice: 'a'.repeat(64),
+  bob: 'b'.repeat(64),
+  redirect: 'd'.repeat(64),
 }
 
 let outcome: Nip05VerificationOutcome
@@ -97,7 +98,7 @@ Given('HTTPS_PROXY points at a port nothing listens on', async () => {
 })
 
 When('the relay verifies {string} for the pubkey the name points at', async (identifier: string) => {
-  outcome = await verifyNip05Identifier(identifier, POINTED_AT[identifier])
+  outcome = await verifyNip05Identifier(identifier, POINTED_AT[identifier.split('@')[0]])
 })
 
 When('the relay verifies {string} for a pubkey the name does not point at', async (identifier: string) => {
@@ -117,3 +118,13 @@ Then('the proxy was asked for a tunnel to {string} by its address only', async (
   const { address } = await lookup(host, { family: 4 })
   expect(proxy?.targets).to.deep.equal([`${address}:443`])
 })
+
+Then(
+  'the proxy was asked for tunnels to {string} and {string} by their addresses only',
+  async (first: string, second: string) => {
+    const targets = await Promise.all(
+      [first, second].map(async (host) => `${(await lookup(host, { family: 4 })).address}:443`),
+    )
+    expect(proxy?.targets).to.deep.equal(targets)
+  },
+)

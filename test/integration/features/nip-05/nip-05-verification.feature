@@ -53,3 +53,30 @@ Feature: NIP-05 verification over TLS
     And HTTPS_PROXY points at a port nothing listens on
     When the relay verifies "alice@nip05.test" for the pubkey the name points at
     Then the NIP-05 outcome is "error"
+
+  Scenario: pin follows a redirect to another host through the proxy
+    Given nip05.proxy is "pin"
+    And a CONNECT proxy that accepts every tunnel is set as HTTPS_PROXY
+    When the relay verifies "redirect@nip05.test" for the pubkey the name points at
+    Then the NIP-05 outcome is "verified"
+    And the proxy was asked for tunnels to "nip05.test" and "other.test" by their addresses only
+
+  Scenario: pin refuses a host that resolves into a blocked range
+    Given nip05.proxy is "pin"
+    And a CONNECT proxy that accepts every tunnel is set as HTTPS_PROXY
+    When the relay verifies "alice@blocked.test" for the pubkey the name points at
+    Then the NIP-05 outcome is "error"
+    And the proxy was not asked for any tunnel
+
+  Scenario: pin reports an error when the certificate is for another name
+    Given nip05.proxy is "pin"
+    And a CONNECT proxy that accepts every tunnel is set as HTTPS_PROXY
+    When the relay verifies "alice@wrong-cert.test" for the pubkey the name points at
+    Then the NIP-05 outcome is "error"
+    And the proxy was asked for a tunnel to "wrong-cert.test" by its address only
+
+  Scenario: a direct connection reports an error when the certificate is for another name
+    Given nip05.proxy is not set
+    And HTTPS_PROXY is not set
+    When the relay verifies "alice@wrong-cert.test" for the pubkey the name points at
+    Then the NIP-05 outcome is "error"
