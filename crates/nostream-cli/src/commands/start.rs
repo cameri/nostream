@@ -19,6 +19,42 @@ pub const PORT_MESSAGE: &str = "Port must be a safe integer between 1 and 65535"
 /// The `DEBUG` default `--debug` sets when the operator has not chosen one.
 const DEFAULT_DEBUG: &str = "primary:*,worker:*,knex:*";
 
+/// The bundled Grafana origin `nostream start` uses when no URL is configured anywhere.
+const DEFAULT_GRAFANA_URL: &str = "http://127.0.0.1:7777";
+
+/// Compose `up` options that consume the following argument as their value.
+const COMPOSE_UP_VALUE_OPTIONS: &[&str] = &[
+    "--attach",
+    "--exit-code-from",
+    "--no-attach",
+    "--pull",
+    "--scale",
+    "-t",
+    "--timeout",
+    "--wait-timeout",
+];
+
+/// Whether the Compose service selection includes the bundled Grafana service.
+fn starts_bundled_grafana(passthrough: &[String]) -> bool {
+    let mut services: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < passthrough.len() {
+        let argument = passthrough[index].as_str();
+        index += 1;
+        if argument == "--" {
+            continue;
+        }
+        if argument.starts_with('-') {
+            if COMPOSE_UP_VALUE_OPTIONS.contains(&argument) {
+                index += 1;
+            }
+            continue;
+        }
+        services.push(argument);
+    }
+    services.is_empty() || services.contains(&"grafana")
+}
+
 /// The parsed `start` flags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartOptions {
@@ -93,6 +129,13 @@ pub(crate) async fn start(
                 .unwrap_or_else(|| DEFAULT_DEBUG.to_owned()),
         ));
     }
+    if starts_bundled_grafana(passthrough)
+        && std::env::var_os("GRAFANA_URL").is_none()
+        && context.env.get("GRAFANA_URL").is_none()
+        && context.env.file("GRAFANA_URL").is_none()
+    {
+        environment.push(("GRAFANA_URL", DEFAULT_GRAFANA_URL.to_owned()));
+    }
 
     let mut up: Vec<String> = vec![
         "up".to_owned(),
@@ -153,5 +196,18 @@ mod tests {
             let error = parse_port(bad).unwrap_err();
             assert_eq!(error.to_string(), PORT_MESSAGE, "`{bad}` is refused");
         }
+    }
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_bundled_grafana_default_follows_the_service_selection() {
+        assert!(starts_bundled_grafana(&args(&[])));
+        assert!(starts_bundled_grafana(&args(&["nostream", "grafana"])));
+        assert!(starts_bundled_grafana(&args(&["--scale", "nostream=2"])));
+        assert!(!starts_bundled_grafana(&args(&["nostream"])));
+        assert!(!starts_bundled_grafana(&args(&["--", "nostream"])));
     }
 }

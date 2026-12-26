@@ -7,6 +7,7 @@ import {
   getGrafanaEmbedUrl,
   getGrafanaFrameOrigin,
   getGrafanaSoloPanelUrl,
+  isGrafanaConfigured,
 } from '../../../src/utils/admin-grafana'
 
 describe('admin-grafana', () => {
@@ -25,6 +26,17 @@ describe('admin-grafana', () => {
     } else {
       process.env.GRAFANA_DASHBOARD_UID = originalDashboardUid
     }
+  })
+
+  it('counts Grafana as configured only when GRAFANA_URL is set', () => {
+    delete process.env.GRAFANA_URL
+    expect(isGrafanaConfigured()).to.equal(false)
+
+    process.env.GRAFANA_URL = '   '
+    expect(isGrafanaConfigured()).to.equal(false)
+
+    process.env.GRAFANA_URL = 'https://grafana.example'
+    expect(isGrafanaConfigured()).to.equal(true)
   })
 
   it('uses defaults when env vars are unset', () => {
