@@ -19,6 +19,7 @@ use crate::connection::Connection;
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
 use crate::metrics::RelayMetrics;
+use crate::reconciliation_budget::ReconciliationBudget;
 use crate::sink::FrameSink;
 
 use super::Stores;
@@ -41,6 +42,8 @@ pub struct HandlerContext {
     pub wot: Arc<dyn WotGraph>,
     pub limits: Arc<RateLimits>,
     pub hidden: Arc<HiddenContentCache>,
+    /// The relay-wide budget for NIP-77 PostgreSQL reconciliation reads (#1689).
+    pub reconciliation_budget: Arc<ReconciliationBudget>,
     pub keys: Arc<RelayKeySource>,
     pub(crate) membership_cache: MembershipCache,
     /// The live fan-out hub. Private to this module so a handler sends through
@@ -67,6 +70,7 @@ impl HandlerContext {
         wot: Arc<dyn WotGraph>,
         limits: Arc<RateLimits>,
         hidden: Arc<HiddenContentCache>,
+        reconciliation_budget: Arc<ReconciliationBudget>,
         keys: Arc<RelayKeySource>,
         membership_cache: MembershipCache,
         broadcast: broadcast::Sender<Arc<PublishedEvent>>,
@@ -85,6 +89,7 @@ impl HandlerContext {
             wot,
             limits,
             hidden,
+            reconciliation_budget,
             keys,
             membership_cache,
             broadcast,

@@ -258,3 +258,23 @@ parity deviations are recorded here for Gate 2:
 
 Snapshot staleness after a later deletion or moderation action is tracked separately; this
 amendment covers the concurrency, pending-reservation and NIP-40 expiry differences above.
+
+## Amended by #1689 — NIP-77 reconciliation read budget
+
+The capture caps NIP-77 reads per socket (`nip77.maxSessionsPerConnection`) and rows per
+session (`maxEventsPerSession`), but every socket's opening read still runs on the PostgreSQL
+reader pool shared with `REQ` and `COUNT`. It also starts its idle timer only after activation,
+so a pending read or a saturated reader pool can hold relay work independently of live
+sessions.
+
+The port adds a process-wide [`ReconciliationBudget`] to `Relay` and carries it on every
+`HandlerContext`: `nip77.maxConcurrentReads` (default 2, leaving one of PostgreSQL's default
+three reader connections for ordinary reads) bounds concurrent opening reads across all
+sockets, and `nip77.maxReadDurationMs` (default 30_000) bounds the entire opening read,
+including waiting for a permit. A waiting request answers
+`blocked: too many reconciliation reads in progress`; a request whose database work passes the
+deadline answers `error: reconciliation read timed out`. The opening read holds its permit only
+while the repository stream is being consumed, drops the stream when its reservation is closed,
+replaced, drained or its socket's handler task is aborted, and every such path returns the
+permit. These are port-only protections and failure strings: the capture has no aggregate read
+budget, no opening-read deadline and no pending-reservation cancellation.

@@ -201,3 +201,14 @@ fn nip05_proxy_defaults_to_disabled() {
         Some(Nip05Proxy::Disabled)
     );
 }
+
+#[test]
+fn nip77_read_budget_defaults_are_safe() {
+    let defaults = defaults();
+    assert_value(&defaults, "nip77.enabled", boolean(false));
+    assert_value(&defaults, "nip77.maxEventsPerSession", number(100_000));
+    assert_value(&defaults, "nip77.maxSessionsPerConnection", number(3));
+    assert_value(&defaults, "nip77.sessionIdleTimeoutMs", number(60_000));
+    assert_value(&defaults, "nip77.maxConcurrentReads", number(2));
+    assert_value(&defaults, "nip77.maxReadDurationMs", number(30_000));
+}

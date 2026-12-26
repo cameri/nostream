@@ -34,6 +34,8 @@ fn nip77(max_events: u64, max_sessions: u64, idle_ms: u64) -> Nip77Settings {
         max_events_per_session: Some(max_events),
         max_sessions_per_connection: Some(max_sessions),
         session_idle_timeout_ms: Some(idle_ms),
+        max_concurrent_reads: None,
+        max_read_duration_ms: None,
     }
 }
 
@@ -59,6 +61,20 @@ fn neg_open_frame(id: &str, filter: serde_json::Value, initial: &[u8]) -> String
 
 fn neg_msg_frame(id: &str, message: &[u8]) -> String {
     json!(["NEG-MSG", id, hex::encode(message)]).to_string()
+}
+
+async fn wait_until(mut condition: impl FnMut() -> bool, message: &str) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if condition() {
+                break;
+            }
+
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{message}"));
 }
 
 fn payload_of(frame: &str) -> Vec<u8> {
@@ -675,4 +691,213 @@ async fn a_configured_filter_value_and_id_bound_rejects_neg_open() {
         client.expect_frame().await,
         r#"["NEG-ERR","longer","invalid: subscription id too long (max 4)"]"#
     );
+}
+
+#[tokio::test]
+async fn the_process_wide_read_budget_serializes_reads_across_sockets() {
+    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
+    let nip = settings.nip77.as_mut().expect("nip77 settings");
+    nip.max_concurrent_reads = Some(1);
+    nip.max_read_duration_ms = Some(60_000);
+    let fixture = Fixture::new(settings);
+    let gate = fixture.events.gate_reads();
+    let server = start(fixture).await;
+
+    let (mut first, _challenge) = server.connect().await;
+    first
+        .send(&neg_open_frame(
+            "first",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    wait_until(
+        || server.fixture.events.reads() == 1,
+        "the first read reached the gate",
+    )
+    .await;
+    assert_eq!(server.relay.reconciliation_budget().available(), 0);
+
+    let (mut second, _challenge) = server.connect().await;
+    second
+        .send(&neg_open_frame(
+            "second",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        server.fixture.events.reads(),
+        1,
+        "the second socket's read must wait for the shared budget"
+    );
+
+    gate.add_permits(1);
+    assert!(payload_of(&first.expect_frame().await).starts_with(&[0x61]));
+    wait_until(
+        || server.fixture.events.reads() == 2,
+        "the second read acquired the returned budget slot",
+    )
+    .await;
+    gate.add_permits(1);
+    assert!(payload_of(&second.expect_frame().await).starts_with(&[0x61]));
+}
+
+#[tokio::test]
+async fn an_opening_read_that_cannot_get_a_budget_slot_times_out() {
+    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
+    let nip = settings.nip77.as_mut().expect("nip77 settings");
+    nip.max_concurrent_reads = Some(1);
+    nip.max_read_duration_ms = Some(80);
+    let server = start(Fixture::new(settings)).await;
+    let held = server
+        .relay
+        .reconciliation_budget()
+        .acquire()
+        .await
+        .expect("hold the only read slot");
+
+    let (mut client, _challenge) = server.connect().await;
+    client
+        .send(&neg_open_frame(
+            "waiting",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["NEG-ERR","waiting","blocked: too many reconciliation reads in progress"]"#
+    );
+
+    drop(held);
+    wait_until(
+        || server.relay.reconciliation_budget().available() == 1,
+        "the held slot came back",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_opening_read_is_bounded_even_when_the_session_idle_timer_is_long() {
+    let mut settings = settings_with_nip77(Some(nip77(100, 3, 600_000)));
+    let nip = settings.nip77.as_mut().expect("nip77 settings");
+    nip.max_concurrent_reads = Some(1);
+    nip.max_read_duration_ms = Some(100);
+    let fixture = Fixture::new(settings);
+    let _gate = fixture.events.gate_reads();
+    let server = start(fixture).await;
+
+    let (mut client, _challenge) = server.connect().await;
+    client
+        .send(&neg_open_frame(
+            "slow",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    wait_until(
+        || server.fixture.events.reads() == 1,
+        "the slow read reached the gate",
+    )
+    .await;
+
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["NEG-ERR","slow","error: reconciliation read timed out"]"#
+    );
+    wait_until(
+        || server.relay.reconciliation_budget().available() == 1,
+        "the timed-out read returned its budget permit",
+    )
+    .await;
+
+    client.send(&neg_msg_frame("slow", &[0x61])).await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["NEG-ERR","slow","closed: unknown negentropy subscription"]"#
+    );
+}
+
+#[tokio::test]
+async fn closing_a_pending_neg_open_cancels_its_read_and_returns_the_budget() {
+    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
+    let nip = settings.nip77.as_mut().expect("nip77 settings");
+    nip.max_concurrent_reads = Some(1);
+    nip.max_read_duration_ms = Some(60_000);
+    let fixture = Fixture::new(settings);
+    let gate = fixture.events.gate_reads();
+    let server = start(fixture).await;
+
+    let (mut client, _challenge) = server.connect().await;
+    client
+        .send(&neg_open_frame(
+            "pending",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    wait_until(
+        || server.fixture.events.reads() == 1,
+        "the pending read reached the gate",
+    )
+    .await;
+    assert_eq!(server.relay.reconciliation_budget().available(), 0);
+
+    client.send(r#"["NEG-CLOSE","pending"]"#).await;
+    wait_until(
+        || server.relay.reconciliation_budget().available() == 1,
+        "the cancelled read returned its budget permit",
+    )
+    .await;
+
+    // A new opening read gets the returned slot and is the only reply after the gate opens.
+    client
+        .send(&neg_open_frame(
+            "next",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    wait_until(
+        || server.fixture.events.reads() == 2,
+        "the next read reached the gate",
+    )
+    .await;
+    gate.add_permits(1);
+    assert!(payload_of(&client.expect_frame().await).starts_with(&[0x61]));
+}
+
+#[tokio::test]
+async fn closing_the_socket_cancels_a_pending_reconciliation_read_and_returns_budget() {
+    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
+    let nip = settings.nip77.as_mut().expect("nip77 settings");
+    nip.max_concurrent_reads = Some(1);
+    nip.max_read_duration_ms = Some(60_000);
+    let fixture = Fixture::new(settings);
+    let _gate = fixture.events.gate_reads();
+    let server = start(fixture).await;
+
+    let (mut client, _challenge) = server.connect().await;
+    client
+        .send(&neg_open_frame(
+            "socket-drop",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    wait_until(
+        || server.fixture.events.reads() == 1,
+        "the pending read reached the gate",
+    )
+    .await;
+    assert_eq!(server.relay.reconciliation_budget().available(), 0);
+
+    client.close().await;
+    wait_until(
+        || server.relay.reconciliation_budget().available() == 1,
+        "socket teardown released the read budget",
+    )
+    .await;
 }

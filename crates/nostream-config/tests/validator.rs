@@ -915,3 +915,34 @@ fn merge_deep_right_replaces_arrays_and_null() {
         Some(Value::Number(1.into()))
     );
 }
+
+#[test]
+fn rejects_a_non_positive_nip77_read_budget() {
+    let mut document = defaults();
+    let nip77 = document
+        .get_mut("nip77")
+        .and_then(Value::as_mapping_mut)
+        .expect("the shipped defaults carry nip77");
+    nip77.insert(Value::String("enabled".to_owned()), Value::Bool(true));
+    nip77.insert(
+        Value::String("maxConcurrentReads".to_owned()),
+        Value::Number(0.into()),
+    );
+    nip77.insert(
+        Value::String("maxReadDurationMs".to_owned()),
+        Value::Number((-1).into()),
+    );
+
+    let reported: Vec<String> = validate_document(&document, &defaults())
+        .into_iter()
+        .map(|issue| issue.to_string())
+        .collect();
+
+    assert_eq!(
+        reported,
+        vec![
+            "nip77.maxConcurrentReads: maxConcurrentReads must be a positive integer",
+            "nip77.maxReadDurationMs: maxReadDurationMs must be a positive integer",
+        ]
+    );
+}

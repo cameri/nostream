@@ -62,6 +62,7 @@ pub mod nip11;
 pub mod nip43_membership;
 pub mod nip77;
 pub mod peering_auth;
+pub mod reconciliation_budget;
 pub mod relay;
 pub mod sink;
 pub mod strategies;

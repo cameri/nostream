@@ -39,6 +39,8 @@ use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
 use crate::limits::{MessageClass, RateLimits};
 use crate::metrics::RelayMetrics;
+use crate::nip77::get_nip77_limits;
+use crate::reconciliation_budget::ReconciliationBudget;
 use crate::sink::{FrameBudget, FrameSink, Refusal};
 use crate::transport;
 
@@ -159,6 +161,7 @@ pub struct Relay {
     hub: broadcast::Sender<Arc<PublishedEvent>>,
     pow: Arc<Mutex<AdaptivePowState>>,
     frame_budget: Arc<FrameBudget>,
+    reconciliation_budget: Arc<ReconciliationBudget>,
     connection_cap: Arc<ConnectionCap>,
     connections: Mutex<HashMap<usize, Arc<Connection>>>,
     metrics: Arc<RelayMetrics>,
@@ -228,6 +231,11 @@ impl Relay {
         let (hub, _receiver) = broadcast::channel(1024);
         let frame_budget = Arc::new(FrameBudget::new(config.frame_memory_budget_bytes));
         let connection_cap = Arc::new(ConnectionCap::new(config.max_connections_per_ip));
+        let nip77_limits = get_nip77_limits(&settings);
+        let reconciliation_budget = Arc::new(ReconciliationBudget::from_limits(
+            nip77_limits.max_concurrent_reads,
+            nip77_limits.max_read_duration_ms,
+        ));
 
         Arc::new(Self {
             limits: Arc::new(RateLimits::new(&settings, Arc::clone(&clock))),
@@ -242,6 +250,7 @@ impl Relay {
             hub,
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
             frame_budget,
+            reconciliation_budget,
             connection_cap,
             connections: Mutex::new(HashMap::new()),
             metrics: Arc::new(RelayMetrics::default()),
@@ -276,6 +285,11 @@ impl Relay {
         &self.connection_cap
     }
 
+    /// The process-wide NIP-77 reconciliation read budget (#1689).
+    pub fn reconciliation_budget(&self) -> &Arc<ReconciliationBudget> {
+        &self.reconciliation_budget
+    }
+
     /// The per-socket state of every live connection. The socket tests read it to observe a
     /// connection from outside its task, like [`Relay::hidden_content`] and
     /// [`Relay::frame_budget`]; nothing else in the workspace calls this.
@@ -305,6 +319,7 @@ impl Relay {
             Arc::clone(&self.wot),
             Arc::clone(&self.limits),
             Arc::clone(&self.hidden),
+            Arc::clone(&self.reconciliation_budget),
             Arc::clone(&self.keys),
             self.membership_cache.clone(),
             self.hub.clone(),

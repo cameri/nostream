@@ -302,6 +302,8 @@ pub fn validate_document(candidate: &Value, defaults: &Value) -> Vec<Issue> {
             "maxEventsPerSession",
             "maxSessionsPerConnection",
             "sessionIdleTimeoutMs",
+            "maxConcurrentReads",
+            "maxReadDurationMs",
         ] {
             if let Some(Value::Number(number)) = key(nip77, field) {
                 let value = to_number(&Value::Number(number.clone())).unwrap_or(-1.0);

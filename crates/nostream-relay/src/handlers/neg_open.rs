@@ -1,6 +1,7 @@
 //! The `neg-open-message-handler.ts` handler (NIP-77).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use nostream_core::Filter;
@@ -12,7 +13,8 @@ use nostream_storage::repositories::ReconciliationItem;
 use crate::error::RelayError;
 use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
 use crate::negentropy_sessions::{
-    NegentropySession, NegentropySessionToken, NegentropySessions, PublishOutcome,
+    NegentropyReservation, NegentropySession, NegentropySessionToken, NegentropySessions,
+    PublishOutcome,
 };
 use crate::nip77::{
     NEGENTROPY_FRAME_SIZE_LIMIT, Nip77Limits, get_nip77_limits, is_nip77_active,
@@ -45,7 +47,9 @@ pub fn begin(message: NegOpenMessage, context: &Arc<HandlerContext>) -> Option<H
     }
 
     let limits = get_nip77_limits(&context.settings);
-    let Some(token) = sessions.reserve(&subscription_id, limits.max_sessions_per_connection) else {
+    let Some(reservation) =
+        sessions.reserve_with_cancellation(&subscription_id, limits.max_sessions_per_connection)
+    else {
         reject(
             &sessions,
             context,
@@ -57,7 +61,7 @@ pub fn begin(message: NegOpenMessage, context: &Arc<HandlerContext>) -> Option<H
         );
         return None;
     };
-
+    let token = reservation.token();
     let context = Arc::clone(context);
 
     Some(Box::pin(async move {
@@ -69,6 +73,7 @@ pub fn begin(message: NegOpenMessage, context: &Arc<HandlerContext>) -> Option<H
             limits,
             sessions,
             context,
+            reservation,
         )
         .await;
     }))
@@ -83,18 +88,81 @@ async fn process(
     limits: Nip77Limits,
     sessions: Arc<NegentropySessions>,
     context: Arc<HandlerContext>,
+    mut reservation: NegentropyReservation,
 ) {
-    let items = match read_items(&context, &filter, limits.max_events_per_session).await {
-        Ok(items) => {
+    let items = match read_items_within_budget(
+        &mut reservation,
+        &context,
+        &filter,
+        limits.max_events_per_session,
+        limits.max_read_duration_ms,
+    )
+    .await
+    {
+        BudgetedRead::Finished(Ok(items)) => {
             sessions.end_read(token);
             items
         }
-        Err(error) => {
+        BudgetedRead::Finished(Err(error)) => {
             tracing::debug!(
                 error = %error,
                 subscription_id = %subscription_id,
                 "NEG-OPEN failed to read reconciliation items"
             );
+            sessions.end_read(token);
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: unable to process negentropy request",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::Cancelled => {
+            // A close, replacement, timeout or drain no longer owns this id; the newer owner
+            // or close path replies (or deliberately stays silent), so this worker sends
+            // nothing.
+            sessions.end_read(token);
+            return;
+        }
+        BudgetedRead::BudgetTimedOut => {
+            sessions.end_read(token);
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "blocked: too many reconciliation reads in progress",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::ReadTimedOut => {
+            tracing::debug!(
+                subscription_id = %subscription_id,
+                max_read_duration_ms = limits.max_read_duration_ms,
+                "NEG-OPEN reconciliation read timed out"
+            );
+            sessions.end_read(token);
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: reconciliation read timed out",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::BudgetUnavailable => {
             sessions.end_read(token);
             sessions.fail_if_current(
                 &subscription_id,
@@ -233,6 +301,59 @@ async fn process(
                 ),
             );
         }
+    }
+}
+
+/// How one budgeted opening read ended.
+enum BudgetedRead {
+    /// The repository stream finished (successfully or with its own error).
+    Finished(Result<Vec<ReconciliationItem>, RelayError>),
+    /// A close, replacement, timeout or drain cancelled the pending reservation.
+    Cancelled,
+    /// The shared budget did not free a permit before the opening read's deadline.
+    BudgetTimedOut,
+    /// The permit was acquired, but the repository read itself exceeded the deadline.
+    ReadTimedOut,
+    /// The raw budget semaphore closed; the request is answered generically.
+    BudgetUnavailable,
+}
+
+/// Acquires one permit from the relay-wide reconciliation budget and runs the opening read
+/// under a single deadline covering both the wait and the database work (#1689).
+///
+/// Cancellation drops the read future and with it the repository stream; dropping the permit
+/// here returns the slot to every other connection.
+async fn read_items_within_budget(
+    reservation: &mut NegentropyReservation,
+    context: &HandlerContext,
+    filter: &Filter,
+    max_events: u64,
+    max_read_duration_ms: u64,
+) -> BudgetedRead {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(max_read_duration_ms);
+    let permit = tokio::select! {
+        biased;
+        _ = reservation.cancelled() => return BudgetedRead::Cancelled,
+        permit = context.reconciliation_budget.acquire() => match permit {
+            Ok(permit) => permit,
+            Err(_) => return BudgetedRead::BudgetUnavailable,
+        },
+        _ = tokio::time::sleep_until(deadline) => return BudgetedRead::BudgetTimedOut,
+    };
+
+    let result = tokio::select! {
+        biased;
+        _ = reservation.cancelled() => return BudgetedRead::Cancelled,
+        result = tokio::time::timeout_at(
+            deadline,
+            read_items(context, filter, max_events),
+        ) => result,
+    };
+    drop(permit);
+
+    match result {
+        Ok(result) => BudgetedRead::Finished(result),
+        Err(_) => BudgetedRead::ReadTimedOut,
     }
 }
 
