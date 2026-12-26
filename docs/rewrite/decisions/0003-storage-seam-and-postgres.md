@@ -70,8 +70,9 @@ the schema functions, which begin with `ASSERT_SERIALIZED()`; a standalone call 
 its own serializable transaction.
 
 `PaymentsService::confirm_invoice` does **not** open a `PostgresTransaction`: it issues
-three separate repository calls over `ServiceStores` because the storage seam has no
-cross-repository transaction type (ADR 0011 D3). `PostgresBackend::begin()` is currently
+up to three separate repository calls over `ServiceStores` — the invoice confirmation and
+outbox enqueue always, and `users.admit_user` only when the payment meets the admission fee —
+because the storage seam has no cross-repository transaction type (ADR 0011 D3). `PostgresBackend::begin()` is currently
 exercised only by `crates/nostream-storage/tests/parity.rs`, not by a production payments
 path.
 
