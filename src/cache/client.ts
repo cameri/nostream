@@ -34,7 +34,7 @@ export const isCacheConfigured = (): boolean => {
  * Redis and an ACL can confine each one to its own keys (`~relay-a:*`). Used as written: include a separator such as
  * `relay-a:`. Empty or unset leaves keys unchanged.
  */
-export const getCacheKeyPrefix = (): string => process.env.REDIS_KEY_PREFIX?.trim() ?? ''
+export const getCacheKeyPrefix = (): string => process.env.REDIS_KEY_PREFIX ?? ''
 
 export const getCacheConfig = (): RedisClientOptions => {
   const password = process.env.REDIS_PASSWORD

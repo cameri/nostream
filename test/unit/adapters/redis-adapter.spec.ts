@@ -420,6 +420,15 @@ describe('RedisAdapter', () => {
       expect(client.get).to.have.been.calledOnceWithExactly('relay-b:k')
     })
 
+    it('preserves whitespace in REDIS_KEY_PREFIX', async () => {
+      process.env.REDIS_KEY_PREFIX = 'relay-b: '
+      client.get.resolves('v')
+
+      await new RedisAdapter(client).getKey('k')
+
+      expect(client.get).to.have.been.calledOnceWithExactly('relay-b: k')
+    })
+
     it('leaves keys unchanged when REDIS_KEY_PREFIX is unset or empty', async () => {
       process.env.REDIS_KEY_PREFIX = ''
       client.get.resolves('v')
