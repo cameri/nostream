@@ -55,9 +55,9 @@ eight `crates/*/src/lib.rs` files whose crates have a TypeScript ancestor; brace
 directory tokens were expanded to their files. 305 of the 357 head files are named by a `lib.rs`
 block; the others are named here from a call site, an ADR, or a recorded reason.
 
-**Totals over the 358 rows**, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 39, `nostream-relay` 38, `nostream-cli` 22, `nostream-storage` 22, `nostream-config` 9; 85 rows
-name no crate because nothing replaced them. By class: `moved` 213, `split` 30,
-`type-only` 30, and 85 rows that are `not moved`, naming `#865` 19, `#867` 41, `#868` 1, `#1036` 15, `#1336` 9.
+**Totals over the 358 rows**, counted at `6a778364` (the #1671 branch head), by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 38, `nostream-relay` 43, `nostream-cli` 22, `nostream-storage` 23, `nostream-config` 9; 80 rows
+name no crate because nothing replaced them. By class: `moved` 218, `split` 30,
+`type-only` 30, and 80 rows that are `not moved`, naming `#865` 19, `#867` 41, `#868` 1, `#1036` 10, `#1336` 9.
 
 ## How to read a row
 
@@ -453,7 +453,7 @@ says so.
 | `src/utils/nip43-membership.ts` | `crates/nostream-storage/src/nip43_membership.rs` | `crates/nostream-storage/src/lib.rs:43` | moved — added after the capture |
 | `src/utils/nip77.ts` | `crates/nostream-relay/src/nip77.rs` | `crates/nostream-relay/src/nip77.rs:1` | moved — added after the capture (#1671); the wire types live in `crates/nostream-core/src/nip77.rs` |
 | `src/utils/ops-trust-notifications.ts` | — | `crates/nostream-config/src/notifications.rs:70-76` | not moved (#1036) — added-after-capture: dropped, the three toggles are modelled and the emitter is not |
-| `src/utils/peering-auth.ts` | `crates/nostream-relay/src/peering_auth.rs` | `crates/nostream-relay/src/peering_auth.rs:1` | moved — added after the capture (#1671); the settings model is in `crates/nostream-config` |
+| `src/utils/peering-auth.ts` | `crates/nostream-relay/src/peering_auth.rs` | `crates/nostream-relay/src/peering_auth.rs:1` | moved — partial: inbound peer lookup and normalization are ported; outbound AUTH event construction and peer-socket authentication are deferred until after cutover (added after the capture, #1671); the settings model is in `crates/nostream-config` |
 | `src/utils/record-admin-audit.ts` | — | `docs/rewrite/decisions/0010-services-worker-model-and-cache.md:41` | not moved (#867) — added-after-capture: the audit log is the admin job's |
 | `src/utils/relay-probe-history.ts` | — | `crates/nostream-config/src/settings.rs:688` | not moved (#1036) — added-after-capture: dropped, `nip66.historyRetentionRuns` is modelled and nothing retains history |
 | `src/utils/subscription.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: recurring plans; the tables are not in the Rust schema |
@@ -489,7 +489,7 @@ Three classes, which a reader should be able to tell apart:
 
 - **A job already owns the port.** `#865` (the NIP-66 probe family and the relay's cross-worker
   fan-out), `#867` (the invoice and callback controllers, the CLI's TUI, the document handlers,
-  and the console's own utilities) and `#1036` (NIP-77, peering, recurring plans, the probe/SSL
+  and the console's own utilities) and `#1036` (recurring plans and the probe/SSL
   notifications) are open and name these files or their feature. The row names the tracker; the
   port is not owed to this document.
 - **The tree decided against the surface.** The Redis client type, the Redis cache adapter, the
