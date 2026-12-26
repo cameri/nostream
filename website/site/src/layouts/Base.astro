@@ -86,6 +86,15 @@ const isCard = ogImage.endsWith('/social-card.png')
       )
       document.querySelectorAll('.reveal').forEach((el) => io.observe(el))
 
+      document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) => {
+        button.addEventListener('click', async () => {
+          await navigator.clipboard.writeText(button.dataset.copy ?? '')
+          const label = button.textContent
+          button.textContent = 'copied'
+          setTimeout(() => (button.textContent = label), 1400)
+        })
+      })
+
       whenIdle(() => {
         // Play film clips only while visible; respect reduced motion.
         const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -103,15 +112,6 @@ const isCard = ogImage.endsWith('/social-card.png')
           { threshold: 0.25 },
         )
         document.querySelectorAll<HTMLVideoElement>('video[data-autoplay]').forEach((v) => vio.observe(v))
-
-        document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) => {
-          button.addEventListener('click', async () => {
-            await navigator.clipboard.writeText(button.dataset.copy ?? '')
-            const label = button.textContent
-            button.textContent = 'copied'
-            setTimeout(() => (button.textContent = label), 1400)
-          })
-        })
       })
     </script>
     <script>
