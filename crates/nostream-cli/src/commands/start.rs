@@ -19,6 +19,9 @@ pub const PORT_MESSAGE: &str = "Port must be a safe integer between 1 and 65535"
 /// The `DEBUG` default `--debug` sets when the operator has not chosen one.
 const DEFAULT_DEBUG: &str = "primary:*,worker:*,knex:*";
 
+/// The bundled Grafana origin `nostream start` uses when no URL is configured anywhere.
+const DEFAULT_GRAFANA_URL: &str = "http://127.0.0.1:7777";
+
 /// The parsed `start` flags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartOptions {
@@ -92,6 +95,12 @@ pub(crate) async fn start(
                 .get("DEBUG")
                 .unwrap_or_else(|| DEFAULT_DEBUG.to_owned()),
         ));
+    }
+    if std::env::var_os("GRAFANA_URL").is_none()
+        && context.env.get("GRAFANA_URL").is_none()
+        && context.env.file("GRAFANA_URL").is_none()
+    {
+        environment.push(("GRAFANA_URL", DEFAULT_GRAFANA_URL.to_owned()));
     }
 
     let mut up: Vec<String> = vec![
