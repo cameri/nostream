@@ -55,9 +55,9 @@ eight `crates/*/src/lib.rs` files whose crates have a TypeScript ancestor; brace
 directory tokens were expanded to their files. 305 of the 357 head files are named by a `lib.rs`
 block; the others are named here from a call site, an ADR, or a recorded reason.
 
-**Totals over the 358 rows**, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 39, `nostream-relay` 38, `nostream-cli` 22, `nostream-storage` 22, `nostream-config` 9; 85 rows
-name no crate because nothing replaced them. By class: `moved` 213, `split` 30,
-`type-only` 30, and 85 rows that are `not moved`, naming `#865` 19, `#867` 41, `#868` 1, `#1036` 15, `#1336` 9.
+**Totals over the 358 rows**, counted at `6a778364` (the #1671 branch head), by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 38, `nostream-relay` 43, `nostream-cli` 22, `nostream-storage` 23, `nostream-config` 9; 80 rows
+name no crate because nothing replaced them. By class: `moved` 218, `split` 30,
+`type-only` 30, and 80 rows that are `not moved`, naming `#865` 19, `#867` 41, `#868` 1, `#1036` 10, `#1336` 9.
 
 ## How to read a row
 
@@ -427,9 +427,9 @@ says so.
 | `src/factories/controllers/post-admin-network-health-run-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_network_health_run.rs` | `crates/nostream-admin/src/controllers/post_network_health_run.rs:2` | moved — added after the capture |
 | `src/factories/controllers/post-admin-ops-nip05-reverify-controller-factory.ts` | `crates/nostream-admin/src/controllers/post_ops_nip05_reverify.rs` | `crates/nostream-admin/src/controllers/post_ops_nip05_reverify.rs:2` | moved — added after the capture |
 | `src/factories/subscription-service-factory.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: it composes the service the crate does not own |
-| `src/handlers/neg-close-message-handler.ts` | — | `crates/nostream-core/src/nip77.rs:4-6` | not moved (#1036) — added-after-capture: no handler module is claimed; NIP-77 is cut against `041fe34e` |
-| `src/handlers/neg-msg-message-handler.ts` | — | `crates/nostream-core/src/nip77.rs:4-6` | not moved (#1036) — added-after-capture: no handler module is claimed; NIP-77 is cut against `041fe34e` |
-| `src/handlers/neg-open-message-handler.ts` | — | `crates/nostream-core/src/nip77.rs:4-6` | not moved (#1036) — added-after-capture: no handler module is claimed; NIP-77 is cut against `041fe34e` |
+| `src/handlers/neg-close-message-handler.ts` | `crates/nostream-relay/src/handlers/neg_close.rs` | `crates/nostream-relay/src/handlers/neg_close.rs:1` | moved — added after the capture (#1671) |
+| `src/handlers/neg-msg-message-handler.ts` | `crates/nostream-relay/src/handlers/neg_msg.rs` | `crates/nostream-relay/src/handlers/neg_msg.rs:1` | moved — added after the capture (#1671) |
+| `src/handlers/neg-open-message-handler.ts` | `crates/nostream-relay/src/handlers/neg_open.rs` | `crates/nostream-relay/src/handlers/neg_open.rs:1` | moved — added after the capture (#1671) |
 | `src/repositories/user-subscription-repository.ts` | — | `crates/nostream-storage/src/lib.rs:26-28` | not moved (#1036) — added-after-capture: `user_subscriptions` has no Rust trait |
 | `src/routes/subscriptions/index.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: the subscription tables are not in the Rust schema |
 | `src/schemas/admin-moderation-schema.ts` | `crates/nostream-admin/src/utils/moderation.rs` | `crates/nostream-admin/src/lib.rs:13` | moved — added after the capture |
@@ -448,12 +448,12 @@ says so.
 | `src/utils/admin-ops-store.ts` | `crates/nostream-admin/src/utils/workers.rs` | `crates/nostream-admin/src/utils/workers.rs:106` | moved — added after the capture |
 | `src/utils/banner.ts` | — | `crates/nostreamd/src/lib.rs:3-8` | not moved (#1336) — added-after-capture: no banner is printed; the ownership block has no entry |
 | `src/utils/moderation-rate-limit-stats.ts` | — | `crates/nostream-admin/src/utils/mod.rs:1-4` | not moved (#867) — added-after-capture: the Redis-sorted-set stats panel has no Rust counterpart |
-| `src/utils/negentropy-sessions.ts` | `crates/nostream-core/src/negentropy.rs` | `crates/nostream-core/src/lib.rs:48` | moved — added after the capture |
+| `src/utils/negentropy-sessions.ts` | `crates/nostream-relay/src/negentropy_sessions.rs` | `crates/nostream-relay/src/negentropy_sessions.rs:1` | moved — added after the capture (#1671) |
 | `src/utils/nip05-reverification.ts` | `crates/nostream-admin/src/utils/nip05.rs` | `crates/nostream-admin/src/utils/nip05.rs:2` | moved — added after the capture |
 | `src/utils/nip43-membership.ts` | `crates/nostream-storage/src/nip43_membership.rs` | `crates/nostream-storage/src/lib.rs:43` | moved — added after the capture |
-| `src/utils/nip77.ts` | — | `crates/nostream-core/src/nip77.rs:19` | not moved (#1036) — added-after-capture: the session constants are unmodelled; the frame encoder is a Phase 1 stub |
+| `src/utils/nip77.ts` | `crates/nostream-relay/src/nip77.rs` | `crates/nostream-relay/src/nip77.rs:1` | moved — added after the capture (#1671); the wire types live in `crates/nostream-core/src/nip77.rs` |
 | `src/utils/ops-trust-notifications.ts` | — | `crates/nostream-config/src/notifications.rs:70-76` | not moved (#1036) — added-after-capture: dropped, the three toggles are modelled and the emitter is not |
-| `src/utils/peering-auth.ts` | — | `crates/nostream-config/src/settings.rs:805` | not moved (#1036) — added-after-capture: the settings model exists; the peer authenticator is #1036's |
+| `src/utils/peering-auth.ts` | `crates/nostream-relay/src/peering_auth.rs` | `crates/nostream-relay/src/peering_auth.rs:1` | moved — partial: inbound peer lookup and normalization are ported; outbound AUTH event construction and peer-socket authentication are deferred until after cutover (added after the capture, #1671); the settings model is in `crates/nostream-config` |
 | `src/utils/record-admin-audit.ts` | — | `docs/rewrite/decisions/0010-services-worker-model-and-cache.md:41` | not moved (#867) — added-after-capture: the audit log is the admin job's |
 | `src/utils/relay-probe-history.ts` | — | `crates/nostream-config/src/settings.rs:688` | not moved (#1036) — added-after-capture: dropped, `nip66.historyRetentionRuns` is modelled and nothing retains history |
 | `src/utils/subscription.ts` | — | `crates/nostream-services/src/lib.rs:32-34` | not moved (#1036) — added-after-capture: recurring plans; the tables are not in the Rust schema |
@@ -489,7 +489,7 @@ Three classes, which a reader should be able to tell apart:
 
 - **A job already owns the port.** `#865` (the NIP-66 probe family and the relay's cross-worker
   fan-out), `#867` (the invoice and callback controllers, the CLI's TUI, the document handlers,
-  and the console's own utilities) and `#1036` (NIP-77, peering, recurring plans, the probe/SSL
+  and the console's own utilities) and `#1036` (recurring plans and the probe/SSL
   notifications) are open and name these files or their feature. The row names the tracker; the
   port is not owed to this document.
 - **The tree decided against the surface.** The Redis client type, the Redis cache adapter, the

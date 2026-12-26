@@ -806,11 +806,118 @@ impl EventRepository for InMemoryEventRepository {
 
     fn find_reconciliation_items<'a>(
         &'a self,
-        _filter: &'a Filter,
+        filter: &'a Filter,
     ) -> StorageFuture<'a, QueryStream<'a, ReconciliationItem>> {
-        Box::pin(
-            async move { Ok(Box::pin(stream::empty()) as QueryStream<'a, ReconciliationItem>) },
-        )
+        let gate = self
+            .read_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let per_item = self.gate_per_item.load(Ordering::SeqCst);
+        let failing = self.fail_reads.load(Ordering::SeqCst);
+        let empty_tag_index = self.empty_tag_index.load(Ordering::SeqCst);
+
+        Box::pin(async move {
+            if failing {
+                let failed: Vec<Result<ReconciliationItem, StorageError>> =
+                    vec![Err(StorageError::InvalidArgument {
+                        message: "in-memory double: the reconciliation read failed",
+                    })];
+
+                return Ok(Box::pin(stream::iter(failed)) as QueryStream<'a, ReconciliationItem>);
+            }
+
+            *self
+                .reads
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+
+            let stripped = if empty_tag_index && has_empty_tag_criterion(filter) {
+                Some(without_empty_tag_criteria(filter))
+            } else {
+                None
+            };
+            let mut items: Vec<ReconciliationItem> = match &stripped {
+                // The stripped filter has no criterion left, so it selects no rows, but the
+                // configured read gate below still applies as it does to every read.
+                Some(None) => Vec::new(),
+                _ => {
+                    let filter = match &stripped {
+                        Some(Some(stripped)) => stripped,
+                        _ => filter,
+                    };
+                    let records = self
+                        .records
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
+                    let now = chrono::Utc::now().timestamp();
+                    records
+                        .into_iter()
+                        .filter(|record| {
+                            record.deleted_at.is_none()
+                                && record.expires_at.is_none_or(|expires_at| expires_at > now)
+                                && filter.matches(&record.event)
+                        })
+                        .map(|record| ReconciliationItem {
+                            created_at: record.event.created_at,
+                            event_id: record.event.id,
+                            expires_at: record.expires_at,
+                        })
+                        .collect()
+                }
+            };
+            items.sort_by(|left, right| {
+                left.created_at
+                    .cmp(&right.created_at)
+                    .then_with(|| left.event_id.cmp(&right.event_id))
+            });
+
+            let Some(gate) = gate else {
+                return Ok(Box::pin(stream::iter(items.into_iter().map(Ok)))
+                    as QueryStream<'a, ReconciliationItem>);
+            };
+
+            if per_item {
+                let held = Arc::new(Mutex::new(Vec::new()));
+                let gated = stream::iter(items).then(move |item| {
+                    let gate = Arc::clone(&gate);
+                    let held = Arc::clone(&held);
+
+                    async move {
+                        match gate.acquire_owned().await {
+                            Ok(permit) => {
+                                held.lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .push(permit);
+
+                                Ok(item)
+                            }
+                            Err(_) => Err(StorageError::InvalidArgument {
+                                message: "in-memory double: the read gate was closed",
+                            }),
+                        }
+                    }
+                });
+
+                return Ok(Box::pin(gated) as QueryStream<'a, ReconciliationItem>);
+            }
+
+            let permit = gate
+                .acquire_owned()
+                .await
+                .map_err(|_| StorageError::InvalidArgument {
+                    message: "in-memory double: the read gate was closed",
+                })?;
+
+            let gated = stream::iter(items).map(move |item| {
+                let _held = &permit;
+
+                Ok(item)
+            });
+
+            Ok(Box::pin(gated) as QueryStream<'a, ReconciliationItem>)
+        })
     }
 
     /// The recorded rows, by exact id, ungated: this double applies no NIP-56 rule at all.
@@ -857,6 +964,7 @@ impl EventRepository for InMemoryEventRepository {
                 .map(|record| ReconciliationItem {
                     created_at: record.event.created_at,
                     event_id: record.event.id,
+                    expires_at: record.expires_at,
                 }))
         })
     }
@@ -2289,5 +2397,53 @@ mod tests {
 
         assert_eq!(row.claimed_by, Some(claimant(1)));
         assert_eq!(row.remaining_uses, Some(0));
+    }
+
+    #[tokio::test]
+    async fn reconciliation_excludes_deleted_and_expired_rows_at_the_boundary() {
+        let events = InMemoryEventRepository::new();
+        let now = chrono::Utc::now().timestamp();
+        let author = Pubkey::from_byte_array([8; 32]);
+
+        let mut ids = Vec::new();
+        for (byte, expires_at, deleted) in [
+            (1, Some(now), false),
+            (2, Some(now + 60), false),
+            (3, None, false),
+            (4, None, true),
+        ] {
+            let event = Event {
+                id: EventId::from_byte_array([byte; 32]),
+                pubkey: author,
+                created_at: i64::from(byte),
+                kind: Kind(1),
+                tags: Vec::new(),
+                content: format!("row-{byte}"),
+                sig: Signature::from_byte_array([0; 64]),
+            };
+            ids.push(event.id);
+            let mut record = EventRecord::from_event(&event);
+            record.expires_at = expires_at;
+            if deleted {
+                record.deleted_at = Some(chrono::Utc::now());
+            }
+            events.create(&record).await.unwrap();
+        }
+
+        let filter = Filter::default();
+        let mut stream = events.find_reconciliation_items(&filter).await.unwrap();
+        let mut items: Vec<ReconciliationItem> = Vec::new();
+        while let Some(item) = stream.next().await {
+            items.push(item.unwrap());
+        }
+
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| (item.event_id, item.expires_at))
+                .collect::<Vec<_>>(),
+            vec![(ids[1], Some(now + 60)), (ids[2], None)],
+            "the expired-boundary and soft-deleted rows are excluded and live expiry is carried"
+        );
     }
 }

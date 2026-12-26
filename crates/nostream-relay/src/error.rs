@@ -31,4 +31,8 @@ pub enum RelayError {
     /// The signed websocket handshake failed.
     #[error("websocket handshake: {0}")]
     Handshake(String),
+
+    /// A NIP-77 negentropy round failed.
+    #[error("negentropy: {0}")]
+    Negentropy(String),
 }

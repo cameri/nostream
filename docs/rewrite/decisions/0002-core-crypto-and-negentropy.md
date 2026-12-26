@@ -186,6 +186,12 @@ The NIP-77 **frame** encoder (`NEG-OPEN`/`NEG-MSG`/`NEG-CLOSE`) and the session 
 machine stay out: `src/utils/nip77.ts` does not exist at the capture, and frames are wire
 envelope with the subscription id — `nostream-relay`'s Phase 2.
 
+**Amended by #1671:** that Phase 2 work has arrived. The wire payloads and `NEG-OPEN` encoder
+live in `crates/nostream-core/src/{nip77,messages}.rs`, and the per-connection session table
+and handlers live in `crates/nostream-relay/src/{negentropy_sessions.rs,handlers/neg_*.rs}`.
+Core still owns no socket or relay dependency; only the wire values and frame encoding moved
+there.
+
 ## Consequences
 
 - The core owns the semantics: event ids, signatures, filter matching and validation,

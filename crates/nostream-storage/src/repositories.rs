@@ -200,6 +200,9 @@ pub fn collect_scan<'a>(
 pub struct ReconciliationItem {
     pub created_at: i64,
     pub event_id: EventId,
+    /// The row's NIP-40 expiry deadline, if any. The capture's type omits it; the relay needs
+    /// it so a live NIP-77 snapshot drops an item that expires before a later round.
+    pub expires_at: Option<i64>,
 }
 
 /// One user row (`src/@types/user.ts` `User`).

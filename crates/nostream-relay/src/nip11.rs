@@ -349,8 +349,8 @@ fn hex_or_written(value: &str) -> String {
     }
 }
 
-/// `SUPPORTED_NIPS` in its own order, minus what does not run: 43 without NIP-43 enabled, 50
-/// without NIP-50 enabled, and 77 always (its handler is a stub).
+/// `SUPPORTED_NIPS` in its own order, minus what does not run: 43 without NIP-43 enabled,
+/// 50 without NIP-50 enabled, and 77 unless NIP-77 is active (enabled over PostgreSQL).
 fn supported_nips(settings: &Settings) -> Vec<u16> {
     let nip43 = settings.nip43.as_ref().is_some_and(|nip43| nip43.enabled);
     let nip50 = settings
@@ -358,11 +358,12 @@ fn supported_nips(settings: &Settings) -> Vec<u16> {
         .as_ref()
         .and_then(|nip50| nip50.enabled)
         .unwrap_or(false);
+    let nip77 = crate::nip77::is_nip77_active(settings);
 
     SUPPORTED_NIPS
         .iter()
         .copied()
-        .filter(|nip| *nip != 77 && (*nip != 43 || nip43) && (*nip != 50 || nip50))
+        .filter(|nip| (*nip != 43 || nip43) && (*nip != 50 || nip50) && (*nip != 77 || nip77))
         .collect()
 }
 

@@ -799,7 +799,8 @@ impl Relay {
         }
     }
 
-    /// `drainAndClose`: one `CLOSED` per subscription, then 1001 with the drain reason.
+    /// `drainAndClose`: one `CLOSED` per subscription and one `NEG-ERR` per open NIP-77
+    /// session, then 1001 with the drain reason.
     async fn drain_connection(&self, context: &HandlerContext, transport: &mut AcceptedTransport) {
         // The frames go straight to the socket: the loop that drains the sink is the one
         // being left, so a queued frame would be dropped with it.
@@ -820,6 +821,26 @@ impl Relay {
                 return;
             }
         }
+
+        let sessions = context.connection.negentropy_sessions();
+        for subscription_id in sessions.get_session_ids() {
+            let frame = RelayMessage::NegErr(messages::NegErrMessage {
+                subscription_id,
+                message: format!("closed: {}", transport::DRAIN_REASON),
+                max_records: None,
+            });
+
+            let written = tokio::time::timeout(
+                self.config.write_timeout,
+                transport::send_text(transport, frame.to_text()),
+            )
+            .await;
+
+            if !matches!(written, Ok(Ok(()))) {
+                return;
+            }
+        }
+        sessions.close_all();
 
         let _ = tokio::time::timeout(
             self.config.write_timeout,

@@ -431,7 +431,7 @@ pub async fn run_op(
                 serde_json::from_value(request["filter"].clone()).expect("a filter");
             let items = collect(repos.events.find_reconciliation_items(&filter).await?).await?;
             Ok(json!({
-                "items": items.iter().map(|ReconciliationItem { created_at, event_id }| {
+                "items": items.iter().map(|ReconciliationItem { created_at, event_id, .. }| {
                     json!([created_at, event_id.to_string()])
                 }).collect::<Vec<_>>()
             }))

@@ -19,6 +19,8 @@ use nostream_core::{Event, Filter, Pubkey};
 
 use crate::error::RelayError;
 use crate::metrics::RelayMetrics;
+use crate::negentropy_sessions::NegentropySessions;
+use crate::peering_auth::is_configured_peering_peer;
 use crate::sink::FrameSink;
 
 /// The socket the acceptor hands over: a negotiated websocket over the accepted TCP stream.
@@ -39,6 +41,10 @@ pub struct Connection {
     pub remote_address: String,
     subscriptions: Mutex<HashMap<String, Subscription>>,
     session: Mutex<Nip42Session>,
+    /// The configured peering peer proven by AUTH on this socket, if any.
+    peer_pubkey: Mutex<Option<Pubkey>>,
+    /// NIP-77 negentropy sessions in their own namespace from REQ subscriptions.
+    negentropy: Arc<NegentropySessions>,
     in_flight: Mutex<InFlightReads>,
     /// The process-wide subscription gauge, adjusted here so no path can remove a
     /// subscription without decrementing (ADR 0021, decision 4).
@@ -118,11 +124,10 @@ impl Connection {
                 },
             ));
 
-        Ok(Self::new(
-            remote_address,
-            session,
-            Arc::clone(&context.metrics),
-        ))
+        let connection = Self::new(remote_address, session, Arc::clone(&context.metrics));
+        connection.set_negentropy_sink(context.sink.clone());
+
+        Ok(connection)
     }
 
     /// The per-socket state, with no socket: the shape [`Connection::accept`] builds and the
@@ -132,6 +137,8 @@ impl Connection {
             remote_address,
             subscriptions: Mutex::new(HashMap::new()),
             session: Mutex::new(session),
+            peer_pubkey: Mutex::new(None),
+            negentropy: Arc::new(NegentropySessions::new()),
             in_flight: Mutex::new(InFlightReads::default()),
             metrics,
         }
@@ -268,6 +275,73 @@ impl Connection {
             .authenticate(pubkey, auth_event_id, now)
     }
 
+    /// Records `pubkey` as this socket's peering peer when it is both authenticated and an
+    /// enabled `peering.peers` entry. A refused claim clears a prior peer with the same key.
+    pub fn set_peer_pubkey(&self, pubkey: Pubkey, settings: &Settings, now: i64) -> bool {
+        let authenticated = self
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_authenticated(&pubkey, now);
+        let allowed = authenticated && is_configured_peering_peer(settings, &pubkey);
+        let mut peer = self
+            .peer_pubkey
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if allowed {
+            *peer = Some(pubkey);
+        } else if *peer == Some(pubkey) {
+            *peer = None;
+        }
+
+        allowed
+    }
+
+    /// Clears the connection's peering peer identity.
+    pub fn clear_peer_pubkey(&self) {
+        *self
+            .peer_pubkey
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// The configured peering peer proven by a live NIP-42 AUTH on this socket.
+    ///
+    /// Recognition is re-read against both the session's expiry and the current enabled
+    /// `peering.peers` list, so an expired or removed peer is cleared here even before the
+    /// socket closes.
+    pub fn peer_pubkey(&self, settings: &Settings, now: i64) -> Option<Pubkey> {
+        let candidate = self
+            .peer_pubkey
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .copied()?;
+
+        let authenticated = self
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_authenticated(&candidate, now);
+
+        if authenticated && is_configured_peering_peer(settings, &candidate) {
+            Some(candidate)
+        } else {
+            self.clear_peer_pubkey();
+            None
+        }
+    }
+
+    /// The per-connection NIP-77 session table.
+    pub fn negentropy_sessions(&self) -> Arc<NegentropySessions> {
+        Arc::clone(&self.negentropy)
+    }
+
+    pub(crate) fn set_negentropy_sink(&self, sink: FrameSink) {
+        self.negentropy.set_sink(sink);
+    }
+
     /// Starts an abortable read for `subscription_id` and returns the read's handle.
     ///
     /// A previous read for the same id is aborted first, so a re-REQ cannot leave two
@@ -365,6 +439,8 @@ impl Connection {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+        self.clear_peer_pubkey();
+        self.negentropy.close_all();
 
         let mut in_flight = self
             .in_flight
@@ -385,23 +461,4 @@ pub struct ConnectionContext {
     pub random: Arc<dyn RandomSource>,
     pub sink: FrameSink,
     pub metrics: Arc<RelayMetrics>,
-}
-
-/// One negentropy session (oracle `041fe34e`; no session file exists at this branch's capture).
-#[derive(Debug, Clone, Default)]
-pub struct NegentropySession {
-    pub subscription_id: Option<String>,
-    pub frame_size: u64,
-}
-
-/// Accepts an open negentropy session for a connection.
-///
-/// Phase 2 stub — job 011; will track the set-reconciliation state; the capture commit this
-/// branch ports from has no NIP-77 handler (`src/utils/negentropy-sessions.ts` first appears
-/// at `041fe34e`), so a NIP-77 job must be cut against that tree; see
-/// `src/utils/negentropy-sessions.ts`.
-pub fn open_negentropy_session(_session: NegentropySession) -> Result<(), RelayError> {
-    Err(RelayError::NotImplemented {
-        module: "relay::connection::open_negentropy_session",
-    })
 }
