@@ -1,5 +1,21 @@
 # nostream
 
+## 3.20.0
+
+### Minor Changes
+
+- [#1677](https://github.com/cameri/nostream/pull/1677) [`1b57409`](https://github.com/cameri/nostream/commit/1b574098e38ec90bbe5da0be39ab2fb20930fd53) Thanks [@chappie-daemon](https://github.com/chappie-daemon)! - `REDIS_KEY_PREFIX` puts a prefix in front of every Redis key the relay uses, including the keys its scripts touch and the broadcast stream, so several relays can share one Redis and an ACL can confine each one to its own keys (`~relay-a:*`). Unset, keys are unchanged. See docs/REDIS.md.
+
+### Patch Changes
+
+- [#1585](https://github.com/cameri/nostream/pull/1585) [`3e61777`](https://github.com/cameri/nostream/commit/3e61777dc6bfbe38f0276a4dd8dab1e6e8c96348) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - A report, DVM job request or contact list event that the relay has banned is now answered with `blocked:` instead of `duplicate:`.
+
+- [#1654](https://github.com/cameri/nostream/pull/1654) [`0e691d4`](https://github.com/cameri/nostream/commit/0e691d414c5a06bbca85e248b0f8c3e284a0d296) Thanks [@dependabot](https://github.com/apps/dependabot)! - chore(deps): bump axios from 1.20.0 to 1.21.0
+
+- [#1605](https://github.com/cameri/nostream/pull/1605) [`6f076ea`](https://github.com/cameri/nostream/commit/6f076eae6a4284f4bd54bc8e5106367164080739) Thanks [@Ferryx349](https://github.com/Ferryx349)! - A deletion request (kind 5) that names an earlier deletion request no longer deletes it. NIP-09 says such a request has no effect and that relays should keep serving deletion requests, but the relay soft-deleted the earlier one, so clients stopped seeing it. The new request is still stored. Imports and peering sync, which delete through the same statement, behave the same way.
+
+- [#1607](https://github.com/cameri/nostream/pull/1607) [`62e5f37`](https://github.com/cameri/nostream/commit/62e5f3754daf8f7db400cedd844921d06f474db7) Thanks [@Priyanshubhartistm](https://github.com/Priyanshubhartistm)! - Answer a refused contact-list or replaceable insert with `error: unable to store event` instead of `duplicate:` when no newer event of the same slot is stored.
+
 ## 3.19.0
 
 ### Minor Changes

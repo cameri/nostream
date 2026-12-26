@@ -1,5 +1,13 @@
 # nostream-website
 
+## 1.3.6
+
+### Patch Changes
+
+- [#1678](https://github.com/cameri/nostream/pull/1678) [`e2d73a0`](https://github.com/cameri/nostream/commit/e2d73a0eb0f41eb12c4933e0552b8bdd539fd893) Thanks [@chappie-daemon](https://github.com/chappie-daemon)! - The hero film's poster now fetches at high priority, and media under `/media/*` is served with a one-week cache policy. The poster is the landing page's largest contentful paint element, so the priority change lets its download win over lower-priority work instead of waiting behind it; the cache policy stops the poster and hero videos from re-validating on every request.
+
+- [#1694](https://github.com/cameri/nostream/pull/1694) [`b7d0b17`](https://github.com/cameri/nostream/commit/b7d0b17a9dfbeffc03737ea682115792d7cea847) Thanks [@Ferryx349](https://github.com/Ferryx349)! - Remove the X link from Abhay Pandey's profile card on the community page, leaving GitHub and Nostr.
+
 ## 1.3.5
 
 ### Patch Changes
