@@ -522,10 +522,12 @@ jobs:
         run: |
           cargo install --locked kani-verifier --version 0.68.0
           cargo kani setup
-      # `nostream-scan` has no dependencies, so this is seconds rather than a
-      # workspace build: the proofs are about the scanner, not about the relay.
-      - name: Prove the element scanner
-        run: cargo kani -p nostream-scan
+      - name: Verify the dependency-free crates
+        run: |
+          set -eu
+          for package in nostream-scan nostream-keys; do
+            cargo kani -p "$package"
+          done
 
   windows-cli-check:
     name: Windows CLI Check

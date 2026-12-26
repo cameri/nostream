@@ -1243,7 +1243,7 @@ impl<'a> Matcher<'a> {
         if let Some(authors) = &self.filter.authors
             && !authors
                 .iter()
-                .any(|criterion| encoding::hex_matches(header.pubkey.as_bytes(), criterion))
+                .any(|criterion| encoding::hex_matches(&header.pubkey, criterion))
         {
             return Ok(None);
         }
@@ -1305,12 +1305,12 @@ impl<'a> Matcher<'a> {
         txn: &RoTxn<'_>,
         databases: &Databases,
         id: &EventId,
-        pubkey: &Pubkey,
+        pubkey: &[u8; 32],
     ) -> Result<bool, StorageError> {
         if exists_with_prefix(databases.reports_actionable_event, txn, id.as_bytes())? {
             return Ok(true);
         }
-        exists_with_prefix(databases.reports_actionable_pubkey, txn, pubkey.as_bytes())
+        exists_with_prefix(databases.reports_actionable_pubkey, txn, pubkey)
     }
 }
 

@@ -4,6 +4,7 @@
 //! tag name, `UNION` across filters, and the capture's per-branch `ORDER BY`/`LIMIT`.
 
 use nostream_core::Filter;
+pub(crate) use nostream_keys::hex_bytes;
 use sqlx::postgres::PgArguments;
 use sqlx::{AssertSqlSafe, Postgres};
 
@@ -390,7 +391,7 @@ fn push_hex_criteria(builder: &mut Builder, column: &str, criteria: &[String]) {
 
     let mut parts = Vec::new();
     if !exact.is_empty() {
-        let bytes: Vec<Vec<u8>> = exact.iter().map(|value| hex_bytes(value)).collect();
+        let bytes: Vec<Vec<u8>> = exact.iter().map(hex_bytes).collect();
         let slot = builder.arg(Arg::BytesList(bytes));
         parts.push(format!("{column} = ANY({slot})"));
     }
@@ -403,8 +404,8 @@ fn push_hex_criteria(builder: &mut Builder, column: &str, criteria: &[String]) {
     }
     for prefix in odd {
         let length_slot = builder.arg(Arg::Int(((prefix.len() >> 1) + 1) as i32));
-        let low = builder.arg(Arg::Bytes(hex_bytes(&format!("{prefix}0"))));
-        let high = builder.arg(Arg::Bytes(hex_bytes(&format!("{prefix}f"))));
+        let low = builder.arg(Arg::Bytes(hex_bytes(format!("{prefix}0"))));
+        let high = builder.arg(Arg::Bytes(hex_bytes(format!("{prefix}f"))));
         parts.push(format!(
             "substring({column} from 1 for {length_slot}) BETWEEN {low} AND {high}"
         ));
@@ -495,29 +496,6 @@ fn search_query(filter: &Filter, gates: &Gates) -> String {
             gate.max_query_length
         });
     query.chars().take(limit as usize).collect()
-}
-
-/// Hex helpers, kept local so the query composer needs no hex crate dependency.
-pub(crate) fn hex_bytes(value: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(value.len() / 2);
-    let digits = value.as_bytes();
-    let mut index = 0;
-    while index + 1 < digits.len() {
-        let high = hex_digit(digits[index]);
-        let low = hex_digit(digits[index + 1]);
-        bytes.push((high << 4) | low);
-        index += 2;
-    }
-    bytes
-}
-
-fn hex_digit(digit: u8) -> u8 {
-    match digit {
-        b'0'..=b'9' => digit - b'0',
-        b'a'..=b'f' => digit - b'a' + 10,
-        b'A'..=b'F' => digit - b'A' + 10,
-        _ => 0,
-    }
 }
 
 #[cfg(test)]

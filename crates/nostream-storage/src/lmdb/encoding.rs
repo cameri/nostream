@@ -6,6 +6,11 @@ use std::ops::Bound;
 
 use chrono::{DateTime, Utc};
 use nostream_core::{EventId, Kind, Pubkey};
+use nostream_keys::{DedupError, DedupPart, MAX_KEY_LEN};
+pub(crate) use nostream_keys::{
+    EVENT_HEADER_LEN, EVENT_ID_LEN, EventHeader, HEX_FIELD_LEN, KeyRange, disjoint, header_bytes,
+    hex_bytes, hex_matches, hex_ranges, i64_key, tag_ranges,
+};
 
 use crate::error::StorageError;
 
@@ -22,37 +27,6 @@ pub(crate) const ROW_FORMAT_VERSION: u8 = 1;
 /// the version-1 rows written before history existed.
 pub(crate) const PEERING_PAYMENT_ROW_FORMAT_VERSION: u8 = 2;
 
-/// The fixed event header before the JSON body: flags, `created_at`, `kind`, `expires_at`,
-/// `pubkey` and one reserved byte, so a live test reads at most 55 bytes of a value.
-pub(crate) const EVENT_HEADER_LEN: usize = 54;
-
-/// The header's "this row is soft-deleted" bit.
-const FLAG_DELETED: u8 = 1;
-
-/// The header's "no expiry" sentinel: `expires_at` is a fixed `i64` slot.
-const NO_EXPIRY: i64 = i64::MIN;
-
-/// The number of bytes a `created_at ‖ event_id` key appends after the timestamp.
-const EVENT_ID_LEN: usize = 32;
-
-/// The width of the field a hex criterion is compared over: an id or a pubkey is 32 bytes.
-pub(crate) const HEX_FIELD_LEN: usize = 32;
-
-/// LMDB's maximum key length (`MDB_MAXKEYSIZE`, the default this environment is opened with).
-///
-/// It bounds every key this module builds. The `tags` key carries the tag value verbatim, so a
-/// value longer than the room the key has left cannot be indexed and its event is refused at
-/// the write: that is the one place this backend rejects a row Postgres would keep, and ADR
-/// 0011 records it as a divergence. The `replaceable` key is the other variable-length key; its
-/// components are length-prefixed ([`replaceable_key`]), which leaves it four bytes of room the
-/// `tags` key does not have for the same value, so it refuses nothing the tag index keeps.
-///
-/// shortcut: the tag index carries the value verbatim in the key, so a value of 469 bytes or
-/// more (with a one-byte tag name) cannot be indexed and its event is refused; upgrade when such
-/// an event has to be stored, which needs the value hashed into the key plus a second lookup,
-/// or a larger `max_key_size` at the open.
-const MAX_KEY_LEN: usize = 511;
-
 /// An invalid stored value, naming the database it was read from.
 pub(crate) fn invalid(table: &'static str, message: String) -> StorageError {
     StorageError::InvalidRow {
@@ -64,20 +38,11 @@ pub(crate) fn invalid(table: &'static str, message: String) -> StorageError {
 
 pub(crate) use crate::keys::{i32_key, micros};
 
-/// An `i64` ordered by its bytes: the sign bit is flipped so a negative value sorts before
-/// zero rather than after every positive one.
-pub(crate) fn i64_key(value: i64) -> [u8; 8] {
-    ((value as u64) ^ (1 << 63)).to_be_bytes()
-}
-
-/// The inverse of [`i64_key`].
 pub(crate) fn i64_from_key(bytes: &[u8]) -> Result<i64, StorageError> {
-    let raw = u64::from_be_bytes(fixed::<8>("events", bytes)?);
-    Ok((raw ^ (1 << 63)) as i64)
+    nostream_keys::i64_from_key(bytes)
+        .ok_or_else(|| invalid("events", format!("8 bytes expected, {} found", bytes.len())))
 }
 
-/// The inverse of [`i32_key`]. The arithmetic lives in `crate::keys` with the forward one; the
-/// error is this module's, so the message an operator sees is unchanged.
 pub(crate) fn i32_from_key(bytes: &[u8]) -> Result<i32, StorageError> {
     crate::keys::i32_from_key(bytes)
         .ok_or_else(|| invalid("events", format!("4 bytes expected, {} found", bytes.len())))
@@ -87,30 +52,6 @@ fn fixed<const N: usize>(table: &'static str, bytes: &[u8]) -> Result<[u8; N], S
     bytes
         .try_into()
         .map_err(|_| invalid(table, format!("{N} bytes expected, {} found", bytes.len())))
-}
-
-/// One event value's fixed header, decoded without touching the JSON body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EventHeader {
-    pub deleted: bool,
-    pub created_at: i64,
-    pub kind: i32,
-    pub expires_at: Option<i64>,
-    pub pubkey: Pubkey,
-}
-
-/// Encodes the fixed header of an event value.
-pub(crate) fn header_bytes(header: &EventHeader) -> [u8; EVENT_HEADER_LEN] {
-    let mut bytes = [0u8; EVENT_HEADER_LEN];
-    if header.deleted {
-        bytes[0] = FLAG_DELETED;
-    }
-    bytes[1..9].copy_from_slice(&header.created_at.to_be_bytes());
-    bytes[9..13].copy_from_slice(&header.kind.to_be_bytes());
-    bytes[13..21].copy_from_slice(&header.expires_at.unwrap_or(NO_EXPIRY).to_be_bytes());
-    bytes[21..53].copy_from_slice(header.pubkey.as_bytes());
-    // bytes[53] is reserved and written as zero.
-    bytes
 }
 
 /// Checks the format byte and returns the value's body (the version byte and header gone).
@@ -172,20 +113,11 @@ pub(crate) fn resume_bounds<'a>(
 /// Decodes an event value's fixed header, without its JSON body.
 pub(crate) fn event_header(table: &'static str, value: &[u8]) -> Result<EventHeader, StorageError> {
     check_version(table, value)?;
-    let end = 1 + EVENT_HEADER_LEN;
-    let header = value.get(1..end).ok_or_else(|| {
+    nostream_keys::event_header(&value[1..]).ok_or_else(|| {
         invalid(
             table,
             format!("the header is truncated at {} bytes", value.len()),
         )
-    })?;
-    let expires_at = i64::from_be_bytes(fixed::<8>(table, &header[13..21])?);
-    Ok(EventHeader {
-        deleted: header[0] & FLAG_DELETED != 0,
-        created_at: i64::from_be_bytes(fixed::<8>(table, &header[1..9])?),
-        kind: i32::from_be_bytes(fixed::<4>(table, &header[9..13])?),
-        expires_at: (expires_at != NO_EXPIRY).then_some(expires_at),
-        pubkey: Pubkey::from_byte_array(fixed::<32>(table, &header[21..53])?),
     })
 }
 
@@ -220,14 +152,11 @@ pub(crate) fn refuse_nul(
     column: &'static str,
     value: &str,
 ) -> Result<(), StorageError> {
-    if value.contains('\0') {
-        return Err(StorageError::InvalidRow {
-            table,
-            column,
-            value: value.to_owned(),
-        });
-    }
-    Ok(())
+    nostream_keys::refuse_nul(value.as_bytes()).map_err(|_| StorageError::InvalidRow {
+        table,
+        column,
+        value: value.to_owned(),
+    })
 }
 
 /// A text component of a composite key, terminated so the next component reads unambiguously.
@@ -240,11 +169,11 @@ pub(crate) fn text_part(
     table: &'static str,
     column: &'static str,
 ) -> Result<Vec<u8>, StorageError> {
-    refuse_nul(table, column, value)?;
-    let mut bytes = Vec::with_capacity(value.len() + 1);
-    bytes.extend_from_slice(value.as_bytes());
-    bytes.push(0);
-    Ok(bytes)
+    nostream_keys::text_part(value.as_bytes()).map_err(|_| StorageError::InvalidRow {
+        table,
+        column,
+        value: value.to_owned(),
+    })
 }
 
 /// The text a composite key's component carries, refusing bytes a `text` column could not hold.
@@ -291,22 +220,8 @@ pub(crate) fn author_key(
     key
 }
 
-/// The tag a deduplication key's string element is written behind: its own bytes.
-const DEDUP_STRING: u8 = 0;
-
-/// The tag any other deduplication element is written behind: its `serde_json` text.
-const DEDUP_JSON: u8 = 1;
-
-/// `pubkey ‖ kind ‖ (tag u8 ‖ len u16 ‖ bytes)*`, one element per deduplication value: a string
-/// as its own bytes, and anything else as its `serde_json` text behind a different tag.
-///
-/// The length prefixes are what keep the key bounded by the value rather than by its JSON
-/// escaping — a quote byte is one key byte, not two — and a key past [`MAX_KEY_LEN`] is refused
-/// here, naming the column, before LMDB can reject the write. For the same `d` value this key
-/// is four bytes shorter than the `tags` key, so the tag index is the one that refuses first.
-// shortcut: a non-string element is written as its `serde_json` text, so `1` and `1.0` differ
-// where `jsonb` would not; upgrade when a caller can pass a hand-built JSON number, which
-// today's two callers cannot (spec Assumption 11).
+/// Keep serialization here. Strings are indexed verbatim and all other values
+/// use their JSON spelling, including the distinction between 1 and 1.0.
 pub(crate) fn replaceable_key(
     pubkey: &Pubkey,
     kind: i32,
@@ -319,36 +234,44 @@ pub(crate) fn replaceable_key(
             value,
         }
     }
-    fn length(len: usize) -> Result<u16, StorageError> {
-        u16::try_from(len)
-            .map_err(|_| invalid("a deduplication element is 65536 bytes or longer".to_owned()))
-    }
+    let json = |value: &serde_json::Value| {
+        serde_json::to_vec(value).map_err(|error| invalid(error.to_string()))
+    };
+    let encode =
+        |parts: &[DedupPart<'_>]| nostream_keys::replaceable_key(*pubkey.as_bytes(), kind, parts);
 
-    let mut key = Vec::with_capacity(32 + 4 + deduplication.len() * 3);
-    key.extend_from_slice(pubkey.as_bytes());
-    key.extend_from_slice(&i32_key(kind));
-    for value in deduplication {
-        match value {
-            serde_json::Value::String(text) => {
-                key.push(DEDUP_STRING);
-                key.extend_from_slice(&length(text.len())?.to_be_bytes());
-                key.extend_from_slice(text.as_bytes());
+    // Avoid allocating a list of parts for the two keys produced by the relay.
+    use serde_json::Value::String as Text;
+    match deduplication {
+        [Text(d)] => encode(&[DedupPart::Text(d)]),
+        [Text(author), number @ serde_json::Value::Number(_)] => {
+            encode(&[DedupPart::Text(author), DedupPart::Json(&json(number)?)])
+        }
+        values => {
+            let mut buffers = vec![Vec::new(); values.len()];
+            let mut parts = Vec::with_capacity(values.len());
+            for (value, buffer) in values.iter().zip(&mut buffers) {
+                parts.push(match value {
+                    Text(text) => DedupPart::Text(text),
+                    other => {
+                        *buffer = json(other)?;
+                        DedupPart::Json(buffer)
+                    }
+                });
             }
-            other => {
-                let json = serde_json::to_vec(other).map_err(|error| invalid(error.to_string()))?;
-                key.push(DEDUP_JSON);
-                key.extend_from_slice(&length(json.len())?.to_be_bytes());
-                key.extend_from_slice(&json);
-            }
+            encode(&parts)
         }
     }
-    if key.len() > MAX_KEY_LEN {
-        return Err(invalid(format!(
-            "the deduplication key is {} bytes, more than the {MAX_KEY_LEN} a key may hold",
-            key.len()
-        )));
-    }
-    Ok(key)
+    .map_err(|error| {
+        invalid(match error {
+            DedupError::ElementTooLong => {
+                "a deduplication element is 65536 bytes or longer".to_owned()
+            }
+            DedupError::KeyTooLong(len) => format!(
+                "the deduplication key is {len} bytes, more than the {MAX_KEY_LEN} a key may hold"
+            ),
+        })
+    })
 }
 
 /// `tag_name ‖ 0x00 ‖ tag_value ‖ 0x00 ‖ created_at ‖ event_id`.
@@ -409,169 +332,6 @@ pub(crate) fn replaceable_kind(kind: i32) -> bool {
     };
     let kind = Kind(kind);
     kind.is_replaceable() || kind.is_parameterized_replaceable()
-}
-
-/// Whether `bytes` starts with `prefix`, compared one nibble at a time with the same digit
-/// mapping [`hex_bytes`] gives the range that selected the row, so a criterion means the same
-/// thing to the matcher as to the index it was sought in.
-pub(crate) fn hex_matches(bytes: &[u8], prefix: &str) -> bool {
-    if prefix.len() > bytes.len() * 2 {
-        return false;
-    }
-    prefix.bytes().enumerate().all(|(index, character)| {
-        let byte = bytes[index / 2];
-        let nibble = if index % 2 == 0 {
-            byte >> 4
-        } else {
-            byte & 0x0f
-        };
-        nibble == hex_digit(character)
-    })
-}
-
-/// Hex to bytes, mapping an invalid digit to zero exactly as the SQL composer does.
-pub(crate) fn hex_bytes(value: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(value.len() / 2);
-    let digits = value.as_bytes();
-    let mut index = 0;
-    while index + 1 < digits.len() {
-        bytes.push((hex_digit(digits[index]) << 4) | hex_digit(digits[index + 1]));
-        index += 2;
-    }
-    bytes
-}
-
-fn hex_digit(digit: u8) -> u8 {
-    match digit {
-        b'0'..=b'9' => digit - b'0',
-        b'a'..=b'f' => digit - b'a' + 10,
-        b'A'..=b'F' => digit - b'A' + 10,
-        _ => 0,
-    }
-}
-
-/// The inclusive key ranges one hex criterion family covers, over a 32-byte id or pubkey.
-///
-/// A 64-character criterion is one equality range; an even prefix compares its bytes; an odd
-/// one compares the bytes of the nibble range `0` to `f`, as `sql.rs` composes it. Both bounds
-/// are widened to [`HEX_FIELD_LEN`] bytes, so a prefix is compared against its own field and
-/// nothing a key carries after it; `suffix` is the number of bytes the index key carries after
-/// the field.
-pub(crate) fn hex_ranges(criteria: &[String], suffix: usize) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut ranges = Vec::with_capacity(criteria.len());
-    for criterion in criteria {
-        let (mut lower, mut upper) = match criterion.len() % 2 {
-            1 => (
-                hex_bytes(&format!("{criterion}0")),
-                hex_bytes(&format!("{criterion}f")),
-            ),
-            _ => {
-                let prefix = hex_bytes(criterion);
-                (prefix.clone(), prefix)
-            }
-        };
-        if lower.len() < HEX_FIELD_LEN {
-            lower.resize(HEX_FIELD_LEN, 0x00);
-        }
-        if upper.len() < HEX_FIELD_LEN {
-            upper.resize(HEX_FIELD_LEN, 0xff);
-        }
-        upper.extend(std::iter::repeat_n(0xff, suffix));
-        ranges.push((lower, upper));
-    }
-    disjoint(ranges)
-}
-
-/// The ranges no key is selected by more than once.
-///
-/// Two criteria can select the same keys — `ab` and `abcd` nest, a digit the [range
-/// builder](hex_ranges) maps to zero does the same, and a repeated kind composes the same author
-/// range twice — and a walk that reads one key twice would count an event twice. Dropping a
-/// range another already covers keeps every range a set of keys it alone selects.
-pub(crate) fn disjoint(mut ranges: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(Vec<u8>, Vec<u8>)> {
-    ranges.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)));
-    let mut kept: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        let covered = kept
-            .last()
-            .is_some_and(|last| last.0 <= range.0 && range.1 <= last.1);
-        if !covered {
-            kept.push(range);
-        }
-    }
-    kept
-}
-
-/// One inclusive key range a plan seeks, with the tag criterion that built it.
-///
-/// A `tags` walk can reach one row more than once — two criteria, or two values of one `#g`
-/// prefix — so a count past its id cap asks the criterion which keys of the row came earlier in
-/// the walk. The criterion travels with the range it built, so the pairing cannot drift.
-pub(crate) struct KeyRange<'a> {
-    /// The criterion this range was built from, and the family's criteria before it in the
-    /// search order. `None` for a range another index built.
-    pub(crate) tag: Option<(&'a [String], &'a str)>,
-    pub(crate) low: Vec<u8>,
-    pub(crate) high: Vec<u8>,
-}
-
-impl<'a> KeyRange<'a> {
-    /// A range another index built: no tag criterion answers for the keys in it.
-    pub(crate) fn plain((low, high): (Vec<u8>, Vec<u8>)) -> Self {
-        Self {
-            tag: None,
-            low,
-            high,
-        }
-    }
-}
-
-/// The inclusive key ranges one tag criterion covers, one range per criterion that fits a key
-/// and in the criteria's order.
-///
-/// An exact value is the range from the value's own separator, and a `#g` prefix is the range
-/// over every value that starts with the prefix, padded to the longest key the store can hold
-/// so a prefix long enough to leave little room still covers its own values.
-///
-/// Each range carries the criterion that built it, preceded by the family's earlier criteria,
-/// so a count can ask which keys of one row this walk has already reached.
-///
-/// A criterion whose lower bound does not fit [`MAX_KEY_LEN`] selects nothing: a key carrying
-/// it could not be written, so seeking it would fail the read rather than answer it.
-pub(crate) fn tag_ranges<'a>(name: &str, criteria: &'a [String]) -> Vec<KeyRange<'a>> {
-    let is_geohash = name == "g";
-    let mut ranges = Vec::with_capacity(criteria.len());
-    for (index, criterion) in criteria.iter().enumerate() {
-        let mut head = Vec::with_capacity(name.len() + 1 + criterion.len());
-        head.extend_from_slice(name.as_bytes());
-        head.push(0);
-        let (lower, upper) = match criterion.strip_suffix('*').filter(|_| is_geohash) {
-            Some(prefix) => {
-                head.extend_from_slice(prefix.as_bytes());
-                if head.len() > MAX_KEY_LEN {
-                    continue;
-                }
-                let mut upper = head.clone();
-                upper.resize(MAX_KEY_LEN, 0xff);
-                (head, upper)
-            }
-            None => {
-                head.extend_from_slice(criterion.as_bytes());
-                head.push(0);
-                let mut upper = head.clone();
-                upper.extend(std::iter::repeat_n(0xff, 8 + EVENT_ID_LEN));
-                (head, upper)
-            }
-        };
-        if lower.len() <= MAX_KEY_LEN && upper.len() <= MAX_KEY_LEN {
-            ranges.push(KeyRange {
-                tag: Some((&criteria[..index], criterion)),
-                low: lower,
-                high: upper,
-            });
-        }
-    }
-    ranges
 }
 
 #[cfg(test)]
@@ -727,7 +487,7 @@ mod tests {
             created_at: 1_700_000_000,
             kind: 30_023,
             expires_at: Some(2_000_000_000),
-            pubkey: Pubkey::from_byte_array([7; 32]),
+            pubkey: [7; 32],
         };
         let mut value = vec![ROW_FORMAT_VERSION];
         value.extend_from_slice(&header_bytes(&header));
@@ -860,6 +620,14 @@ mod tests {
             "the tag key is the tighter bound for the same value"
         );
         assert!(replaceable_key(&pubkey, 30_023, &[serde_json::Value::String(value)]).is_ok());
+    }
+
+    #[test]
+    fn existing_replaceable_pointers_keep_their_element_tags_and_lengths() {
+        let author = Pubkey::from_byte_array([7; 32]);
+        let parts = [serde_json::json!("abc"), serde_json::json!(1)];
+        let key = replaceable_key(&author, 1, &parts).unwrap();
+        assert_eq!(&key[36..], b"\x00\x00\x03abc\x01\x00\x011");
     }
 
     #[test]

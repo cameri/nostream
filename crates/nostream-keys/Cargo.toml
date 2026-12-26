@@ -1,0 +1,11 @@
+[package]
+name = "nostream-keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Order-preserving storage keys, index bounds and fixed event headers"
+
+[lints]
+workspace = true

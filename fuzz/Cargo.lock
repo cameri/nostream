@@ -982,6 +982,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nostream-keys"
+version = "0.1.0"
+
+[[package]]
 name = "nostream-relay"
 version = "0.1.0"
 dependencies = [
@@ -1009,6 +1013,7 @@ dependencies = [
  "heed",
  "nostream-config",
  "nostream-core",
+ "nostream-keys",
  "serde",
  "serde_json",
  "sqlx",
