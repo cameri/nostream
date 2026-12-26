@@ -75,12 +75,7 @@ export const ensureNginxBootstrap = async (): Promise<void> => {
 export const runStart = async (options: StartOptions, passthrough: string[]): Promise<number> => {
   ensureNotRoot()
 
-  const explicitPortFlag = process.argv.slice(2).some((arg) => arg === '--port' || arg.startsWith('--port='))
   const hasPort = typeof options.port === 'number' && Number.isFinite(options.port)
-  if (explicitPortFlag && !hasPort) {
-    throw new Error('Port must be a safe integer between 1 and 65535')
-  }
-
   if (hasPort) {
     if (!Number.isSafeInteger(options.port) || options.port < 1 || options.port > 65535) {
       throw new Error('Port must be a safe integer between 1 and 65535')

@@ -208,6 +208,23 @@ describe('cli integration (spawn)', function () {
     expect(result.stderr).to.include('Usage: nostream invite create')
   })
 
+  it('ignores a leading -- forwarded by pnpm run cli -- <command>', async () => {
+    const help = await runPnpmCli(['--', '--help'])
+
+    expect(help.code).to.equal(0)
+    expect(help.stdout).to.include('start [...args]')
+
+    const unknown = await runCli(['--', 'nope'])
+
+    expect(unknown.code).to.equal(2)
+    expect(unknown.stderr + unknown.stdout).to.include('Unknown command: nope')
+
+    const repeated = await runCli(['--', '--', 'nope'])
+
+    expect(repeated.code).to.equal(2)
+    expect(repeated.stderr + repeated.stdout).to.include('Unknown command: nope')
+  })
+
   it('returns usage exit code for unknown command', async () => {
     const result = await runCli(['nope'])
 
@@ -475,6 +492,11 @@ describe('cli integration (spawn)', function () {
 
     expect(result.code).to.equal(1)
     expect(result.stderr).to.include('Port must be a safe integer between 1 and 65535')
+
+    const missing = await runCli(['start', '--port'])
+
+    expect(missing.code).to.equal(1)
+    expect(missing.stderr).to.include('Port must be a safe integer between 1 and 65535')
   })
 
   it('invokes docker compose stack through start command using shims', async () => {
@@ -496,6 +518,22 @@ describe('cli integration (spawn)', function () {
     expect(logs).to.include('docker-compose.tor.yml')
     expect(logs).to.include('docker-compose.i2p.yml')
     expect(logs).to.include('up --build --remove-orphans')
+  })
+
+  it('forwards arguments after -- to docker compose', async () => {
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-passthrough-'))
+    const logPath = path.join(shimDir, 'docker.log')
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-passthrough-config-'))
+
+    createShimCommand(shimDir, 'docker', [`echo "$*" >> "${logPath}"`, 'exit 0'].join('\n'))
+
+    const start = await runCli(['start', '--', '--no-start'], {
+      PATH: `${shimDir}:${process.env.PATH}`,
+      NOSTR_CONFIG_DIR: configDir,
+    })
+
+    expect(start.code, start.stderr).to.equal(0)
+    expect(fs.readFileSync(logPath, 'utf-8')).to.include('up --build --remove-orphans --no-start')
   })
 
   describe('stop with the nginx overlay', () => {
