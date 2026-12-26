@@ -4,6 +4,10 @@
 //! an open id replaces the old one; an event read holds a reservation (counted against the
 //! per-connection cap) until it calls [`NegentropySessions::end_read`]; a live session has an
 //! idle timer that removes it and emits `NEG-ERR closed: negentropy session timed out`.
+//!
+//! Every ownership check and every reply publication run under the same state lock, so a
+//! stale worker, timer or handler cannot enqueue a frame for an id that a replacement, close
+//! or timeout has since claimed.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,64 +130,139 @@ impl NegentropySessions {
             .is_some_and(|entry| entry.token == token)
     }
 
-    /// Turns a reservation into a live session with an idle timer.
-    pub fn activate(
+    /// Turns a reservation into a live session and publishes its first `NEG-MSG` reply while
+    /// still holding the state lock.
+    ///
+    /// Returns `false` without sending when a replacement or close took the id first.
+    pub fn activate_and_publish(
         self: &Arc<Self>,
         subscription_id: &str,
         token: NegentropySessionToken,
         session: NegentropySession,
         idle_timeout_ms: u64,
+        sink: &FrameSink,
+        reply: &RelayMessage,
     ) -> bool {
-        let activity = {
-            let mut state = lock(&self.state);
-            if !state
-                .entries
-                .get(subscription_id)
-                .is_some_and(|entry| entry.token == token)
-            {
-                return false;
-            }
-
-            state.pending_reads.remove(&token);
-
-            let Some(entry) = state.entries.get_mut(subscription_id) else {
-                return false;
-            };
-            if let Some(timer) = entry.timer.take() {
-                timer.abort();
-            }
-            entry.session = Some(Arc::new(Mutex::new(session)));
-            entry.idle_timeout_ms = idle_timeout_ms;
-            entry.activity = entry.activity.wrapping_add(1);
-            entry.activity
-        };
-
-        let timer = self.start_timer(subscription_id, token, activity, idle_timeout_ms);
-        if let Some(timer) = timer {
-            let mut state = lock(&self.state);
-            match state.entries.get_mut(subscription_id) {
-                Some(entry)
-                    if entry.token == token
-                        && entry.activity == activity
-                        && entry.session.is_some() =>
-                {
-                    if let Some(old) = entry.timer.replace(timer) {
-                        old.abort();
-                    }
-                }
-                _ => timer.abort(),
-            }
+        let mut state = lock(&self.state);
+        let current = state
+            .entries
+            .get(subscription_id)
+            .is_some_and(|entry| entry.token == token);
+        if !current {
+            return false;
         }
 
+        state.pending_reads.remove(&token);
+
+        let Some(entry) = state.entries.get_mut(subscription_id) else {
+            return false;
+        };
+        if let Some(timer) = entry.timer.take() {
+            timer.abort();
+        }
+        entry.session = Some(Arc::new(Mutex::new(session)));
+        entry.idle_timeout_ms = idle_timeout_ms;
+        entry.activity = entry.activity.wrapping_add(1);
+        let activity = entry.activity;
+        entry.timer = self.start_timer(subscription_id, token, activity, idle_timeout_ms);
+
+        sink.send(reply);
         true
     }
 
+    /// Publishes `reply` only if `token` still owns a live session for `subscription_id`.
+    pub fn publish_if_current(
+        &self,
+        subscription_id: &str,
+        token: NegentropySessionToken,
+        sink: &FrameSink,
+        reply: &RelayMessage,
+    ) -> bool {
+        let state = lock(&self.state);
+        let current = state
+            .entries
+            .get(subscription_id)
+            .is_some_and(|entry| entry.token == token && entry.session.is_some());
+        if !current {
+            return false;
+        }
+
+        sink.send(reply);
+        true
+    }
+
+    /// Closes `subscription_id` and publishes a terminal `NEG-ERR` atomically, but only if
+    /// `token` still owns it. Returns `false` without sending when a newer owner took over.
+    pub fn fail_if_current(
+        &self,
+        subscription_id: &str,
+        token: NegentropySessionToken,
+        sink: &FrameSink,
+        reply: &RelayMessage,
+    ) -> bool {
+        let mut state = lock(&self.state);
+        if !state
+            .entries
+            .get(subscription_id)
+            .is_some_and(|entry| entry.token == token)
+        {
+            return false;
+        }
+
+        let Some(entry) = state.entries.remove(subscription_id) else {
+            return false;
+        };
+        if let Some(timer) = entry.timer {
+            timer.abort();
+        }
+
+        sink.send(reply);
+        true
+    }
+
+    /// Closes whatever holds `subscription_id` and publishes a rejection reply under the same
+    /// lock.
+    pub fn close_and_publish(&self, subscription_id: &str, sink: &FrameSink, reply: &RelayMessage) {
+        let mut state = lock(&self.state);
+        if let Some(entry) = state.entries.remove(subscription_id)
+            && let Some(timer) = entry.timer
+        {
+            timer.abort();
+        }
+
+        sink.send(reply);
+    }
+
     /// The live session for `subscription_id`, restarting its idle timer.
-    pub fn touch(self: &Arc<Self>, subscription_id: &str) -> Option<Arc<Mutex<NegentropySession>>> {
+    ///
+    /// A pending reservation has no live session: `NEG-MSG` closes that reservation and
+    /// returns `None`, so the in-flight `NEG-OPEN` read cannot activate it afterwards.
+    pub fn touch(
+        self: &Arc<Self>,
+        subscription_id: &str,
+    ) -> Option<(Arc<Mutex<NegentropySession>>, NegentropySessionToken)> {
         let (session, token, activity, timeout) = {
             let mut state = lock(&self.state);
+            let pending = state
+                .entries
+                .get(subscription_id)
+                .is_some_and(|entry| entry.session.is_none());
+            if pending {
+                if let Some(entry) = state.entries.remove(subscription_id)
+                    && let Some(timer) = entry.timer
+                {
+                    timer.abort();
+                }
+                return None;
+            }
+
+            let session = Arc::clone(
+                state
+                    .entries
+                    .get(subscription_id)
+                    .and_then(|entry| entry.session.as_ref())?,
+            );
             let entry = state.entries.get_mut(subscription_id)?;
-            let session = entry.session.as_ref()?.clone();
             let token = entry.token;
             entry.activity = entry.activity.wrapping_add(1);
             let activity = entry.activity;
@@ -210,7 +289,7 @@ impl NegentropySessions {
             }
         }
 
-        Some(session)
+        Some((session, token))
     }
 
     /// The live session for `subscription_id`, without restarting its timer.
@@ -219,20 +298,6 @@ impl NegentropySessions {
             .entries
             .get(subscription_id)
             .and_then(|entry| entry.session.clone())
-    }
-
-    /// Drops a reservation that never became a session; a no-op if it was replaced.
-    pub fn release(&self, subscription_id: &str, token: NegentropySessionToken) {
-        let mut state = lock(&self.state);
-        if state
-            .entries
-            .get(subscription_id)
-            .is_some_and(|entry| entry.token == token)
-            && let Some(entry) = state.entries.remove(subscription_id)
-            && let Some(timer) = entry.timer
-        {
-            timer.abort();
-        }
     }
 
     /// Closes `subscription_id`, if present.
@@ -293,18 +358,18 @@ impl NegentropySessions {
                 return;
             };
 
-            let sink = {
-                let mut state = lock(&sessions.state);
-                let current = state.entries.get(&id).is_some_and(|entry| {
-                    entry.token == token && entry.activity == activity && entry.session.is_some()
-                });
-                if !current {
-                    return;
-                }
-                // Drop the entry without aborting this timer task itself.
-                drop(state.entries.remove(&id));
-                lock(&sessions.sink).clone()
-            };
+            let sink = lock(&sessions.sink).clone();
+            let mut state = lock(&sessions.state);
+            let current = state.entries.get(&id).is_some_and(|entry| {
+                entry.token == token && entry.activity == activity && entry.session.is_some()
+            });
+            if !current {
+                return;
+            }
+
+            // Drop the entry without aborting this timer task itself, and publish the timeout
+            // while the lock still excludes a replacement or close.
+            drop(state.entries.remove(&id));
 
             if let Some(sink) = sink {
                 sink.send(&RelayMessage::NegErr(NegErrMessage {
@@ -316,5 +381,76 @@ impl NegentropySessions {
         });
 
         Some(handle.abort_handle())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use nostream_core::negentropy::storage_from_items;
+
+    use super::*;
+
+    fn session() -> NegentropySession {
+        let storage = storage_from_items([]).expect("empty storage");
+        let negentropy = Negentropy::owned(storage, 0).expect("valid frame limit");
+
+        NegentropySession {
+            negentropy,
+            filter: Filter::default(),
+        }
+    }
+
+    fn neg_err(message: &str) -> RelayMessage {
+        RelayMessage::NegErr(NegErrMessage {
+            subscription_id: "sync1".to_owned(),
+            message: message.to_owned(),
+            max_records: None,
+        })
+    }
+
+    #[test]
+    fn replies_for_a_replaced_session_are_not_published() {
+        let sessions = Arc::new(NegentropySessions::new());
+        let (sink, mut frames) = FrameSink::channel(4096, None);
+        let first = sessions.reserve("sync1", 3).expect("first reservation");
+        let second = sessions
+            .reserve("sync1", 3)
+            .expect("replacement reservation");
+        let stale = neg_err("closed: old");
+
+        assert!(!sessions.activate_and_publish("sync1", first, session(), 60_000, &sink, &stale,));
+        assert!(!sessions.fail_if_current("sync1", first, &sink, &stale));
+        assert!(sessions.is_current("sync1", second));
+        assert!(frames.try_recv().is_err(), "no stale reply was queued");
+
+        assert!(sessions.fail_if_current("sync1", second, &sink, &stale));
+        assert!(
+            frames.try_recv().is_ok(),
+            "the current owner's error is sent"
+        );
+    }
+
+    #[test]
+    fn a_neg_msg_before_the_open_read_finishes_closes_the_pending_reservation() {
+        let sessions = Arc::new(NegentropySessions::new());
+        let (sink, mut frames) = FrameSink::channel(4096, None);
+        let token = sessions.reserve("sync1", 3).expect("reservation");
+
+        assert!(sessions.touch("sync1").is_none());
+        assert!(!sessions.is_current("sync1", token));
+        assert!(!sessions.activate_and_publish(
+            "sync1",
+            token,
+            session(),
+            60_000,
+            &sink,
+            &neg_err("closed: old"),
+        ));
+        assert!(
+            frames.try_recv().is_err(),
+            "the pending read published nothing"
+        );
     }
 }

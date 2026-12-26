@@ -965,10 +965,23 @@ fn decode_refuses_invalid_nip77_frames() {
             r#"["NEG-OPEN","sub1",{},"00","x"]"#,
             "Array must contain at most 4 element(s)",
         ),
+        (
+            r#"["NEG-OPEN","",{},"00","x"]"#,
+            "Array must contain at most 4 element(s)",
+        ),
+        (
+            r#"["NEG-OPEN","",{},"zz"]"#,
+            "String must contain at least 1 character(s)",
+        ),
         (r#"["NEG-MSG","sub1"]"#, "Invalid input"),
+        (r#"["NEG-MSG",""]"#, "Invalid input"),
         (
             r#"["NEG-MSG","","00"]"#,
             "String must contain at least 1 character(s)",
+        ),
+        (
+            r#"["NEG-MSG","","00","x"]"#,
+            "Array must contain at most 3 element(s)",
         ),
         (
             r#"["NEG-MSG","sub1","not hex"]"#,
@@ -976,9 +989,14 @@ fn decode_refuses_invalid_nip77_frames() {
         ),
         (r#"["NEG-CLOSE"]"#, "Invalid input"),
         (
+            r#"["NEG-CLOSE","","x"]"#,
+            "Array must contain at most 2 element(s)",
+        ),
+        (
             r#"["NEG-CLOSE",""]"#,
             "String must contain at least 1 character(s)",
         ),
+        (r#"["NEG-CLOSE",42,"x"]"#, "Invalid input"),
         (r#"["NEG-ERR","sub1","blocked: no"]"#, "Invalid input"),
     ];
 

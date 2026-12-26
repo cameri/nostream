@@ -364,6 +364,63 @@ async fn a_live_neg_session_closes_when_nip42_expires() {
 }
 
 #[tokio::test]
+async fn a_restricted_neg_open_read_that_outlives_auth_is_refused_at_its_first_reply() {
+    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
+    settings.nip42 = Some(Nip42Settings {
+        auth_required: None,
+        session_expiry_seconds: Some(30),
+        restricted_reads: Some(Nip42RestrictedReads {
+            enabled: true,
+            kinds: None,
+        }),
+    });
+    let fixture = Fixture::new(settings);
+    let gate = fixture.events.gate_reads();
+    let server = start(fixture).await;
+    let (mut client, challenge) = server.connect().await;
+    let pubkey = client_pubkey();
+    let auth = auth_event(&CLIENT_SECRET, &challenge, NOW_SECS);
+    client.send(&json!(["AUTH", auth]).to_string()).await;
+    assert_eq!(
+        client.expect_frame().await,
+        format!(r#"["OK","{}",true,""]"#, auth.id)
+    );
+
+    client
+        .send(&neg_open_frame(
+            "sync1",
+            json!({"authors": [pubkey.to_string()]}),
+            &initial_message(),
+        ))
+        .await;
+    for _ in 0..100 {
+        if server.fixture.events.reads() == 1 {
+            break;
+        }
+
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        server.fixture.events.reads(),
+        1,
+        "the read reached the gate"
+    );
+
+    server.clock.advance(30_000);
+    gate.add_permits(1);
+
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["NEG-ERR","sync1","auth-required: authentication is required to sync these event kinds"]"#
+    );
+    client.send(&neg_msg_frame("sync1", &[0x61])).await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["NEG-ERR","sync1","closed: unknown negentropy subscription"]"#
+    );
+}
+
+#[tokio::test]
 async fn an_idle_neg_session_times_out_with_neg_err() {
     let server = start(Fixture::new(settings_with_nip77(Some(nip77(100, 3, 150))))).await;
     let (mut client, _challenge) = server.connect().await;

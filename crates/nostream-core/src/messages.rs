@@ -677,32 +677,40 @@ fn decode_request(items: &[Value], verb: &str) -> Result<(String, Vec<Filter>), 
 }
 
 /// `NEG-OPEN`: `["NEG-OPEN", <id>, <filter>, <hex>]` (`negOpenMessageSchema` in
-/// `src/schemas/message-schema.ts:61-66`). The record fields are validated before the
-/// tuple's upper length bound, matching the schema's error order for the elements the
-/// decoder can represent.
+/// `src/schemas/message-schema.ts:61-66`). Missing or wrong-typed fields abort the union as
+/// `Invalid input`; then the fixed tuple's upper length bound is reported; only then are the
+/// recorded field constraints answered, in element order.
 fn decode_neg_open(items: &[Value]) -> Result<NegOpenMessage, WireError> {
     let Some(Value::String(subscription_id)) = items.get(1) else {
         return Err(invalid("Invalid input"));
     };
-    validate_neg_subscription_id(subscription_id)?;
 
     let Some(filter_value) = items.get(2) else {
         return Err(invalid("Invalid input"));
     };
-    let filter = validate_filter_issues(filter_value).map_err(|failure| {
-        if failure.aborted {
-            invalid("Invalid input")
-        } else {
-            invalid(&failure.issues[0].message)
+    let filter = match validate_filter_issues(filter_value) {
+        Ok(filter) => Ok(filter),
+        Err(failure) if failure.aborted => return Err(invalid("Invalid input")),
+        Err(failure) => {
+            let message = failure
+                .issues
+                .into_iter()
+                .next()
+                .map(|issue| issue.message)
+                .unwrap_or_else(|| "Invalid input".to_owned());
+
+            Err(invalid(&message))
         }
-    })?;
+    };
 
     let Some(Value::String(hex_message)) = items.get(3) else {
         return Err(invalid("Invalid input"));
     };
-    let initial_message = decode_neg_hex(hex_message)?;
 
     exactly(items, 4)?;
+    validate_neg_subscription_id(subscription_id)?;
+    let filter = filter?;
+    let initial_message = decode_neg_hex(hex_message)?;
 
     Ok(NegOpenMessage {
         subscription_id: subscription_id.clone(),
@@ -711,19 +719,19 @@ fn decode_neg_open(items: &[Value]) -> Result<NegOpenMessage, WireError> {
     })
 }
 
-/// `NEG-MSG`: `["NEG-MSG", <id>, <hex>]` (`negMsgMessageSchema`).
+/// `NEG-MSG`: `["NEG-MSG", <id>, <hex>]` (`negMsgMessageSchema`): field aborts first, then
+/// the tuple's upper length bound, then the id and hex constraints.
 fn decode_neg_msg(items: &[Value]) -> Result<NegMsgMessage, WireError> {
     let Some(Value::String(subscription_id)) = items.get(1) else {
         return Err(invalid("Invalid input"));
     };
-    validate_neg_subscription_id(subscription_id)?;
-
     let Some(Value::String(hex_message)) = items.get(2) else {
         return Err(invalid("Invalid input"));
     };
-    let message = decode_neg_hex(hex_message)?;
 
     exactly(items, 3)?;
+    validate_neg_subscription_id(subscription_id)?;
+    let message = decode_neg_hex(hex_message)?;
 
     Ok(NegMsgMessage {
         subscription_id: subscription_id.clone(),
@@ -731,14 +739,15 @@ fn decode_neg_msg(items: &[Value]) -> Result<NegMsgMessage, WireError> {
     })
 }
 
-/// `NEG-CLOSE`: `["NEG-CLOSE", <id>]` (`negCloseMessageSchema`).
+/// `NEG-CLOSE`: `["NEG-CLOSE", <id>]` (`negCloseMessageSchema`): field aborts first, then
+/// the tuple's upper length bound, then the id constraint.
 fn decode_neg_close(items: &[Value]) -> Result<NegCloseMessage, WireError> {
     let Some(Value::String(subscription_id)) = items.get(1) else {
         return Err(invalid("Invalid input"));
     };
-    validate_neg_subscription_id(subscription_id)?;
 
     exactly(items, 2)?;
+    validate_neg_subscription_id(subscription_id)?;
 
     Ok(NegCloseMessage {
         subscription_id: subscription_id.clone(),

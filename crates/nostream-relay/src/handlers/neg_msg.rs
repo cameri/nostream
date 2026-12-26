@@ -3,7 +3,7 @@
 use nostream_core::messages::{NegMsgMessage, RelayMessage};
 use nostream_core::nip42;
 
-use crate::handlers::HandlerContext;
+use crate::handlers::{HandlerContext, neg_err_message};
 use crate::nip77::is_nip77_active;
 
 /// `handleMessage` (`:22-68`): answer one round of an open negentropy session.
@@ -13,16 +13,19 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
 
     if !is_nip77_active(&context.settings) {
         // Turned off while a session was open: end it instead of leaving it half-served.
-        sessions.close(&subscription_id);
-        context.send_neg_err(
+        sessions.close_and_publish(
             &subscription_id,
-            "blocked: NIP-77 is disabled by relay configuration",
-            None,
+            &context.sink,
+            &neg_err_message(
+                &subscription_id,
+                "blocked: NIP-77 is disabled by relay configuration",
+                None,
+            ),
         );
         return;
     }
 
-    let Some(session) = sessions.touch(&subscription_id) else {
+    let Some((session, token)) = sessions.touch(&subscription_id) else {
         context.send_neg_err(
             &subscription_id,
             "closed: unknown negentropy subscription",
@@ -44,11 +47,15 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
         &filter,
         &context.authenticated_pubkeys(),
     ) {
-        sessions.close(&subscription_id);
-        context.send_neg_err(
+        sessions.fail_if_current(
             &subscription_id,
-            "auth-required: authentication is required to sync these event kinds",
-            None,
+            token,
+            &context.sink,
+            &neg_err_message(
+                &subscription_id,
+                "auth-required: authentication is required to sync these event kinds",
+                None,
+            ),
         );
         return;
     }
@@ -62,23 +69,34 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
 
     match result {
         Ok(output) => {
-            context.sink.send(&RelayMessage::NegMsg(NegMsgMessage {
-                subscription_id,
-                message: output,
-            }));
+            // The session-state lock makes this publication atomic with replacement, close
+            // and idle-timeout transitions; a stale round is dropped rather than sent.
+            sessions.publish_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &RelayMessage::NegMsg(NegMsgMessage {
+                    subscription_id: subscription_id.clone(),
+                    message: output,
+                }),
+            );
         }
         Err(error) => {
             // NIP-77: after a NEG-ERR the subscription is closed.
-            sessions.close(&subscription_id);
             tracing::debug!(
                 error = %error,
                 subscription_id = %subscription_id,
                 "NEG-MSG sent a malformed negentropy message"
             );
-            context.send_neg_err(
+            sessions.fail_if_current(
                 &subscription_id,
-                "invalid: malformed negentropy message",
-                None,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "invalid: malformed negentropy message",
+                    None,
+                ),
             );
         }
     }

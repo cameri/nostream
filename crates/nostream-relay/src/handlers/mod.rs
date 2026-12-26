@@ -209,12 +209,22 @@ impl HandlerContext {
         message: &str,
         max_records: Option<u64>,
     ) {
-        self.sink.send(&RelayMessage::NegErr(NegErrMessage {
-            subscription_id: subscription_id.to_owned(),
-            message: message.to_owned(),
-            max_records,
-        }));
+        self.sink
+            .send(&neg_err_message(subscription_id, message, max_records));
     }
+}
+
+/// `["NEG-ERR", <id>, <message>, <maxRecords>?]` as one outgoing message.
+pub(crate) fn neg_err_message(
+    subscription_id: &str,
+    message: &str,
+    max_records: Option<u64>,
+) -> RelayMessage {
+    RelayMessage::NegErr(NegErrMessage {
+        subscription_id: subscription_id.to_owned(),
+        message: message.to_owned(),
+        max_records,
+    })
 }
 
 /// One socket's read-authorisation decision (`createReadAuthorizationGuard`).

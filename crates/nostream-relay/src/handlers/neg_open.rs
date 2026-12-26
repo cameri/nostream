@@ -5,13 +5,13 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use nostream_core::Filter;
 use nostream_core::filter::count_filter_values;
-use nostream_core::messages::{NegErrMessage, NegMsgMessage, NegOpenMessage, RelayMessage};
+use nostream_core::messages::{NegMsgMessage, NegOpenMessage, RelayMessage};
 use nostream_core::negentropy::{Negentropy, storage_from_items};
 use nostream_core::nip42;
-use nostream_storage::StorageError;
 use nostream_storage::repositories::ReconciliationItem;
 
-use crate::handlers::{HandlerContext, HandlerFuture};
+use crate::error::RelayError;
+use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
 use crate::negentropy_sessions::{NegentropySession, NegentropySessionToken, NegentropySessions};
 use crate::nip77::{
     NEGENTROPY_FRAME_SIZE_LIMIT, Nip77Limits, get_nip77_limits, is_nip77_active,
@@ -94,23 +94,41 @@ async fn process(
                 subscription_id = %subscription_id,
                 "NEG-OPEN failed to read reconciliation items"
             );
-            let current = sessions.is_current(&subscription_id, token);
-            if current {
-                sessions.release(&subscription_id, token);
-            }
             sessions.end_read(token);
-
-            if current {
-                send_error(
-                    &context,
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
                     &subscription_id,
                     "error: unable to process negentropy request",
                     None,
-                );
-            }
+                ),
+            );
             return;
         }
     };
+
+    // Recheck live restricted-read authority after the read: NIP-42 auth can expire while the
+    // worker is waiting on PostgreSQL, and the first reconciliation reply must not expose
+    // protected event ids once it has.
+    if !nip42::is_reconciliation_authorized(
+        &context.restricted_read_kinds(),
+        &filter,
+        &context.authenticated_pubkeys(),
+    ) {
+        sessions.fail_if_current(
+            &subscription_id,
+            token,
+            &context.sink,
+            &neg_err_message(
+                &subscription_id,
+                "auth-required: authentication is required to sync these event kinds",
+                None,
+            ),
+        );
+        return;
+    }
 
     // A replacement NEG-OPEN or NEG-CLOSE may have claimed the id during the read. Then the
     // newer owner is silent here: an error would tell the client to drop the newer session.
@@ -119,12 +137,15 @@ async fn process(
     }
 
     if u64::try_from(items.len()).unwrap_or(u64::MAX) > limits.max_events_per_session {
-        sessions.release(&subscription_id, token);
-        send_error(
-            &context,
+        sessions.fail_if_current(
             &subscription_id,
-            "blocked: this query is too big",
-            Some(limits.max_events_per_session),
+            token,
+            &context.sink,
+            &neg_err_message(
+                &subscription_id,
+                "blocked: this query is too big",
+                Some(limits.max_events_per_session),
+            ),
         );
         return;
     }
@@ -141,12 +162,15 @@ async fn process(
                 subscription_id = %subscription_id,
                 "NEG-OPEN could not build reconciliation storage"
             );
-            sessions.release(&subscription_id, token);
-            send_error(
-                &context,
+            sessions.fail_if_current(
                 &subscription_id,
-                "error: unable to process negentropy request",
-                None,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: unable to process negentropy request",
+                    None,
+                ),
             );
             return;
         }
@@ -161,12 +185,15 @@ async fn process(
                 subscription_id = %subscription_id,
                 "NEG-OPEN could not start negentropy"
             );
-            sessions.release(&subscription_id, token);
-            send_error(
-                &context,
+            sessions.fail_if_current(
                 &subscription_id,
-                "error: unable to process negentropy request",
-                None,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: unable to process negentropy request",
+                    None,
+                ),
             );
             return;
         }
@@ -175,30 +202,35 @@ async fn process(
     match negentropy.reconcile(&initial_message) {
         Ok(output) => {
             let session = NegentropySession { negentropy, filter };
-            if sessions.activate(
+            // Ownership check and reply publication share the session-state lock, so a
+            // replacement or close cannot interleave between them.
+            sessions.activate_and_publish(
                 &subscription_id,
                 token,
                 session,
                 limits.session_idle_timeout_ms,
-            ) {
-                context.sink.send(&RelayMessage::NegMsg(NegMsgMessage {
-                    subscription_id,
+                &context.sink,
+                &RelayMessage::NegMsg(NegMsgMessage {
+                    subscription_id: subscription_id.clone(),
                     message: output,
-                }));
-            }
+                }),
+            );
         }
         Err(error) => {
-            sessions.release(&subscription_id, token);
             tracing::debug!(
                 error = %error,
                 subscription_id = %subscription_id,
                 "NEG-OPEN sent a malformed negentropy message"
             );
-            send_error(
-                &context,
+            sessions.fail_if_current(
                 &subscription_id,
-                "invalid: malformed negentropy message",
-                None,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "invalid: malformed negentropy message",
+                    None,
+                ),
             );
         }
     }
@@ -208,7 +240,7 @@ async fn read_items(
     context: &HandlerContext,
     filter: &Filter,
     max_events: u64,
-) -> Result<Vec<ReconciliationItem>, StorageError> {
+) -> Result<Vec<ReconciliationItem>, RelayError> {
     let mut stream = context
         .stores
         .events
@@ -284,19 +316,9 @@ fn reject(
 ) {
     // NIP-77: after a NEG-ERR the subscription is closed, so a rejected NEG-OPEN also ends
     // any session the client already had under that id.
-    sessions.close(subscription_id);
-    send_error(context, subscription_id, reason, None);
-}
-
-fn send_error(
-    context: &HandlerContext,
-    subscription_id: &str,
-    reason: &str,
-    max_records: Option<u64>,
-) {
-    context.sink.send(&RelayMessage::NegErr(NegErrMessage {
-        subscription_id: subscription_id.to_owned(),
-        message: reason.to_owned(),
-        max_records,
-    }));
+    sessions.close_and_publish(
+        subscription_id,
+        &context.sink,
+        &neg_err_message(subscription_id, reason, None),
+    );
 }
