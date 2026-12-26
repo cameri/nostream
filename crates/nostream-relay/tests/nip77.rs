@@ -616,19 +616,27 @@ async fn draining_ends_open_neg_sessions_with_a_closed_neg_err() {
     .await;
     let (mut client, _challenge) = server.connect().await;
 
-    client
-        .send(&neg_open_frame(
-            "sync1",
-            json!({"kinds": [1]}),
-            &initial_message(),
-        ))
-        .await;
-    assert!(payload_of(&client.expect_frame().await).starts_with(&[0x61]));
+    // Open ids out of sorted order: drain notifications follow map insertion (open) order,
+    // as the capture's `getSessionIds()` does, not lexicographic order.
+    for id in ["z", "a"] {
+        client
+            .send(&neg_open_frame(
+                id,
+                json!({"kinds": [1]}),
+                &initial_message(),
+            ))
+            .await;
+        assert!(payload_of(&client.expect_frame().await).starts_with(&[0x61]));
+    }
 
     server.begin_draining();
     assert_eq!(
         client.expect_frame().await,
-        r#"["NEG-ERR","sync1","closed: relay shutting down"]"#
+        r#"["NEG-ERR","z","closed: relay shutting down"]"#
+    );
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["NEG-ERR","a","closed: relay shutting down"]"#
     );
 }
 

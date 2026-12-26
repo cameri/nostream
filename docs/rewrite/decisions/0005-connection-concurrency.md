@@ -232,16 +232,18 @@ in `0007-close-aborts-read.md`.
 
 ## Amended by #1671 — NIP-77 session publication and snapshot freshness
 
-The capture's NIP-77 handlers run in its single event loop and authorize only when `NEG-OPEN` is
-accepted. The Rust session table runs over spawned tasks on a multi-threaded runtime, so the
-deliberate parity deviations are recorded here for Gate 2:
+The capture's NIP-77 handlers run in its single event loop, authorize in `getRejection` at
+`NEG-OPEN` (`src/handlers/neg-open-message-handler.ts`), and recheck restricted-read authority
+on every `NEG-MSG` before reconciling (`src/handlers/neg-msg-message-handler.ts:36-42`). The
+Rust session table runs over spawned tasks on a multi-threaded runtime, so the deliberate
+parity deviations are recorded here for Gate 2:
 
-- **Live authorization at publication.** `NEG-OPEN` rechecks NIP-42 restricted-read authority
-  after its async PostgreSQL read, and both `NEG-OPEN` and `NEG-MSG` evaluate the authorization
-  callback under the session-state lock immediately before queuing the reply. The capture
-  checks only in `getRejection` (`src/handlers/neg-open-message-handler.ts`); without the
-  publication recheck an AUTH that expires while a worker builds/reconciles or between rounds
-  could leak event ids. This is stricter than the capture and does not change the wire frames.
+- **Live authorization at publication.** In addition to the capture's checks, Rust rechecks
+  NIP-42 restricted-read authority after `NEG-OPEN`'s async PostgreSQL read and evaluates the
+  authorization callback under the session-state lock immediately before queuing either the
+  `NEG-OPEN` or `NEG-MSG` reply. Without those publication-time checks an AUTH that expires
+  while a worker builds/reconciles, or between the capture's check and enqueue, could leak
+  event ids. This is stricter than the capture and does not change the wire frames.
 - **Pending reservation cancellation and expiry.** `NegentropySessions::touch` deletes a pending
   reservation when `NEG-MSG` arrives before its `NEG-OPEN` read finishes, unlike
   `src/utils/negentropy-sessions.ts::touch`, so the stale read cannot activate a cancelled

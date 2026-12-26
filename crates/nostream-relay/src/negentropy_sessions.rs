@@ -116,7 +116,19 @@ struct Entry {
 #[derive(Debug, Default)]
 struct State {
     entries: HashMap<String, Entry>,
+    /// Insertion order of `entries`, matching the capture's `Map` iteration order for both
+    /// session enumeration and drain notifications. Deleting a session removes it here;
+    /// re-reserving an id removes and pushes it at the end, as `Map.delete` + `Map.set` does.
+    order: Vec<String>,
     pending_reads: HashSet<NegentropySessionToken>,
+}
+
+fn remove_entry(state: &mut State, subscription_id: &str) -> Option<Entry> {
+    if let Some(position) = state.order.iter().position(|id| id == subscription_id) {
+        state.order.remove(position);
+    }
+
+    state.entries.remove(subscription_id)
 }
 
 /// The NIP-77 sessions of one connection.
@@ -161,7 +173,7 @@ impl NegentropySessions {
     pub fn reserve(&self, subscription_id: &str, max_limit: u64) -> Option<NegentropySessionToken> {
         let mut state = lock(&self.state);
 
-        if let Some(entry) = state.entries.remove(subscription_id)
+        if let Some(entry) = remove_entry(&mut state, subscription_id)
             && let Some(timer) = entry.timer
         {
             timer.abort();
@@ -183,6 +195,7 @@ impl NegentropySessions {
                 timer: None,
             },
         );
+        state.order.push(subscription_id.to_owned());
         state.pending_reads.insert(token);
 
         Some(token)
@@ -298,7 +311,7 @@ impl NegentropySessions {
             return false;
         }
 
-        let Some(entry) = state.entries.remove(subscription_id) else {
+        let Some(entry) = remove_entry(&mut state, subscription_id) else {
             return false;
         };
         if let Some(timer) = entry.timer {
@@ -313,7 +326,7 @@ impl NegentropySessions {
     /// lock.
     pub fn close_and_publish(&self, subscription_id: &str, sink: &FrameSink, reply: &RelayMessage) {
         let mut state = lock(&self.state);
-        if let Some(entry) = state.entries.remove(subscription_id)
+        if let Some(entry) = remove_entry(&mut state, subscription_id)
             && let Some(timer) = entry.timer
         {
             timer.abort();
@@ -337,7 +350,7 @@ impl NegentropySessions {
                 .get(subscription_id)
                 .is_some_and(|entry| entry.session.is_none());
             if pending {
-                if let Some(entry) = state.entries.remove(subscription_id)
+                if let Some(entry) = remove_entry(&mut state, subscription_id)
                     && let Some(timer) = entry.timer
                 {
                     timer.abort();
@@ -383,7 +396,8 @@ impl NegentropySessions {
 
     /// Closes `subscription_id`, if present.
     pub fn close(&self, subscription_id: &str) -> bool {
-        let Some(entry) = lock(&self.state).entries.remove(subscription_id) else {
+        let entry = remove_entry(&mut lock(&self.state), subscription_id);
+        let Some(entry) = entry else {
             return false;
         };
         if let Some(timer) = entry.timer {
@@ -397,6 +411,7 @@ impl NegentropySessions {
     pub fn close_all(&self) {
         let entries: Vec<Entry> = {
             let mut state = lock(&self.state);
+            state.order.clear();
             state.entries.drain().map(|(_, entry)| entry).collect()
         };
         for entry in entries {
@@ -406,16 +421,20 @@ impl NegentropySessions {
         }
     }
 
-    /// The ids of live sessions, in stable order.
+    /// The ids of live sessions, in map insertion (open) order.
     pub fn get_session_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = lock(&self.state)
-            .entries
+        let state = lock(&self.state);
+        state
+            .order
             .iter()
-            .filter(|(_, entry)| entry.session.is_some())
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.sort();
-        ids
+            .filter(|id| {
+                state
+                    .entries
+                    .get(*id)
+                    .is_some_and(|entry| entry.session.is_some())
+            })
+            .cloned()
+            .collect()
     }
 
     fn start_timer(
@@ -450,7 +469,7 @@ impl NegentropySessions {
 
             // Drop the entry without aborting this timer task itself, and publish the timeout
             // while the lock still excludes a replacement or close.
-            drop(state.entries.remove(&id));
+            drop(remove_entry(&mut state, &id));
 
             if let Some(sink) = sink {
                 sink.send(&RelayMessage::NegErr(NegErrMessage {
@@ -579,6 +598,63 @@ mod tests {
             sessions.publish_if_current("sync1", token, &FrameSink::closed(), &reply, || true,),
             PublishOutcome::Refused
         );
+    }
+
+    #[test]
+    fn session_ids_follow_open_order_and_replacement_moves_to_the_end() {
+        let sessions = Arc::new(NegentropySessions::new());
+        let (sink, _frames) = FrameSink::channel(4096, None);
+        for id in ["z", "a", "m"] {
+            let token = sessions.reserve(id, 5).expect("reservation");
+            assert_eq!(
+                sessions.activate_and_publish(
+                    id,
+                    token,
+                    session(),
+                    60_000,
+                    &sink,
+                    &neg_err("first"),
+                    || true,
+                ),
+                PublishOutcome::Published
+            );
+        }
+
+        assert_eq!(sessions.get_session_ids(), vec!["z", "a", "m"]);
+
+        let replacement = sessions.reserve("z", 5).expect("replacement reservation");
+        // The old live entry for z was replaced; the new pending entry is not in
+        // get_session_ids while its activation is not published.
+        assert_eq!(sessions.get_session_ids(), vec!["a", "m"]);
+
+        let b = sessions.reserve("b", 5).expect("reservation");
+        assert_eq!(
+            sessions.activate_and_publish(
+                "b",
+                b,
+                session(),
+                60_000,
+                &sink,
+                &neg_err("first"),
+                || true,
+            ),
+            PublishOutcome::Published
+        );
+        assert_eq!(sessions.get_session_ids(), vec!["a", "m", "b"]);
+
+        assert_eq!(
+            sessions.activate_and_publish(
+                "z",
+                replacement,
+                session(),
+                60_000,
+                &sink,
+                &neg_err("first"),
+                || true,
+            ),
+            PublishOutcome::Published
+        );
+        assert_eq!(sessions.get_session_ids(), vec!["a", "m", "z", "b"]);
     }
 
     #[test]
