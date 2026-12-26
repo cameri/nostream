@@ -6,13 +6,14 @@ use futures_util::StreamExt;
 use nostream_core::Filter;
 use nostream_core::filter::count_filter_values;
 use nostream_core::messages::{NegMsgMessage, NegOpenMessage, RelayMessage};
-use nostream_core::negentropy::{Negentropy, storage_from_items};
 use nostream_core::nip42;
 use nostream_storage::repositories::ReconciliationItem;
 
 use crate::error::RelayError;
 use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
-use crate::negentropy_sessions::{NegentropySession, NegentropySessionToken, NegentropySessions};
+use crate::negentropy_sessions::{
+    NegentropySession, NegentropySessionToken, NegentropySessions, PublishOutcome,
+};
 use crate::nip77::{
     NEGENTROPY_FRAME_SIZE_LIMIT, Nip77Limits, get_nip77_limits, is_nip77_active,
     subscription_limits,
@@ -150,40 +151,20 @@ async fn process(
         return;
     }
 
-    let storage = match storage_from_items(
-        items
-            .into_iter()
-            .map(|item| (item.created_at, item.event_id)),
-    ) {
-        Ok(storage) => storage,
-        Err(error) => {
-            tracing::debug!(
-                error = %error,
-                subscription_id = %subscription_id,
-                "NEG-OPEN could not build reconciliation storage"
-            );
-            sessions.fail_if_current(
-                &subscription_id,
-                token,
-                &context.sink,
-                &neg_err_message(
-                    &subscription_id,
-                    "error: unable to process negentropy request",
-                    None,
-                ),
-            );
-            return;
-        }
-    };
-
+    let now = context.now_secs();
+    let live_items: Vec<ReconciliationItem> = items
+        .into_iter()
+        .filter(|item| item.expires_at.is_none_or(|expires_at| expires_at > now))
+        .collect();
+    let auth_filter = filter.clone();
     let frame_size_limit = u64::try_from(NEGENTROPY_FRAME_SIZE_LIMIT).unwrap_or(u64::MAX);
-    let mut negentropy = match Negentropy::owned(storage, frame_size_limit) {
-        Ok(negentropy) => negentropy,
+    let mut session = match NegentropySession::new(filter, live_items, frame_size_limit) {
+        Ok(session) => session,
         Err(error) => {
             tracing::debug!(
                 error = %error,
                 subscription_id = %subscription_id,
-                "NEG-OPEN could not start negentropy"
+                "NEG-OPEN could not build reconciliation snapshot"
             );
             sessions.fail_if_current(
                 &subscription_id,
@@ -199,12 +180,12 @@ async fn process(
         }
     };
 
-    match negentropy.reconcile(&initial_message) {
+    match session.reconcile(&initial_message, now) {
         Ok(output) => {
-            let session = NegentropySession { negentropy, filter };
-            // Ownership check and reply publication share the session-state lock, so a
-            // replacement or close cannot interleave between them.
-            sessions.activate_and_publish(
+            // Ownership, live authorization and reply publication all share the
+            // session-state lock, so neither a replacement nor an expired AUTH can
+            // interleave between the decision and the queued frame.
+            let outcome = sessions.activate_and_publish(
                 &subscription_id,
                 token,
                 session,
@@ -214,7 +195,26 @@ async fn process(
                     subscription_id: subscription_id.clone(),
                     message: output,
                 }),
+                || {
+                    nip42::is_reconciliation_authorized(
+                        &context.restricted_read_kinds(),
+                        &auth_filter,
+                        &context.authenticated_pubkeys(),
+                    )
+                },
             );
+            if outcome == PublishOutcome::Unauthorized {
+                sessions.fail_if_current(
+                    &subscription_id,
+                    token,
+                    &context.sink,
+                    &neg_err_message(
+                        &subscription_id,
+                        "auth-required: authentication is required to sync these event kinds",
+                        None,
+                    ),
+                );
+            }
         }
         Err(error) => {
             tracing::debug!(

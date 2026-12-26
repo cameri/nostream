@@ -833,34 +833,40 @@ impl EventRepository for InMemoryEventRepository {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
 
             let stripped = if empty_tag_index && has_empty_tag_criterion(filter) {
-                match without_empty_tag_criteria(filter) {
-                    Some(stripped) => Some(stripped),
-                    None => {
-                        return Ok(Box::pin(stream::empty()) as QueryStream<'a, ReconciliationItem>);
-                    }
-                }
+                Some(without_empty_tag_criteria(filter))
             } else {
                 None
             };
-            let filter = stripped.as_ref().unwrap_or(filter);
-            let records = self
-                .records
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            let now = chrono::Utc::now().timestamp();
-            let mut items: Vec<ReconciliationItem> = records
-                .into_iter()
-                .filter(|record| {
-                    record.deleted_at.is_none()
-                        && record.expires_at.is_none_or(|expires_at| expires_at > now)
-                        && filter.matches(&record.event)
-                })
-                .map(|record| ReconciliationItem {
-                    created_at: record.event.created_at,
-                    event_id: record.event.id,
-                })
-                .collect();
+            let mut items: Vec<ReconciliationItem> = match &stripped {
+                // The stripped filter has no criterion left, so it selects no rows, but the
+                // configured read gate below still applies as it does to every read.
+                Some(None) => Vec::new(),
+                _ => {
+                    let filter = match &stripped {
+                        Some(Some(stripped)) => stripped,
+                        _ => filter,
+                    };
+                    let records = self
+                        .records
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
+                    let now = chrono::Utc::now().timestamp();
+                    records
+                        .into_iter()
+                        .filter(|record| {
+                            record.deleted_at.is_none()
+                                && record.expires_at.is_none_or(|expires_at| expires_at > now)
+                                && filter.matches(&record.event)
+                        })
+                        .map(|record| ReconciliationItem {
+                            created_at: record.event.created_at,
+                            event_id: record.event.id,
+                            expires_at: record.expires_at,
+                        })
+                        .collect()
+                }
+            };
             items.sort_by(|left, right| {
                 left.created_at
                     .cmp(&right.created_at)
@@ -958,6 +964,7 @@ impl EventRepository for InMemoryEventRepository {
                 .map(|record| ReconciliationItem {
                     created_at: record.event.created_at,
                     event_id: record.event.id,
+                    expires_at: record.expires_at,
                 }))
         })
     }
@@ -2399,7 +2406,12 @@ mod tests {
         let author = Pubkey::from_byte_array([8; 32]);
 
         let mut ids = Vec::new();
-        for (byte, expires_at) in [(1, Some(now)), (2, Some(now + 60)), (3, None)] {
+        for (byte, expires_at, deleted) in [
+            (1, Some(now), false),
+            (2, Some(now + 60), false),
+            (3, None, false),
+            (4, None, true),
+        ] {
             let event = Event {
                 id: EventId::from_byte_array([byte; 32]),
                 pubkey: author,
@@ -2412,6 +2424,9 @@ mod tests {
             ids.push(event.id);
             let mut record = EventRecord::from_event(&event);
             record.expires_at = expires_at;
+            if deleted {
+                record.deleted_at = Some(chrono::Utc::now());
+            }
             events.create(&record).await.unwrap();
         }
 
@@ -2423,8 +2438,12 @@ mod tests {
         }
 
         assert_eq!(
-            items.iter().map(|item| item.event_id).collect::<Vec<_>>(),
-            vec![ids[1], ids[2]]
+            items
+                .iter()
+                .map(|item| (item.event_id, item.expires_at))
+                .collect::<Vec<_>>(),
+            vec![(ids[1], Some(now + 60)), (ids[2], None)],
+            "the expired-boundary and soft-deleted rows are excluded and live expiry is carried"
         );
     }
 }

@@ -393,18 +393,18 @@ async fn a_restricted_neg_open_read_that_outlives_auth_is_refused_at_its_first_r
             &initial_message(),
         ))
         .await;
-    for _ in 0..100 {
-        if server.fixture.events.reads() == 1 {
-            break;
-        }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if server.fixture.events.reads() == 1 {
+                break;
+            }
 
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(
-        server.fixture.events.reads(),
-        1,
-        "the read reached the gate"
-    );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the read reached the gate");
+    assert_eq!(server.fixture.events.reads(), 1);
 
     server.clock.advance(30_000);
     gate.add_permits(1);

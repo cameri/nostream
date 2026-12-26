@@ -4,6 +4,7 @@ use nostream_core::messages::{NegMsgMessage, RelayMessage};
 use nostream_core::nip42;
 
 use crate::handlers::{HandlerContext, neg_err_message};
+use crate::negentropy_sessions::PublishOutcome;
 use crate::nip77::is_nip77_active;
 
 /// `handleMessage` (`:22-68`): answer one round of an open negentropy session.
@@ -64,14 +65,15 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
         let mut session = session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        session.negentropy.reconcile(&message.message)
+        session.reconcile(&message.message, context.now_secs())
     };
 
     match result {
         Ok(output) => {
-            // The session-state lock makes this publication atomic with replacement, close
-            // and idle-timeout transitions; a stale round is dropped rather than sent.
-            sessions.publish_if_current(
+            // The session-state lock makes this publication atomic with replacement, close,
+            // idle-timeout and live-auth transitions; a stale or unauthorized round is
+            // dropped rather than sent.
+            let outcome = sessions.publish_if_current(
                 &subscription_id,
                 token,
                 &context.sink,
@@ -79,7 +81,26 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
                     subscription_id: subscription_id.clone(),
                     message: output,
                 }),
+                || {
+                    nip42::is_reconciliation_authorized(
+                        &context.restricted_read_kinds(),
+                        &filter,
+                        &context.authenticated_pubkeys(),
+                    )
+                },
             );
+            if outcome == PublishOutcome::Unauthorized {
+                sessions.fail_if_current(
+                    &subscription_id,
+                    token,
+                    &context.sink,
+                    &neg_err_message(
+                        &subscription_id,
+                        "auth-required: authentication is required to sync these event kinds",
+                        None,
+                    ),
+                );
+            }
         }
         Err(error) => {
             // NIP-77: after a NEG-ERR the subscription is closed.

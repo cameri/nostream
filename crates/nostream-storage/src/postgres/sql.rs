@@ -185,7 +185,7 @@ pub(crate) fn find_reconciliation_items(
     now: i64,
 ) -> Result<EventQuery, StorageError> {
     let mut builder = Builder::default();
-    builder.push("SELECT events.event_created_at, events.event_id FROM events WHERE 1 = 1");
+    builder.push("SELECT events.event_created_at, events.event_id, events.expires_at FROM events WHERE 1 = 1");
     push_conditions(&mut builder, filter, gates)?;
     push_live_only(&mut builder, now);
     builder.push(" ORDER BY event_created_at ASC, event_id ASC");
