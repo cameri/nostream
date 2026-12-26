@@ -35,8 +35,8 @@ export const createWebApp = (): Express => {
           'https://unpkg.com/',
           'https://cdnjs.cloudflare.com/ajax/libs/',
         ],
-        'style-src': ["'self'", 'https://cdn.jsdelivr.net/npm/'],
-        'font-src': ["'self'", 'https://cdn.jsdelivr.net/npm/'],
+        'style-src': ["'self'"],
+        'font-src': ["'self'"],
       }
 
       const csp = Object.entries(directives)
