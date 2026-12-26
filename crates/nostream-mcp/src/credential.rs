@@ -318,13 +318,36 @@ fn checked(metadata: &std::fs::Metadata, location: &str) -> Result<(), McpError>
 ///
 /// `std` exposes no `geteuid` and the workspace denies `unsafe_code`, so `/proc` is the std-only
 /// source of the fact — the descriptor form already reads `/proc/self/fd`. The fields are real,
-/// effective, saved and filesystem, so the third is the effective uid. `None` means `/proc` could
-/// not answer, and then the mode check is what stands, as it does for the migration target's owner
-/// check.
+/// effective, saved and filesystem, so the second after stripping `Uid:` is the effective uid.
+/// The status is read as bytes because Linux's `Name:` field can carry non-UTF-8 bytes; reading
+/// it as a string would fail and skip the ownership check entirely. `None` means `/proc` could
+/// not answer or the `Uid:` line was malformed, and then the mode check is what stands, as it
+/// does for the migration target's owner check.
 fn effective_uid() -> Option<u32> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|line| line.starts_with("Uid:"))?;
-    line.split_whitespace().nth(2)?.parse().ok()
+    let status = std::fs::read("/proc/self/status").ok()?;
+    parse_effective_uid(&status)
+}
+
+/// Parses the effective uid from the four-column `Uid:` line of `/proc/self/status`.
+fn parse_effective_uid(status: &[u8]) -> Option<u32> {
+    let line = status
+        .split(|&byte| byte == b'\n')
+        .find(|line| {
+            line.strip_prefix(b"Uid:")
+                .is_some_and(|rest| rest.first().is_some_and(u8::is_ascii_whitespace))
+        })?;
+    let rest = line.strip_prefix(b"Uid:")?;
+    let mut fields = rest
+        .split(u8::is_ascii_whitespace)
+        .filter(|part| !part.is_empty());
+    let mut parsed = [0u32; 4];
+    for slot in &mut parsed {
+        *slot = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+    }
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(parsed[1])
 }
 
 fn not_regular(location: &str) -> McpError {
@@ -427,6 +450,14 @@ mod tests {
             read_file(&path).expect("the owner's document"),
             Scopes::writing()
         );
+    }
+
+    /// Linux's `Name:` field is arbitrary bytes, so a status containing non-UTF-8 bytes must
+    /// still yield the effective uid; otherwise the ownership check would be skipped.
+    #[test]
+    fn the_effective_uid_parser_reads_status_with_a_non_utf8_name() {
+        let status = b"Name:\t\xff\xfeproc\nUid:\t1000\t1002\t1002\t1002\n";
+        assert_eq!(parse_effective_uid(status), Some(1002));
     }
 
     /// A document another user owns is refused before its text is read: the mode says who may read
