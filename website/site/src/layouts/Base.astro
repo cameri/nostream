@@ -55,6 +55,7 @@ const isCard = ogImage.endsWith('/social-card.png')
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImageUrl} />
     <meta name="twitter:image:alt" content={ogImageAlt} />
+    <slot name="head" />
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
@@ -65,6 +66,11 @@ const isCard = ogImage.endsWith('/social-card.png')
     <Footer />
 
     <script>
+      const whenIdle = (work: () => void) => {
+        if ('requestIdleCallback' in window) window.requestIdleCallback(work, { timeout: 1500 })
+        else setTimeout(work, 0)
+      }
+
       document.documentElement.classList.add('reveal-ready')
 
       const io = new IntersectionObserver(
@@ -80,23 +86,6 @@ const isCard = ogImage.endsWith('/social-card.png')
       )
       document.querySelectorAll('.reveal').forEach((el) => io.observe(el))
 
-      // Play film clips only while visible; respect reduced motion.
-      const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      const vio = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            const video = entry.target as HTMLVideoElement
-            if (entry.isIntersecting && !reduce) {
-              video.play().catch(() => {})
-            } else {
-              video.pause()
-            }
-          }
-        },
-        { threshold: 0.25 },
-      )
-      document.querySelectorAll<HTMLVideoElement>('video[data-autoplay]').forEach((v) => vio.observe(v))
-
       document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) => {
         button.addEventListener('click', async () => {
           await navigator.clipboard.writeText(button.dataset.copy ?? '')
@@ -105,9 +94,40 @@ const isCard = ogImage.endsWith('/social-card.png')
           setTimeout(() => (button.textContent = label), 1400)
         })
       })
+
+      whenIdle(() => {
+        // Play film clips only while visible; respect reduced motion.
+        const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        const vio = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              const video = entry.target as HTMLVideoElement
+              if (entry.isIntersecting && !reduce) {
+                video.play().catch(() => {})
+              } else {
+                video.pause()
+              }
+            }
+          },
+          { threshold: 0.25 },
+        )
+        document.querySelectorAll<HTMLVideoElement>('video[data-autoplay]').forEach((v) => vio.observe(v))
+      })
     </script>
     <script>
-      import '../scripts/spark-field.ts'
+      const loadSparks = () => {
+        import('../scripts/spark-field.ts').catch(() => {})
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => {
+          if ('requestIdleCallback' in window) window.requestIdleCallback(loadSparks, { timeout: 2000 })
+          else setTimeout(loadSparks, 0)
+        })
+      } else if ('requestIdleCallback' in window) {
+        window.requestIdleCallback(loadSparks, { timeout: 2000 })
+      } else {
+        setTimeout(loadSparks, 0)
+      }
     </script>
 
     <style>

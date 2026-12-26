@@ -20,6 +20,7 @@ describe('ContactListEventStrategy', () => {
     id: 'event-id',
     pubkey: 'author-pubkey',
     kind: 3,
+    created_at: 100,
     tags: [
       ['p', 'followed-1'],
       ['p', 'followed-2'],
@@ -34,7 +35,7 @@ describe('ContactListEventStrategy', () => {
   let webSocketEmitStub: Sinon.SinonStub
   let eventRepositoryUpsertStub: Sinon.SinonStub
   let eventRepositoryIsEventBannedStub: Sinon.SinonStub
-  let eventRepositoryIsEventStoredStub: Sinon.SinonStub
+  let eventRepositoryFindStoredReplaceableStub: Sinon.SinonStub
   let updateFollowListStub: Sinon.SinonStub
 
   let strategy: IEventStrategy<Event, Promise<void>>
@@ -51,11 +52,14 @@ describe('ContactListEventStrategy', () => {
 
     eventRepositoryUpsertStub = sandbox.stub()
     eventRepositoryIsEventBannedStub = sandbox.stub().resolves(false)
-    eventRepositoryIsEventStoredStub = sandbox.stub().resolves(true)
+    // A newer contact list of the same author holds the slot.
+    eventRepositoryFindStoredReplaceableStub = sandbox
+      .stub()
+      .resolves([{ event_created_at: 200, event_id: Buffer.from('cc', 'hex') }])
     eventRepository = {
       upsert: eventRepositoryUpsertStub,
       isEventBanned: eventRepositoryIsEventBannedStub,
-      isEventStored: eventRepositoryIsEventStoredStub,
+      findStoredReplaceable: eventRepositoryFindStoredReplaceableStub,
     } as any
 
     updateFollowListStub = sandbox.stub()
@@ -133,13 +137,12 @@ describe('ContactListEventStrategy', () => {
       expect(updateFollowListStub).not.to.have.been.called
     })
 
-    it('still acknowledges a superseded contact list, which a newer stored list keeps out of the table', async () => {
+    it('acknowledges a superseded contact list as a duplicate, as a newer stored list keeps it out of the table', async () => {
       eventRepositoryUpsertStub.resolves(0)
-      eventRepositoryIsEventStoredStub.resolves(false)
 
       await strategy.execute(event)
 
-      expect(eventRepositoryIsEventStoredStub).not.to.have.been.called
+      expect(eventRepositoryFindStoredReplaceableStub).to.have.been.calledOnceWithExactly('author-pubkey', 3)
       expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
         MessageType.OK,
         'event-id',
@@ -147,6 +150,49 @@ describe('ContactListEventStrategy', () => {
         'duplicate:',
       ])
       expect(updateFollowListStub).not.to.have.been.called
+    })
+
+    it('acknowledges the stored list itself as a duplicate when the ids are equal', async () => {
+      eventRepositoryUpsertStub.resolves(0)
+      eventRepositoryFindStoredReplaceableStub.resolves([{ event_created_at: 100, event_id: Buffer.from('aa', 'hex') }])
+
+      await strategy.execute({ ...event, id: 'aa' })
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'aa',
+        true,
+        'duplicate:',
+      ])
+    })
+
+    it('refuses a contact list whose ban was lifted before the check, when no newer list is stored', async () => {
+      eventRepositoryUpsertStub.resolves(0)
+      eventRepositoryFindStoredReplaceableStub.resolves([])
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'event-id',
+        false,
+        'error: unable to store event',
+      ])
+      expect(updateFollowListStub).not.to.have.been.called
+    })
+
+    it('refuses a refused insert when the stored list is older than the submitted one', async () => {
+      eventRepositoryUpsertStub.resolves(0)
+      eventRepositoryFindStoredReplaceableStub.resolves([{ event_created_at: 50, event_id: Buffer.from('cc', 'hex') }])
+
+      await strategy.execute(event)
+
+      expect(webSocketEmitStub).to.have.been.calledOnceWithExactly(WebSocketAdapterEvent.Message, [
+        MessageType.OK,
+        'event-id',
+        false,
+        'error: unable to store event',
+      ])
     })
 
     it('does not fail the event when the wot graph update fails', async () => {

@@ -55,8 +55,9 @@ The following environment variables can be set:
 | REDIS_PORT                       | Redis Port                       | 6379                   |
 | REDIS_USER                       | Redis User                       | default                |
 | REDIS_PASSWORD                   | Redis Password                   | nostr_ts_relay         |
+| REDIS_KEY_PREFIX                 | Prefix for every Redis key the relay uses, written as is (include a separator, e.g. `relay-a:`), so relays can share one Redis and an ACL can limit each to its keys. See [docs/REDIS.md](docs/REDIS.md#sharing-one-redis-between-relays) | (none) |
 | RELAY_BROADCAST_FANOUT           | Publish accepted events to a Redis stream so multiple relay containers share live fan-out (`true`/`false`) | `false` |
-| RELAY_BROADCAST_STREAM_KEY       | Redis stream key used when `RELAY_BROADCAST_FANOUT` is enabled | `nostream:relay:broadcast` |
+| RELAY_BROADCAST_STREAM_KEY       | Redis stream key used when `RELAY_BROADCAST_FANOUT` is enabled (after `REDIS_KEY_PREFIX`, when set) | `nostream:relay:broadcast` |
 | RELAY_BROADCAST_STREAM_MAXLEN    | Approximate max entries retained on the broadcast Redis stream (`XADD` trim). Dominant Redis memory use when fan-out is enabled. | `50000` |
 | RELAY_INSTANCE_ID                | Optional stable id for this relay instance (defaults to hostname and pid) | |
 | PROMETHEUS_URL                   | Prometheus base URL for admin metrics queries | http://127.0.0.1:9090 |

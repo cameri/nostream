@@ -2,6 +2,7 @@ import chai from 'chai'
 
 import { WebSocketServerAdapterEvent } from '../../../src/constants/adapter'
 import {
+  getRelayBroadcastStreamKey,
   getRelayBroadcastStreamMaxLen,
   isRelayBroadcastMessage,
 } from '../../../src/utils/relay-broadcast-message'
@@ -27,5 +28,38 @@ describe('relay-broadcast-message', () => {
     if (previous !== undefined) {
       process.env.RELAY_BROADCAST_STREAM_MAXLEN = previous
     }
+  })
+
+  describe('getRelayBroadcastStreamKey', () => {
+    const saved: Record<string, string | undefined> = {}
+
+    beforeEach(() => {
+      for (const name of ['RELAY_BROADCAST_STREAM_KEY', 'REDIS_KEY_PREFIX']) {
+        saved[name] = process.env[name]
+        delete process.env[name]
+      }
+    })
+
+    afterEach(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) {
+          delete process.env[name]
+        } else {
+          process.env[name] = value
+        }
+      }
+    })
+
+    it('defaults to nostream:relay:broadcast', () => {
+      expect(getRelayBroadcastStreamKey()).to.equal('nostream:relay:broadcast')
+    })
+
+    it('puts REDIS_KEY_PREFIX in front of the default and of RELAY_BROADCAST_STREAM_KEY', () => {
+      process.env.REDIS_KEY_PREFIX = 'relay-a:'
+      expect(getRelayBroadcastStreamKey()).to.equal('relay-a:nostream:relay:broadcast')
+
+      process.env.RELAY_BROADCAST_STREAM_KEY = 'fanout'
+      expect(getRelayBroadcastStreamKey()).to.equal('relay-a:fanout')
+    })
   })
 })

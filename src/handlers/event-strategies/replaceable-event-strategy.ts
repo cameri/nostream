@@ -5,6 +5,7 @@ import { IEventRepository } from '../../@types/repositories'
 import { IEventStrategy } from '../../@types/message-handlers'
 import { IWebSocketAdapter } from '../../@types/adapters'
 import { WebSocketAdapterEvent } from '../../constants/adapter'
+import { getUnwrittenReplaceableRejection } from '../../utils/unwritten-event-rejection'
 
 const logger = createLogger('replaceable-event-strategy')
 
@@ -18,7 +19,19 @@ export class ReplaceableEventStrategy implements IEventStrategy<Event, Promise<v
     logger('received replaceable event: %o', event)
     try {
       const count = await this.eventRepository.upsert(event)
-      this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, true, count ? '' : 'duplicate:'))
+      if (!count) {
+        // `upsert` writes nothing for a newer stored event, which is a duplicate, and for a refused insert, which is not.
+        const rejection = await getUnwrittenReplaceableRejection(this.eventRepository, event)
+        if (rejection) {
+          this.webSocket.emit(WebSocketAdapterEvent.Message, createEventCommandResult(event.id, false, rejection))
+          return
+        }
+      }
+
+      this.webSocket.emit(
+        WebSocketAdapterEvent.Message,
+        createEventCommandResult(event.id, true, count ? '' : 'duplicate:'),
+      )
       if (count) {
         this.webSocket.emit(WebSocketAdapterEvent.Broadcast, event)
       }
