@@ -1,5 +1,9 @@
-//! Byte encodings shared by the storage backends and migration. Keep this crate
-//! dependency-free so Kani checks the same code the relay uses.
+//! Storage keys, index ranges and fixed event headers shared by the relay and migration.
+//!
+//! `nostream-storage` converts Nostr public keys and kinds to `[u8; 32]` and `i32`.
+//! For replaceable keys it passes strings verbatim as [`DedupPart::Text`] and
+//! serializes other values with `serde_json` before passing them as [`DedupPart::Json`].
+//! This keeps the codecs dependency-free so Kani checks the same code the relay uses.
 
 #[cfg(kani)]
 mod proofs;

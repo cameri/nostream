@@ -57,6 +57,22 @@ fn arbitrary_headers_decode() {
     assert_eq!(header_bytes(&header), bytes);
 }
 
+/// Every truncation, a complete header and up to two trailing body bytes.
+/// Unwind 33 covers the pubkey comparison plus exit. Slicing unchecked
+/// panics on short input, while requiring an exact length rejects a body.
+#[kani::proof]
+#[kani::unwind(33)]
+fn event_header_bounds() {
+    let bytes: [u8; EVENT_HEADER_LEN + 2] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let decoded = event_header(&bytes[..len]);
+    assert_eq!(decoded.is_some(), len >= EVENT_HEADER_LEN);
+    if len > EVENT_HEADER_LEN {
+        assert_eq!(decoded, event_header(&bytes[..EVENT_HEADER_LEN]));
+    }
+}
+
 /// Up to seven arbitrary bytes. Each iteration consumes one complete
 /// pair, independently of earlier pairs. Unwind five covers three pairs
 /// plus exit. Using `chunks(2)` instead reads past odd input.

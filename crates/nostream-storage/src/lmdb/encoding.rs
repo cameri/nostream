@@ -1,6 +1,6 @@
-//! Key and value codecs for the LMDB store: the format byte, the fixed event header, the
-//! big-endian key layout, timestamp truncation and the hex/tag ranges the event queries seek
-//! with. `docs/rewrite/decisions/0011-lmdb-backend.md` records why each shape was chosen.
+//! LMDB row versions, composite keys and conversions between Nostr types and the
+//! byte codecs in `nostream-keys`. This module serializes non-string deduplication
+//! values and maps codec errors to [`StorageError`]. See ADR 0011 for the layout.
 
 use std::ops::Bound;
 
