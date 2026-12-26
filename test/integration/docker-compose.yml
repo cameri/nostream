@@ -32,6 +32,9 @@ services:
       - ../../test/integration/settings.yaml:/code/settings.yaml
       - ../../tsconfig.json:/code/tsconfig.json
       - caddy-data:/caddy-data:ro
+    # NIP-05 refuses 10.0.0.0/8, so this name has to resolve into it.
+    extra_hosts:
+      - blocked.test:10.0.0.5
     working_dir: /code
     depends_on:
       cache-test:
@@ -109,6 +112,8 @@ services:
         aliases:
           - nip05.test
           - other.test
+          # Has no certificate of its own, so Caddy answers it with the one for nip05.test.
+          - wrong-cert.test
     depends_on:
       wiremock:
         condition: service_healthy

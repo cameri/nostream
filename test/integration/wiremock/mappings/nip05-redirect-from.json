@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPath": "/.well-known/nostr.json",
+    "queryParameters": { "name": { "equalTo": "redirect" } },
+    "headers": { "Host": { "equalTo": "nip05.test" } }
+  },
+  "response": {
+    "status": 302,
+    "headers": { "Location": "https://other.test/.well-known/nostr.json?name=redirect" }
+  }
+}
