@@ -15,13 +15,23 @@ pub const DEFAULT_MAX_SESSIONS_PER_CONNECTION: u64 = 3;
 pub const DEFAULT_SESSION_IDLE_TIMEOUT_MS: u64 = 60_000;
 /// `NEGENTROPY_FRAME_SIZE_LIMIT` (`src/utils/nip77.ts:11`): 60 kB, strfry's default.
 pub const NEGENTROPY_FRAME_SIZE_LIMIT: usize = 60_000;
+/// Reconciliation reads allowed across the whole relay at once (#1689). The capture bounds
+/// reads per socket only; leaving at least one of the Postgres reader pool's default three
+/// connections for REQ and COUNT is what this process-wide budget adds.
+pub const DEFAULT_MAX_CONCURRENT_RECONCILIATION_READS: u64 = 2;
+/// How long one opening reconciliation read, including queueing for the budget, may run
+/// before it is cancelled and answered with `NEG-ERR` (#1689).
+pub const DEFAULT_RECONCILIATION_READ_DURATION_MS: u64 = 30_000;
 
-/// The three NIP-77 bounds one connection reads (`getNip77Limits`).
+/// The NIP-77 bounds one connection reads (`getNip77Limits`) plus the relay's shared read
+/// budget settings (#1689).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Nip77Limits {
     pub max_events_per_session: u64,
     pub max_sessions_per_connection: u64,
     pub session_idle_timeout_ms: u64,
+    pub max_concurrent_reads: u64,
+    pub max_read_duration_ms: u64,
 }
 
 /// The configured event store backend; an absent section is PostgreSQL.
@@ -52,6 +62,12 @@ pub fn get_nip77_limits(settings: &Settings) -> Nip77Limits {
         session_idle_timeout_ms: some
             .and_then(|nip77| nip77.session_idle_timeout_ms)
             .unwrap_or(DEFAULT_SESSION_IDLE_TIMEOUT_MS),
+        max_concurrent_reads: some
+            .and_then(|nip77| nip77.max_concurrent_reads)
+            .unwrap_or(DEFAULT_MAX_CONCURRENT_RECONCILIATION_READS),
+        max_read_duration_ms: some
+            .and_then(|nip77| nip77.max_read_duration_ms)
+            .unwrap_or(DEFAULT_RECONCILIATION_READ_DURATION_MS),
     }
 }
 
