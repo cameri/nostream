@@ -1,6 +1,7 @@
 import { Serializable } from 'child_process'
 
 import { Event } from '../@types/event'
+import { getCacheKeyPrefix } from '../cache/client'
 import { WebSocketServerAdapterEvent } from '../constants/adapter'
 
 export type RelayBroadcastMessage = {
@@ -29,9 +30,10 @@ export const isRelayBroadcastFanoutEnabled = (): boolean => {
   return value === '1' || value === 'true' || value === 'yes'
 }
 
+/** The fan-out stream's key, behind REDIS_KEY_PREFIX like every other key, so relays sharing a Redis stay apart. */
 export const getRelayBroadcastStreamKey = (): string => {
   const key = process.env.RELAY_BROADCAST_STREAM_KEY?.trim()
-  return key && key.length > 0 ? key : 'nostream:relay:broadcast'
+  return getCacheKeyPrefix() + (key && key.length > 0 ? key : 'nostream:relay:broadcast')
 }
 
 const DEFAULT_STREAM_MAXLEN = 50_000
