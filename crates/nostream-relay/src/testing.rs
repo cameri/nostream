@@ -28,6 +28,8 @@ use crate::handlers::{HandlerContext, Stores};
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
 use crate::metrics::RelayMetrics;
+use crate::nip77::get_nip77_limits;
+use crate::reconciliation_budget::ReconciliationBudget;
 
 /// How many event bodies this process has encoded; the live fan-out's oracle (ADR 0034, D50).
 ///
@@ -194,6 +196,7 @@ pub struct Fixture {
     pub dvm: Arc<InMemoryDvmJobRepository>,
     pub wot: Arc<RecordingWotGraph>,
     pub hidden: Arc<HiddenContentCache>,
+    pub reconciliation_budget: Arc<ReconciliationBudget>,
     membership_cache: MembershipCache,
     pub hub: tokio::sync::broadcast::Sender<std::sync::Arc<PublishedEvent>>,
     /// The counters this fixture's contexts move, for a unit test to read back.
@@ -211,6 +214,11 @@ impl Fixture {
         let dvm = InMemoryDvmJobRepository::new();
         let wot = RecordingWotGraph::new();
         let (hub, _receiver) = tokio::sync::broadcast::channel(64);
+        let nip77_limits = get_nip77_limits(&settings);
+        let reconciliation_budget = Arc::new(ReconciliationBudget::from_limits(
+            nip77_limits.max_concurrent_reads,
+            nip77_limits.max_read_duration_ms,
+        ));
 
         Self {
             settings: Arc::new(settings),
@@ -230,6 +238,7 @@ impl Fixture {
             dvm,
             wot,
             hidden: HiddenContentCache::new(),
+            reconciliation_budget,
             membership_cache: MembershipCache::default(),
             hub,
             metrics: Arc::new(RelayMetrics::default()),
@@ -295,6 +304,7 @@ impl Fixture {
             wot,
             limits,
             Arc::clone(&self.hidden),
+            Arc::clone(&self.reconciliation_budget),
             Arc::new(keys),
             self.membership_cache.clone(),
             self.hub.clone(),

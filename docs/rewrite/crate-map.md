@@ -471,6 +471,7 @@ so no row can name them.
 | `crates/nostream-storage/src/lmdb` | the LMDB backend, new work: the capture's store is Postgres only (ADR 0011) |
 | `crates/nostream-cli/src/commands/migrate.rs` | the PG→LMDB copy, new work: the capture has no migration tool (ADR 0013) |
 | `crates/nostream-relay/src/connection_cap.rs` | the per-address connection cap, a runtime concern the cluster model did not need (ADR 0005, ADR 0008) |
+| `crates/nostream-relay/src/reconciliation_budget.rs` | the process-wide NIP-77 reconciliation read budget, a port-only reader-pool protection (#1689, ADR 0005) |
 | `crates/nostreamd/src/acceptor.rs` | one acceptor task for the one listener; the capture's primary never listens (ADR 0001) |
 | `crates/nostreamd/src/settings_gate.rs` | the daemon's `--check` mode and its exit codes (ADR 0015) |
 | `crates/nostreamd/src/mcp_stdio.rs` | the `--mcp-stdio` mode: the daemon hosting the MCP server on stdin/stdout (ADR 0014, D19) |

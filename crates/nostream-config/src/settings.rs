@@ -814,6 +814,12 @@ pub struct Nip77Settings {
     pub max_sessions_per_connection: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_idle_timeout_ms: Option<u64>,
+    /// Most reconciliation reads one relay process runs at once (#1689).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_reads: Option<u64>,
+    /// Lifetime bound for one opening NIP-77 read, including queueing for a read slot (#1689).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_read_duration_ms: Option<u64>,
 }
 
 /// One feed this relay offers peers (`src/@types/settings.ts` `PeeringScope`).

@@ -178,6 +178,10 @@ nip77:
   maxSessionsPerConnection: 3
   # Close a session with no NEG-MSG for this long.
   sessionIdleTimeoutMs: 60000
+  # Most reconciliation reads running at once across the whole relay.
+  maxConcurrentReads: 2
+  # Longest an opening read, including waiting for a read slot, may live.
+  maxReadDurationMs: 30000
 peering:
   # Relay peering advertisement, served as the `peering` section of the NIP-11
   # document. This is a discovery surface: it states the feeds and terms other
