@@ -73,6 +73,7 @@ Feature: NIP-05 verification over TLS
     And a CONNECT proxy that accepts every tunnel is set as HTTPS_PROXY
     When the relay verifies "alice@wrong-cert.test" for the pubkey the name points at
     Then the NIP-05 outcome is "error"
+    And the NIP-05 error is about the certificate not matching the name
     And the proxy was asked for a tunnel to "wrong-cert.test" by its address only
 
   Scenario: a direct connection reports an error when the certificate is for another name
@@ -80,3 +81,4 @@ Feature: NIP-05 verification over TLS
     And HTTPS_PROXY is not set
     When the relay verifies "alice@wrong-cert.test" for the pubkey the name points at
     Then the NIP-05 outcome is "error"
+    And the NIP-05 error is about the certificate not matching the name

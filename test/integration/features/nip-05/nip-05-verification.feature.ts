@@ -109,6 +109,11 @@ Then('the NIP-05 outcome is {string}', (status: string) => {
   expect(outcome.status, JSON.stringify(outcome)).to.equal(status)
 })
 
+Then('the NIP-05 error is about the certificate not matching the name', () => {
+  expect(outcome.status).to.equal('error')
+  expect((outcome as { reason: string }).reason, JSON.stringify(outcome)).to.match(/altnames|does not match/i)
+})
+
 Then('the proxy was not asked for any tunnel', () => {
   expect(proxy?.targets).to.deep.equal([])
 })
