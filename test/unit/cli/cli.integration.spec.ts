@@ -14,12 +14,15 @@ type CliResult = {
 
 const runCli = (args: string[], env: NodeJS.ProcessEnv = {}): Promise<CliResult> => {
   return new Promise((resolve, reject) => {
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env }
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) {
+        delete childEnv[key]
+      }
+    }
     const child = spawn('node', ['dist/src/cli/index.js', ...args], {
       cwd: projectRoot,
-      env: {
-        ...process.env,
-        ...env,
-      },
+      env: childEnv,
       stdio: 'pipe',
     })
 
@@ -424,6 +427,23 @@ describe('cli integration (spawn)', function () {
     expect(logs).to.include('docker-compose.tor.yml')
     expect(logs).to.include('docker-compose.i2p.yml')
     expect(logs).to.include('up --build --remove-orphans')
+  })
+
+  it('points the relay at the bundled Grafana when GRAFANA_URL is unset', async () => {
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-grafana-'))
+    const logPath = path.join(shimDir, 'docker.log')
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-grafana-config-'))
+
+    createShimCommand(shimDir, 'docker', [`echo "GRAFANA_URL=$GRAFANA_URL" >> "${logPath}"`, 'exit 0'].join('\n'))
+
+    const result = await runCli(['start'], {
+      PATH: `${shimDir}:${process.env.PATH}`,
+      NOSTR_CONFIG_DIR: configDir,
+      GRAFANA_URL: undefined,
+    })
+
+    expect(result.code).to.equal(0)
+    expect(fs.readFileSync(logPath, 'utf-8')).to.include('GRAFANA_URL=http://127.0.0.1:7777')
   })
 
   it('cleans temporary port override compose files after start', async () => {

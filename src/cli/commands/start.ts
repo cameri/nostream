@@ -115,6 +115,13 @@ export const runStart = async (options: StartOptions, passthrough: string[]): Pr
     env.DEBUG = process.env.DEBUG || 'primary:*,worker:*,knex:*'
   }
 
+  // `nostream start` brings up the bundled Grafana service, so point the relay at it when the
+  // operator has not set GRAFANA_URL. An explicit empty value disables the charts; a bare
+  // `docker compose up nostream` (without Grafana) leaves it unset and shows the empty state.
+  if (process.env.GRAFANA_URL === undefined) {
+    env.GRAFANA_URL = 'http://127.0.0.1:7777'
+  }
+
   const spinner = ora('Starting relay...').start()
   const composePassthrough = passthrough.filter((arg) => arg !== '--')
   const upArgs = ['up', '--build', '--remove-orphans', ...(options.detach ? ['-d'] : []), ...composePassthrough]
