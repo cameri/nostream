@@ -7,9 +7,12 @@ import Hero from '../components/home/Hero.astro'
 import Nips from '../components/home/Nips.astro'
 import Pillars from '../components/home/Pillars.astro'
 import Base from '../layouts/Base.astro'
+
+const heroPoster = `${import.meta.env.BASE_URL}media/hero-poster.webp`.replace(/\/\//, '/')
 ---
 
 <Base>
+  <link slot="head" rel="preload" as="image" href={heroPoster} fetchpriority="high" />
   <Hero />
   <Audience />
   <Pillars />
