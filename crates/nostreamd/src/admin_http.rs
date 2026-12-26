@@ -236,6 +236,24 @@ pub fn compose(
     Ok((state, router))
 }
 
+/// Refuses a console root that cannot serve the console (#1330): `admin/dashboard.html` must be
+/// a file and `admin/assets` a directory under `root`. The page handler reads the page per
+/// request and answers `500` when it is gone, and the asset handler answers `404`, so without
+/// this check a misplaced console only shows when a browser asks for it. The error names the
+/// first missing path.
+pub fn check_console_root(root: &std::path::Path) -> Result<(), DaemonError> {
+    let console = root.join("admin");
+    let page = console.join("dashboard.html");
+    if !page.is_file() {
+        return Err(DaemonError::ConsoleMissing { path: page });
+    }
+    let assets = console.join("assets");
+    if !assets.is_dir() {
+        return Err(DaemonError::ConsoleMissing { path: assets });
+    }
+    Ok(())
+}
+
 /// One warning when the surface is on and the session key is absent (R3): every login and
 /// session check would answer `500` from then on.
 pub fn warn_when_the_surface_has_no_secret(state: &AdminState) {
@@ -478,5 +496,34 @@ mod tests {
             HeaderValue::from_static("application/nostr+json"),
         );
         assert!(has_nostr_json_accept(&repeated));
+    }
+
+    /// #1330: the check names the page when it is missing, then the assets directory, and passes
+    /// a root that holds both.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn the_console_check_names_the_first_missing_path() {
+        let root = tempfile::tempdir().expect("a console root");
+        let console = root.path().join("admin");
+        let page = console.join("dashboard.html");
+        let assets = console.join("assets");
+
+        let refused = check_console_root(root.path()).expect_err("a root with no console");
+        assert!(
+            matches!(&refused, DaemonError::ConsoleMissing { path } if *path == page),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains("dashboard.html"), "{refused}");
+
+        std::fs::create_dir_all(&console).expect("the console directory");
+        std::fs::write(&page, "<!DOCTYPE html>").expect("the page");
+        let refused = check_console_root(root.path()).expect_err("a root with no assets");
+        assert!(
+            matches!(&refused, DaemonError::ConsoleMissing { path } if *path == assets),
+            "{refused}"
+        );
+
+        std::fs::create_dir_all(&assets).expect("the assets directory");
+        assert!(check_console_root(root.path()).is_ok());
     }
 }

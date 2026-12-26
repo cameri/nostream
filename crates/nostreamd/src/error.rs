@@ -19,6 +19,15 @@ pub enum DaemonError {
     #[error("event store: {0}")]
     Store(String),
 
+    /// `admin.enabled` is true and the console is not under the console root (#1330): the page
+    /// or the assets directory is missing. The daemon refuses to start rather than answer `500`
+    /// for the page and `404` for each asset only when a browser asks for it.
+    #[error(
+        "admin console: {} is missing; with admin.enabled the console is served from --console-root (default <cwd>/resources), which must hold admin/dashboard.html and admin/assets/",
+        .path.display()
+    )]
+    ConsoleMissing { path: std::path::PathBuf },
+
     /// Settings failed validation; the daemon refuses to start.
     #[error("settings invalid: {count} issues")]
     InvalidSettings { count: usize },
