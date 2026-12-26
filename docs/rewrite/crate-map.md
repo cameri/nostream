@@ -468,6 +468,7 @@ so no row can name them.
 |---|---|
 | `crates/nostream-mcp/src` | the admin MCP server; the capture had no MCP surface (`crates/nostream-mcp/src/lib.rs:1-3`) |
 | `crates/nostream-scan/src` | extracted from the services' event-import reader so Kani can prove the element-end scanner (`crates/nostream-scan/src/lib.rs:1-9`) |
+| `crates/nostream-keys/src` | storage key and header codecs extracted for Kani verification (ADR 0011) |
 | `crates/nostream-storage/src/lmdb` | the LMDB backend, new work: the capture's store is Postgres only (ADR 0011) |
 | `crates/nostream-cli/src/commands/migrate.rs` | the PG→LMDB copy, new work: the capture has no migration tool (ADR 0013) |
 | `crates/nostream-relay/src/connection_cap.rs` | the per-address connection cap, a runtime concern the cluster model did not need (ADR 0005, ADR 0008) |

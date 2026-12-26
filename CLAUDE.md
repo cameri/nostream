@@ -91,6 +91,13 @@ validation command above.
   `[workspace.lints.rust] unsafe_code` from `deny` to `forbid` (it would reject that
   audited call).
 
+### Kani proofs
+
+Keep verified code in a zero-dependency crate and call it from production.
+Put the harnesses in `src/proofs.rs` behind `#[cfg(kani)]`. Each harness comment
+names a failing variant and explains the unwinding budget for any loops.
+Add the crate to the `kani-proofs` loop in `.github/workflows/checks.yml`.
+
 ### The toolchain
 
 `rust-toolchain.toml` pins it — channel `1.99.1`, `rustfmt` + `clippy`, `minimal` — and

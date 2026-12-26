@@ -36,6 +36,7 @@ nostream-admin = { path = "crates/nostream-admin" }
 nostream-cli = { path = "crates/nostream-cli" }
 nostream-config = { path = "crates/nostream-config" }
 nostream-core = { path = "crates/nostream-core" }
+nostream-keys = { path = "crates/nostream-keys" }
 nostream-mcp = { path = "crates/nostream-mcp" }
 nostream-relay = { path = "crates/nostream-relay" }
 nostream-scan = { path = "crates/nostream-scan" }
@@ -90,6 +91,11 @@ xz2 = "0.1"
 # hand, and that is the one case where the bytes are read. Everything automated uses `test`.
 [profile.test]
 debug = 0
+
+# Bound concurrent verifier processes. Kani requires terse output for parallel jobs.
+[workspace.metadata.kani.flags]
+jobs = "4"
+output-format = "terse"
 
 [workspace.lints.rust]
 # `deny` rather than `forbid`: heed's LMDB `EnvOpenOptions::open` is an `unsafe fn`
