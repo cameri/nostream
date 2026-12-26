@@ -434,7 +434,7 @@ describe('cli integration (spawn)', function () {
     const logPath = path.join(shimDir, 'docker.log')
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nostream-cli-shim-grafana-config-'))
 
-    createShimCommand(shimDir, 'docker', [`echo "GRAFANA_URL=$GRAFANA_URL" >> "${logPath}"`, 'exit 0'].join('\n'))
+    createShimCommand(shimDir, 'docker', [`echo "GRAFANA_URL=\${GRAFANA_URL-}" >> "${logPath}"`, 'exit 0'].join('\n'))
 
     const result = await runCli(['start'], {
       PATH: `${shimDir}:${process.env.PATH}`,
@@ -443,7 +443,18 @@ describe('cli integration (spawn)', function () {
     })
 
     expect(result.code).to.equal(0)
-    expect(fs.readFileSync(logPath, 'utf-8')).to.include('GRAFANA_URL=http://127.0.0.1:7777')
+
+    const relayOnly = await runCli(['start', 'nostream'], {
+      PATH: `${shimDir}:${process.env.PATH}`,
+      NOSTR_CONFIG_DIR: configDir,
+      GRAFANA_URL: undefined,
+    })
+
+    expect(relayOnly.code).to.equal(0)
+    expect(fs.readFileSync(logPath, 'utf-8').trim().split('\n')).to.deep.equal([
+      'GRAFANA_URL=http://127.0.0.1:7777',
+      'GRAFANA_URL=',
+    ])
   })
 
   it('cleans temporary port override compose files after start', async () => {
