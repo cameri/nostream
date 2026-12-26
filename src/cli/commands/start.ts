@@ -6,11 +6,19 @@ import { StartOptions } from '../types'
 import { ensureConfigBootstrap, ensureI2PDataDir, ensureNotRoot, ensureTorDataDir } from '../utils/bootstrap'
 import { createPortOverrideComposeFile, runDockerCompose } from '../utils/docker'
 import { logStep } from '../utils/output'
-import { getProjectPath } from '../utils/paths'
+import { getEnvFilePath, getProjectPath } from '../utils/paths'
 import { runCommand } from '../utils/process'
 
 const FQDN_REGEX =
   /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+
+const envFileDefinesGrafanaUrl = (): boolean => {
+  const envPath = getEnvFilePath()
+  if (!fs.existsSync(envPath)) {
+    return false
+  }
+  return /^\s*(?:export\s+)?GRAFANA_URL\s*=/m.test(fs.readFileSync(envPath, 'utf-8'))
+}
 
 const ensureNginxBootstrap = async (): Promise<void> => {
   const relayDomain = process.env.RELAY_DOMAIN?.trim()
@@ -115,10 +123,11 @@ export const runStart = async (options: StartOptions, passthrough: string[]): Pr
     env.DEBUG = process.env.DEBUG || 'primary:*,worker:*,knex:*'
   }
 
-  // `nostream start` brings up the bundled Grafana service, so point the relay at it when the
-  // operator has not set GRAFANA_URL. An explicit empty value disables the charts; a bare
+  // `nostream start` brings up the bundled Grafana service, so point the relay at it when
+  // GRAFANA_URL is neither exported nor set in the project's `.env` (Compose reads `.env`
+  // itself; an explicit value, including an empty one, takes precedence). A bare
   // `docker compose up nostream` (without Grafana) leaves it unset and shows the empty state.
-  if (process.env.GRAFANA_URL === undefined) {
+  if (process.env.GRAFANA_URL === undefined && !envFileDefinesGrafanaUrl()) {
     env.GRAFANA_URL = 'http://127.0.0.1:7777'
   }
 
