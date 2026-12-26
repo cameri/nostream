@@ -99,6 +99,8 @@ pub enum PublishOutcome {
     NotCurrent,
     /// The callback refused the reply (for example, NIP-42 authority expired); nothing was sent.
     Unauthorized,
+    /// The sink rejected the reply (a closed or refusing socket); nothing was queued.
+    Refused,
 }
 
 #[derive(Debug)]
@@ -242,8 +244,11 @@ impl NegentropySessions {
         let activity = entry.activity;
         entry.timer = self.start_timer(subscription_id, token, activity, idle_timeout_ms);
 
-        sink.send(reply);
-        PublishOutcome::Published
+        if sink.send(reply) {
+            PublishOutcome::Published
+        } else {
+            PublishOutcome::Refused
+        }
     }
 
     /// Publishes `reply` only if `token` still owns a live session for `subscription_id` and
@@ -268,8 +273,11 @@ impl NegentropySessions {
             return PublishOutcome::Unauthorized;
         }
 
-        sink.send(reply);
-        PublishOutcome::Published
+        if sink.send(reply) {
+            PublishOutcome::Published
+        } else {
+            PublishOutcome::Refused
+        }
     }
 
     /// Closes `subscription_id` and publishes a terminal `NEG-ERR` atomically, but only if
@@ -546,6 +554,30 @@ mod tests {
         assert!(
             frames.try_recv().is_err(),
             "the refused reply was not queued"
+        );
+    }
+
+    #[test]
+    fn a_sink_refusal_is_not_reported_as_published() {
+        let sessions = Arc::new(NegentropySessions::new());
+        let token = sessions.reserve("sync1", 3).expect("reservation");
+        let reply = neg_err("closed: sink refused");
+
+        assert_eq!(
+            sessions.activate_and_publish(
+                "sync1",
+                token,
+                session(),
+                60_000,
+                &FrameSink::closed(),
+                &reply,
+                || true,
+            ),
+            PublishOutcome::Refused
+        );
+        assert_eq!(
+            sessions.publish_if_current("sync1", token, &FrameSink::closed(), &reply, || true,),
+            PublishOutcome::Refused
         );
     }
 
