@@ -105,14 +105,14 @@ impl HandlerContext {
         restricted_read_kinds(self.settings.nip42.as_ref())
     }
 
-    /// `createReadAuthorizationGuard` bound to this socket's authenticated set: the snapshot
-    /// is taken when the guard is built, so a caller that wants the capture's per-event
-    /// behaviour builds one per event (the stored read does; the live fan-out builds one per
-    /// dispatch).
-    pub fn read_authorization_guard(&self) -> ReadGuard {
+    /// `createReadAuthorizationGuard` for this socket. Build it once per delivery (a stored
+    /// read builds one per REQ, the live fan-out one per dispatch): it holds only the
+    /// restricted kinds, and reads the authenticated set when it is asked about an event of a
+    /// restricted kind, so an AUTH that lands mid-read still applies to the rest of the stream.
+    pub fn read_authorization_guard(&self) -> ReadGuard<'_> {
         ReadGuard {
+            context: self,
             restricted: self.restricted_read_kinds(),
-            authenticated: self.authenticated_pubkeys(),
         }
     }
 
@@ -187,16 +187,21 @@ impl HandlerContext {
 }
 
 /// One socket's read-authorisation decision (`createReadAuthorizationGuard`).
-#[derive(Debug, Clone)]
-pub struct ReadGuard {
+///
+/// With restricted reads off (the default) `restricted` is empty and nothing is allocated;
+/// the authenticated set is snapshotted only for an event of a restricted kind, never per
+/// row of a read that has none (#1308).
+pub struct ReadGuard<'a> {
+    context: &'a HandlerContext,
     restricted: Vec<KindSelector>,
-    authenticated: HashSet<Pubkey>,
 }
 
-impl ReadGuard {
+impl ReadGuard<'_> {
     /// Whether this socket may read `event`.
     pub fn allows(&self, event: &Event) -> bool {
-        nip42::is_read_authorized(event, &self.restricted, &self.authenticated)
+        nip42::is_read_authorized_with(event, &self.restricted, || {
+            self.context.authenticated_pubkeys()
+        })
     }
 }
 
