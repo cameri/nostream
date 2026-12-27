@@ -107,3 +107,12 @@ describe('docker-compose network pools', () => {
     }
   })
 })
+
+describe('docker-compose nostream environment', () => {
+  it('passes ADMIN_PASSWORD with an empty fallback so unset falls back to admin.passwordHash', () => {
+    const compose = load('docker-compose.yml') as Compose & {
+      services?: { nostream?: { environment?: Record<string, string> } }
+    }
+    expect(compose.services?.nostream?.environment?.ADMIN_PASSWORD).to.equal('${ADMIN_PASSWORD:-}')
+  })
+})
