@@ -38,13 +38,13 @@
   </a>
 </p>
 
-This is a [nostr](https://github.com/fiatjaf/nostr) relay, written in
-TypeScript. Documentation, features and guides live on the project website:
-**[nostream.dev](https://nostream.dev)**.
+**nostream is a [Nostr](https://github.com/nostr-protocol/nostr) relay you run yourself.** Public, paid, or private: same software, no fork. One command and you're running; Tor, I2P, or nginx with certbot. Your posts stay yours and copy out any time.
 
-This implementation is production-ready. See below for supported features.
+It speaks the whole protocol (27 NIPs relay-side, plus Marmot MIPs 00 to 03 for encrypted groups), charges admission over Lightning, keeps spam out with rate limits and adaptive proof-of-work, and tells you when it's misconfigured instead of failing silently. There's a built-in operator console: no SSH, no SQL, no guessing at 3am.
 
-The project master repository is available on [GitHub](https://github.com/cameri/nostream).
+Full docs, features, and guides live on **[nostream.dev](https://nostream.dev)**.
+
+Run it for the open network, as a paid service, or for yourself and your community on your own box.
 
 [![Deploy on Railway](https://railway.app/button.svg)](https://railway.app/new/template/Xfk5F7?referralCode=Kfv2ly)
 
