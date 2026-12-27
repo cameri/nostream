@@ -42,8 +42,9 @@ use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
 use crate::limits::{MessageClass, RateLimits};
 use crate::metrics::RelayMetrics;
-use crate::nip77::get_nip77_limits;
-use crate::reconciliation_budget::ReconciliationBudget;
+use crate::reconciliation_budget::{
+    DEFAULT_MAX_CONCURRENT_READS, DEFAULT_MAX_READ_DURATION, ReconciliationBudget,
+};
 use crate::sink::{FrameBudget, FrameSink, Refusal};
 use crate::transport;
 
@@ -79,6 +80,12 @@ pub struct RelayConfig {
     /// either: its connection limits are rates, not counts (`src/@types/settings.ts:163-167`;
     /// ADR 0008).
     pub max_connections_per_ip: usize,
+    /// The relay-wide concurrent opening NIP-77 reconciliation reads (#1689). Defaults to 2,
+    /// leaving one of PostgreSQL's default three reader connections for `REQ` and `COUNT`.
+    pub nip77_max_concurrent_reads: usize,
+    /// The lifetime bound of one opening NIP-77 read, including waiting for a read permit
+    /// (#1689). Defaults to 30 seconds.
+    pub nip77_max_read_duration: Duration,
 }
 
 impl Default for RelayConfig {
@@ -112,6 +119,8 @@ impl Default for RelayConfig {
             // `min(budget, addresses × cap × frame_queue_bytes)` — the cap alone cannot be
             // read as the memory ceiling (ADR 0008).
             max_connections_per_ip: 64,
+            nip77_max_concurrent_reads: DEFAULT_MAX_CONCURRENT_READS,
+            nip77_max_read_duration: DEFAULT_MAX_READ_DURATION,
         }
     }
 }
@@ -235,10 +244,9 @@ impl Relay {
         let (hub, _receiver) = broadcast::channel(1024);
         let frame_budget = Arc::new(FrameBudget::new(config.frame_memory_budget_bytes));
         let connection_cap = Arc::new(ConnectionCap::new(config.max_connections_per_ip));
-        let nip77_limits = get_nip77_limits(&settings);
-        let reconciliation_budget = Arc::new(ReconciliationBudget::from_limits(
-            nip77_limits.max_concurrent_reads,
-            nip77_limits.max_read_duration_ms,
+        let reconciliation_budget = Arc::new(ReconciliationBudget::new(
+            config.nip77_max_concurrent_reads,
+            config.nip77_max_read_duration,
         ));
 
         Arc::new(Self {

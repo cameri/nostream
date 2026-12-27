@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use nostream_config::SettingsPaths;
@@ -264,8 +265,38 @@ async fn serve(
 
     // The two bounds are the operator's; `from_settings` is where they are read.
     let mut relay_config = RelayConfig::from_settings(&settings);
-    // The one environment read: the drain deadline is the operator's.
+    // The drain deadline is the operator's, as are the two port-only NIP-77 read-budget
+    // bounds, which stay out of the shared settings document so a Rust rollback cannot
+    // reject settings saved with them (#1689).
     relay_config.drain_timeout = drain_timeout();
+    if let Ok(raw) = std::env::var("NIP77_MAX_CONCURRENT_READS") {
+        match raw.parse::<usize>() {
+            Ok(value)
+                if value > 0
+                    && value <= nostream_relay::reconciliation_budget::MAX_CONCURRENT_READS =>
+            {
+                relay_config.nip77_max_concurrent_reads = value;
+            }
+            _ => tracing::warn!(
+                value = %raw,
+                "ignoring NIP77_MAX_CONCURRENT_READS; expected a positive semaphore count"
+            ),
+        }
+    }
+    if let Ok(raw) = std::env::var("NIP77_MAX_READ_DURATION_MS") {
+        match raw.parse::<u64>() {
+            Ok(value)
+                if value > 0
+                    && value <= nostream_relay::reconciliation_budget::MAX_READ_DURATION_MS =>
+            {
+                relay_config.nip77_max_read_duration = Duration::from_millis(value);
+            }
+            _ => tracing::warn!(
+                value = %raw,
+                "ignoring NIP77_MAX_READ_DURATION_MS; expected a positive millisecond count"
+            ),
+        }
+    }
 
     // #1206: one opened backend; the relay and the services take their bundles from it.
     let repositories = nostreamd::stores::open(backend, &settings, data_dir.as_deref(), &|key| {

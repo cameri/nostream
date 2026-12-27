@@ -21,11 +21,25 @@ use nostream_core::crypto::public_key;
 use nostream_core::messages::{ClientMessage, RelayMessage};
 use nostream_core::negentropy::{Negentropy, storage_from_items};
 use nostream_core::{Clock, Event, EventStoreBackend, Pubkey};
+use nostream_relay::RelayConfig;
 use nostream_relay::testing::{Fixture, nip42_settings, settings};
 use serde_json::json;
 
 async fn start(fixture: Fixture) -> Server {
     Server::start_with(fixture, relay_keys(), fast_config()).await
+}
+
+async fn start_with_budget(
+    fixture: Fixture,
+    max_concurrent_reads: usize,
+    max_read_duration: Duration,
+) -> Server {
+    let config = RelayConfig {
+        nip77_max_concurrent_reads: max_concurrent_reads,
+        nip77_max_read_duration: max_read_duration,
+        ..fast_config()
+    };
+    Server::start_with(fixture, relay_keys(), config).await
 }
 
 fn nip77(max_events: u64, max_sessions: u64, idle_ms: u64) -> Nip77Settings {
@@ -34,8 +48,6 @@ fn nip77(max_events: u64, max_sessions: u64, idle_ms: u64) -> Nip77Settings {
         max_events_per_session: Some(max_events),
         max_sessions_per_connection: Some(max_sessions),
         session_idle_timeout_ms: Some(idle_ms),
-        max_concurrent_reads: None,
-        max_read_duration_ms: None,
     }
 }
 
@@ -695,13 +707,9 @@ async fn a_configured_filter_value_and_id_bound_rejects_neg_open() {
 
 #[tokio::test]
 async fn the_process_wide_read_budget_serializes_reads_across_sockets() {
-    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
-    let nip = settings.nip77.as_mut().expect("nip77 settings");
-    nip.max_concurrent_reads = Some(1);
-    nip.max_read_duration_ms = Some(60_000);
-    let fixture = Fixture::new(settings);
+    let fixture = Fixture::new(settings_with_nip77(Some(nip77(100, 3, 60_000))));
     let gate = fixture.events.gate_reads();
-    let server = start(fixture).await;
+    let server = start_with_budget(fixture, 1, Duration::from_secs(60)).await;
 
     let (mut first, _challenge) = server.connect().await;
     first
@@ -746,11 +754,12 @@ async fn the_process_wide_read_budget_serializes_reads_across_sockets() {
 
 #[tokio::test]
 async fn an_opening_read_that_cannot_get_a_budget_slot_times_out() {
-    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
-    let nip = settings.nip77.as_mut().expect("nip77 settings");
-    nip.max_concurrent_reads = Some(1);
-    nip.max_read_duration_ms = Some(80);
-    let server = start(Fixture::new(settings)).await;
+    let server = start_with_budget(
+        Fixture::new(settings_with_nip77(Some(nip77(100, 3, 60_000)))),
+        1,
+        Duration::from_millis(80),
+    )
+    .await;
     let held = server
         .relay
         .reconciliation_budget()
@@ -781,13 +790,9 @@ async fn an_opening_read_that_cannot_get_a_budget_slot_times_out() {
 
 #[tokio::test]
 async fn an_opening_read_is_bounded_even_when_the_session_idle_timer_is_long() {
-    let mut settings = settings_with_nip77(Some(nip77(100, 3, 600_000)));
-    let nip = settings.nip77.as_mut().expect("nip77 settings");
-    nip.max_concurrent_reads = Some(1);
-    nip.max_read_duration_ms = Some(100);
-    let fixture = Fixture::new(settings);
+    let fixture = Fixture::new(settings_with_nip77(Some(nip77(100, 3, 600_000))));
     let _gate = fixture.events.gate_reads();
-    let server = start(fixture).await;
+    let server = start_with_budget(fixture, 1, Duration::from_millis(100)).await;
 
     let (mut client, _challenge) = server.connect().await;
     client
@@ -822,13 +827,9 @@ async fn an_opening_read_is_bounded_even_when_the_session_idle_timer_is_long() {
 
 #[tokio::test]
 async fn closing_a_pending_neg_open_cancels_its_read_and_returns_the_budget() {
-    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
-    let nip = settings.nip77.as_mut().expect("nip77 settings");
-    nip.max_concurrent_reads = Some(1);
-    nip.max_read_duration_ms = Some(60_000);
-    let fixture = Fixture::new(settings);
+    let fixture = Fixture::new(settings_with_nip77(Some(nip77(100, 3, 60_000))));
     let gate = fixture.events.gate_reads();
-    let server = start(fixture).await;
+    let server = start_with_budget(fixture, 1, Duration::from_secs(60)).await;
 
     let (mut client, _challenge) = server.connect().await;
     client
@@ -871,13 +872,9 @@ async fn closing_a_pending_neg_open_cancels_its_read_and_returns_the_budget() {
 
 #[tokio::test]
 async fn closing_the_socket_cancels_a_pending_reconciliation_read_and_returns_budget() {
-    let mut settings = settings_with_nip77(Some(nip77(100, 3, 60_000)));
-    let nip = settings.nip77.as_mut().expect("nip77 settings");
-    nip.max_concurrent_reads = Some(1);
-    nip.max_read_duration_ms = Some(60_000);
-    let fixture = Fixture::new(settings);
+    let fixture = Fixture::new(settings_with_nip77(Some(nip77(100, 3, 60_000))));
     let _gate = fixture.events.gate_reads();
-    let server = start(fixture).await;
+    let server = start_with_budget(fixture, 1, Duration::from_secs(60)).await;
 
     let (mut client, _challenge) = server.connect().await;
     client

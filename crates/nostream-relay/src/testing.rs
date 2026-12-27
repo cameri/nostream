@@ -29,7 +29,6 @@ use crate::handlers::{HandlerContext, Stores};
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
 use crate::metrics::RelayMetrics;
-use crate::nip77::get_nip77_limits;
 use crate::reconciliation_budget::ReconciliationBudget;
 
 /// How many event bodies this process has encoded; the live fan-out's oracle (ADR 0034, D50).
@@ -216,10 +215,10 @@ impl Fixture {
         let dvm = InMemoryDvmJobRepository::new();
         let wot = RecordingWotGraph::new();
         let (hub, _receiver) = tokio::sync::broadcast::channel(64);
-        let nip77_limits = get_nip77_limits(&settings);
-        let reconciliation_budget = Arc::new(ReconciliationBudget::from_limits(
-            nip77_limits.max_concurrent_reads,
-            nip77_limits.max_read_duration_ms,
+        let relay_config = crate::relay::RelayConfig::default();
+        let reconciliation_budget = Arc::new(ReconciliationBudget::new(
+            relay_config.nip77_max_concurrent_reads,
+            relay_config.nip77_max_read_duration,
         ));
 
         Self {

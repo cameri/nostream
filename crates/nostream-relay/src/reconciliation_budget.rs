@@ -13,6 +13,18 @@ use std::time::Duration;
 
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 
+/// Reconciliation reads allowed across the whole relay at once (#1689). The capture bounds
+/// reads per socket only; leaving at least one of the Postgres reader pool's default three
+/// connections for `REQ` and `COUNT` is what this process-wide budget adds.
+pub const DEFAULT_MAX_CONCURRENT_READS: usize = 2;
+/// How long one opening reconciliation read, including queueing for the budget, may run
+/// before it is cancelled and answered with `NEG-ERR` (#1689).
+pub const DEFAULT_MAX_READ_DURATION: Duration = Duration::from_secs(30);
+/// The largest operator-configured read cap the relay accepts: Tokio's semaphore ceiling.
+pub const MAX_CONCURRENT_READS: usize = Semaphore::MAX_PERMITS;
+/// The largest operator-configured opening-read lifetime the relay accepts: 24 hours.
+pub const MAX_READ_DURATION_MS: u64 = 86_400_000;
+
 /// The relay's shared allowance for in-flight reconciliation reads.
 #[derive(Debug)]
 pub struct ReconciliationBudget {
@@ -25,19 +37,16 @@ impl ReconciliationBudget {
     /// A budget admitting at most `max_concurrent` reads at once, each opening read bounded by
     /// `max_read_duration` from the moment its handler starts.
     pub fn new(max_concurrent: usize, max_read_duration: Duration) -> Self {
+        // Tokio panics above its semaphore ceiling and an unbounded deadline overflows
+        // `Instant` arithmetic; the daemon's environment parser refuses both, and these
+        // clamps keep direct embedders panic-free.
+        let max_concurrent = max_concurrent.min(Semaphore::MAX_PERMITS);
+        let max_read_duration = max_read_duration.min(Duration::from_millis(MAX_READ_DURATION_MS));
         Self {
             permits: Arc::new(Semaphore::new(max_concurrent)),
             max_concurrent,
             max_read_duration,
         }
-    }
-
-    /// A budget from the validated `nip77` settings values.
-    pub fn from_limits(max_concurrent: u64, max_read_duration_ms: u64) -> Self {
-        Self::new(
-            usize::try_from(max_concurrent).unwrap_or(usize::MAX),
-            Duration::from_millis(max_read_duration_ms),
-        )
     }
 
     /// The configured aggregate cap.
@@ -69,7 +78,7 @@ mod tests {
 
     #[tokio::test]
     async fn permits_bound_concurrent_reads_and_return_on_drop() {
-        let budget = ReconciliationBudget::from_limits(2, 500);
+        let budget = ReconciliationBudget::new(2, Duration::from_millis(500));
         assert_eq!(budget.max_concurrent(), 2);
         assert_eq!(budget.max_read_duration(), Duration::from_millis(500));
         assert_eq!(budget.available(), 2);
@@ -87,5 +96,15 @@ mod tests {
         assert_eq!(budget.available(), 1);
         drop(second);
         assert_eq!(budget.available(), 2);
+    }
+
+    #[test]
+    fn constructor_clamps_past_tokio_and_lifetime_ceilings() {
+        let budget = ReconciliationBudget::new(usize::MAX, Duration::from_secs(u64::MAX));
+        assert_eq!(budget.max_concurrent(), Semaphore::MAX_PERMITS);
+        assert_eq!(
+            budget.max_read_duration(),
+            Duration::from_millis(MAX_READ_DURATION_MS)
+        );
     }
 }
