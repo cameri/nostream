@@ -40,7 +40,7 @@
 
 **nostream is a [Nostr](https://github.com/nostr-protocol/nostr) relay you run yourself.** Public, paid, or private: same software, no fork. One command and you're running; Tor, I2P, or nginx with certbot. Your posts stay yours and copy out any time.
 
-It speaks the whole protocol (27 NIPs relay-side, plus Marmot MIPs 00 to 03 for encrypted groups), charges admission over Lightning, keeps spam out with rate limits and adaptive proof-of-work, and tells you when it's misconfigured instead of failing silently. There's a built-in operator console: no SSH, no SQL, no guessing at 3am.
+It implements 27 NIPs relay-side (the list is below), plus Marmot MIPs 00 to 03 for encrypted groups, charges admission over Lightning, keeps spam out with rate limits and optional adaptive proof-of-work, and tells you when it's misconfigured instead of failing silently. There's a built-in operator console: no SSH, no SQL, no guessing at 3am.
 
 Full docs, features, and guides live on **[nostream.dev](https://nostream.dev)**.
 
