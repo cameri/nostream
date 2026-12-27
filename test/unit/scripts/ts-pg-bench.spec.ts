@@ -282,6 +282,11 @@ describe('ts-pg-bench disposable target', () => {
     expect(
       scratchDatabaseUrl('postgres://user:pass@host:5432/postgres?sslmode=require'),
     ).to.equal('postgres://user:pass@host:5432/nostream_bench_ts?sslmode=require')
+    expect(
+      scratchDatabaseUrl('postgres://user:pass@host:5432/postgres?sslrootcert=/etc/ssl/cert.pem'),
+    ).to.equal(
+      'postgres://user:pass@host:5432/nostream_bench_ts?sslrootcert=/etc/ssl/cert.pem',
+    )
     expect(scratchDatabaseUrl('postgres://user:pass@host:5432/postgres')).to.equal(
       'postgres://user:pass@host:5432/nostream_bench_ts',
     )
