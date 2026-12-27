@@ -9,6 +9,7 @@
 }
 .w-38 {
   width: 38rem;
+  max-width: 100%;
 }
 .w-66 {
   width: 66% !important;
