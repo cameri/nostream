@@ -185,7 +185,7 @@ pub(crate) fn find_reconciliation_items(
     now: i64,
 ) -> Result<EventQuery, StorageError> {
     let mut builder = Builder::default();
-    builder.push("SELECT events.event_created_at, events.event_id FROM events WHERE 1 = 1");
+    builder.push("SELECT events.event_created_at, events.event_id, events.expires_at FROM events WHERE 1 = 1");
     push_conditions(&mut builder, filter, gates)?;
     push_live_only(&mut builder, now);
     builder.push(" ORDER BY event_created_at ASC, event_id ASC");
@@ -298,9 +298,13 @@ fn push_conditions(
     }
 
     if let Some(kinds) = &filter.kinds {
+        // The wire filter can carry a `u64` kind above PostgreSQL's integer ceiling; stored
+        // rows never can (`events::push_insert_values` refuses the same overflow), so such a
+        // kind selects nothing rather than being clamped onto `i32::MAX`. An empty list still
+        // binds as `= ANY('{}')`, which selects nothing.
         let kinds: Vec<i32> = kinds
             .iter()
-            .map(|kind| i32::try_from(kind.0).unwrap_or(i32::MAX))
+            .filter_map(|kind| i32::try_from(kind.0).ok())
             .collect();
         let slot = builder.arg(Arg::IntList(kinds));
         builder.push(&format!(" AND events.event_kind = ANY({slot})"));
@@ -621,6 +625,18 @@ mod tests {
                 ]
             }
         );
+    }
+
+    #[test]
+    fn kinds_outside_postgres_integer_range_select_nothing() {
+        let mut filter = filter();
+        filter.kinds = Some(vec![Kind(1), Kind(i32::MAX as u64 + 1), Kind(u64::MAX)]);
+        let query = find_reconciliation_items(&filter, &gates(false, false), 42).unwrap();
+        assert_eq!(query.args.items[0], Arg::IntList(vec![1]));
+
+        filter.kinds = Some(vec![Kind(i32::MAX as u64 + 1)]);
+        let query = find_reconciliation_items(&filter, &gates(false, false), 42).unwrap();
+        assert_eq!(query.args.items[0], Arg::IntList(Vec::new()));
     }
 
     #[test]
