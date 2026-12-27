@@ -45,6 +45,7 @@ pub(crate) fn reconciliation_item(row: &PgRow) -> Result<ReconciliationItem, Sto
     Ok(ReconciliationItem {
         created_at: i64::from(event_time(row, "event_created_at")?),
         event_id: event_id(row, "event_id")?,
+        expires_at: optional_int(row, "expires_at")?.map(i64::from),
     })
 }
 

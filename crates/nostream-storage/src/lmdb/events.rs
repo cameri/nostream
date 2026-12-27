@@ -104,6 +104,7 @@ pub(crate) fn find_stored_replaceable(
     Ok(Some(ReconciliationItem {
         created_at: header.created_at,
         event_id,
+        expires_at: header.expires_at,
     }))
 }
 
@@ -2086,6 +2087,7 @@ mod tests {
             vec![ReconciliationItem {
                 created_at: 400,
                 event_id: records[300].event.id,
+                expires_at: None,
             }],
             "the filter's own index answers it"
         );
@@ -2338,14 +2340,17 @@ mod tests {
                 ReconciliationItem {
                     created_at: 13,
                     event_id: records[12].event.id,
+                    expires_at: None,
                 },
                 ReconciliationItem {
                     created_at: 200,
                     event_id: records[199].event.id,
+                    expires_at: None,
                 },
                 ReconciliationItem {
                     created_at: 251,
                     event_id: records[250].event.id,
+                    expires_at: None,
                 },
             ],
             "the request's ids, oldest first"
@@ -2862,6 +2867,7 @@ mod tests {
                 items.push(ReconciliationItem {
                     created_at: verdict.header.created_at,
                     event_id: id,
+                    expires_at: verdict.header.expires_at,
                 });
             }
         }
@@ -3510,6 +3516,7 @@ mod tests {
             Some(ReconciliationItem {
                 created_at: 1_700_000_000,
                 event_id: first.id,
+                expires_at: None,
             })
         );
 
@@ -3525,6 +3532,7 @@ mod tests {
             Some(ReconciliationItem {
                 created_at: 1_700_000_000,
                 event_id: first.id,
+                expires_at: None,
             }),
             "a soft-deleted row still occupies the slot"
         );
@@ -3543,6 +3551,7 @@ mod tests {
             Some(ReconciliationItem {
                 created_at: 1_700_000_001,
                 event_id: newer.id,
+                expires_at: None,
             })
         );
     }
