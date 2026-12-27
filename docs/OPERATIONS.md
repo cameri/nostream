@@ -52,7 +52,12 @@ answers 404.
 It has six views:
 
 - **Metrics**: health, throughput, events and resource use. The charts need Prometheus
-  (`PROMETHEUS_URL`), and the embedded dashboards need Grafana (`GRAFANA_URL`).
+  (`PROMETHEUS_URL`), and the embedded dashboards need Grafana (`GRAFANA_URL`). Compose
+  publishes Grafana on `127.0.0.1:7777` of the host, which is also the address the console
+  embeds by default, so the dashboards load in a browser on that host or through an SSH tunnel
+  to port 7777. Compose passes `GRAFANA_URL` to Grafana only, not to the relay, so to embed
+  Grafana for a remote browser, serve it over HTTPS and add `GRAFANA_URL` to the `nostream`
+  service's `environment:` in `docker-compose.yml`.
 - **Operations**: background workers, peering and its invoices, Tor/I2P and network probes,
   NIP-05 verifications, and storage counts.
 - **Notifications**: operator notification targets, a test send, and the delivery history.
@@ -64,12 +69,18 @@ It has six views:
 
 ### Turning it on
 
-1. Set `admin.enabled: true` in `.nostr/settings.yaml`.
+1. Turn the console on in `.nostr/settings.yaml`, under the `admin:` key:
+
+   ```yaml
+   admin:
+     enabled: true
+   ```
+
 2. Give it a password, in one of two ways:
    - Set `ADMIN_PASSWORD` in the relay's environment (`.env`). It is compared as plain text and
      wins over a hash when both are set.
-   - Or store a scrypt hash in `admin.passwordHash`, so no password sits in the environment. This
-     prints one in the format the relay reads:
+   - Or store a scrypt hash as `passwordHash`, next to `enabled` under `admin:`, so no password
+     sits in the environment. This prints one in the format the relay reads:
 
      ```
      node -e "const c=require('crypto');const s=c.randomBytes(16);console.log('scrypt:'+s.toString('base64')+':'+c.scryptSync(process.argv[1],s,64).toString('base64'))" 'your-password'
@@ -77,7 +88,9 @@ It has six views:
 
      The password ends up in your shell history this way, so clear that line afterwards.
 3. Open `/admin` and sign in. Settings are reloaded while the relay runs, so step 1 needs no
-   restart; a change to `.env` does.
+   restart. A change to `.env` does, and under Docker Compose `docker compose restart` keeps
+   the container's old environment, so recreate the relay container instead with
+   `docker compose up -d nostream`.
 
 With neither a password nor a hash set, every sign-in is refused. The console cannot change
 `admin.passwordHash` itself; edit the file to change it.
