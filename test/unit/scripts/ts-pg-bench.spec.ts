@@ -4,6 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import type { Event } from '../../../src/@types/event'
+import type { SubscriptionFilter as EventSubscriptionFilter } from '../../../src/@types/subscription'
+import { isEventMatchingFilter } from '../../../src/utils/event'
 import {
   authorPubkey,
   bandFromValues,
@@ -17,6 +20,8 @@ import {
   expectedShapeTotals,
   KIND_CYCLE,
   nearestRank,
+  ONE_SHOT_DB_TIMEOUT_MS,
+  oneShotDbConfig,
   parseArgs,
   READ_ITERATIONS,
   readFilters,
@@ -25,7 +30,6 @@ import {
   scratchDatabaseUrl,
   shapeBandsFromTimings,
   sinceFor,
-  type SubscriptionFilter,
   timingFromSamples,
   untilFor,
   verifyReport,
@@ -44,34 +48,6 @@ const lmdb = JSON.parse(
 const projectRoot = path.resolve(__dirname, '../../..')
 const harnessPath = path.join(projectRoot, 'scripts/ts-pg-bench.ts')
 
-const matchesFilter = (event: CorpusEvent, filter: SubscriptionFilter): boolean => {
-  if (filter.ids && !filter.ids.some((prefix) => event.id.startsWith(prefix))) {
-    return false
-  }
-  if (filter.authors && !filter.authors.some((prefix) => event.pubkey.startsWith(prefix))) {
-    return false
-  }
-  if (filter.kinds && !filter.kinds.includes(event.kind)) {
-    return false
-  }
-  if (typeof filter.since === 'number' && event.created_at < filter.since) {
-    return false
-  }
-  if (typeof filter.until === 'number' && event.created_at > filter.until) {
-    return false
-  }
-  for (const [key, criteria] of Object.entries(filter)) {
-    if (!key.startsWith('#') || !Array.isArray(criteria)) {
-      continue
-    }
-    const tagName = key.slice(1)
-    if (!event.tags.some(([name, value]) => name === tagName && criteria.includes(value))) {
-      return false
-    }
-  }
-  return true
-}
-
 const bruteForceMatches = (
   corpus: CorpusEvent[],
   name: string,
@@ -80,7 +56,13 @@ const bruteForceMatches = (
   seed: number,
 ): number => {
   const filters = readFilters(name, iteration, events, seed)
-  return corpus.filter((event) => filters.some((filter) => matchesFilter(event, filter))).length
+  return corpus.filter((event) =>
+    filters.some((filter) =>
+      isEventMatchingFilter(filter as unknown as EventSubscriptionFilter)(
+        event as unknown as Event,
+      ),
+    ),
+  ).length
 }
 
 const validReport = (): Report => {
@@ -310,6 +292,27 @@ describe('ts-pg-bench disposable target', () => {
     expect(attempt({ PARITY_ADMIN_URL: 'postgres://postgres:postgres@host:5432/postgres' })).to.equal(
       'postgres://postgres:postgres@host:5432/postgres',
     )
+  })
+
+  it('bounds the one-shot admin and migration clients so an unreachable host cannot hang', () => {
+    expect(
+      oneShotDbConfig('postgres://postgres:postgres@host:5432/postgres'),
+    ).to.deep.equal({
+      client: 'pg',
+      connection: {
+        connectionString: 'postgres://postgres:postgres@host:5432/postgres',
+        connectionTimeoutMillis: 3000,
+      },
+      pool: {
+        min: 0,
+        max: 1,
+        idleTimeoutMillis: 1000,
+        acquireTimeoutMillis: 3000,
+        propagateCreateError: true,
+      },
+      acquireConnectionTimeout: 3000,
+    })
+    expect(ONE_SHOT_DB_TIMEOUT_MS).to.equal(3000)
   })
 
   it('spawns the CLI refusing before any connection attempt', function () {

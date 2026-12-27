@@ -66,6 +66,9 @@ export const ARTIFACT_SCHEMA = 2
 /** The scratch database the Postgres arm drops and recreates on every run. */
 export const SCRATCH_DATABASE = 'nostream_bench_ts'
 
+/** Bound on each one-shot connection the harness opens to set up and migrate the scratch DB. */
+export const ONE_SHOT_DB_TIMEOUT_MS = 3000
+
 /** `by_id` targets event `(seed * 7_919 + i * 7_919 + 13) % events`. */
 export const BY_ID_STRIDE = 7_919
 export const BY_ID_OFFSET = 13
@@ -641,6 +644,27 @@ export const requireParityAdminUrl = (env: NodeJS.ProcessEnv = process.env): str
 export const scratchDatabaseUrl = (adminUrl: string): string =>
   withDatabase(adminUrl, SCRATCH_DATABASE)
 
+/**
+ * Knex options for a one-shot CLI connection. `connectionTimeoutMillis` bounds the underlying pg
+ * socket connect itself — `acquireTimeoutMillis`/`acquireConnectionTimeout` below only bound how
+ * long the knex/tarn pool waits for a connection, not the connect() call in flight underneath.
+ * Without it an unreachable host leaves that connect() pending forever, so destroy() never
+ * resolves and the process hangs instead of exiting (the pattern in
+ * `src/cli/commands/invite.ts`'s `openInviteDbClient`, see #739/#740).
+ */
+export const oneShotDbConfig = (connectionString: string) => ({
+  client: 'pg',
+  connection: { connectionString, connectionTimeoutMillis: ONE_SHOT_DB_TIMEOUT_MS },
+  pool: {
+    min: 0,
+    max: 1,
+    idleTimeoutMillis: 1000,
+    acquireTimeoutMillis: ONE_SHOT_DB_TIMEOUT_MS,
+    propagateCreateError: true,
+  },
+  acquireConnectionTimeout: ONE_SHOT_DB_TIMEOUT_MS,
+})
+
 export const parseArgs = (argv: string[]): Plan => {
   let events: number | undefined
   let seed = DEFAULT_SEED
@@ -945,7 +969,7 @@ export const runCli = async (argv: string[]): Promise<number> => {
   // Drop, create and migrate the scratch database through its own connections before any
   // repository client is built, so a failure stops the run before the first TRUNCATE.
   const knex = require('knex')
-  const admin = knex({ client: 'pg', connection: adminUrl })
+  const admin = knex(oneShotDbConfig(adminUrl))
   try {
     await admin.raw(`DROP DATABASE IF EXISTS ${SCRATCH_DATABASE} WITH (FORCE)`)
     await admin.raw(`CREATE DATABASE ${SCRATCH_DATABASE}`)
@@ -954,8 +978,7 @@ export const runCli = async (argv: string[]): Promise<number> => {
   }
 
   const migration = knex({
-    client: 'pg',
-    connection: scratchUrl,
+    ...oneShotDbConfig(scratchUrl),
     migrations: {
       directory: path.resolve(__dirname, '../migrations'),
       tableName: 'knex_migrations',
