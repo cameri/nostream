@@ -65,19 +65,23 @@ fn client_pubkey() -> Pubkey {
     public_key(&CLIENT_SECRET).expect("the test client key derives")
 }
 
-fn stored_event(index: usize) -> Event {
+fn stored_event_at(index: usize, created_at: i64) -> Event {
     let mut id = [0u8; 32];
     id[24..].copy_from_slice(&(index as u64).to_be_bytes());
 
     Event {
         id: EventId::from_byte_array(id),
         pubkey: client_pubkey(),
-        created_at: NOW_SECS + i64::try_from(index).expect("index fits"),
+        created_at,
         kind: Kind::TEXT_NOTE,
         tags: Vec::new(),
         content: format!("event {index}"),
         sig: Signature::from_byte_array([0; 64]),
     }
+}
+
+fn stored_event(index: usize) -> Event {
+    stored_event_at(index, NOW_SECS + i64::try_from(index).expect("index fits"))
 }
 
 fn initial_message() -> Vec<u8> {
@@ -1092,11 +1096,16 @@ async fn a_neg_msg_hides_an_event_moderated_after_the_session_opened() {
 #[tokio::test]
 async fn a_neg_msg_closes_the_session_when_the_snapshot_refresh_cannot_get_a_permit() {
     let fixture = Fixture::new(settings_with_nip77(Some(nip77(100, 3, 60_000))));
+    fixture.seed_event(stored_event(0)).await;
     let server = start_with_budget(fixture, 1, Duration::from_millis(80)).await;
     let (mut client, _challenge) = server.connect().await;
 
     client
-        .send(&neg_open_frame("sync1", json!({}), &initial_message()))
+        .send(&neg_open_frame(
+            "sync1",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
         .await;
     assert!(payload_of(&client.expect_frame().await).starts_with(&[0x61]));
     wait_until(
@@ -1122,5 +1131,77 @@ async fn a_neg_msg_closes_the_session_when_the_snapshot_refresh_cannot_get_a_per
     assert_eq!(
         client.expect_frame().await,
         r#"["NEG-ERR","sync1","closed: unknown negentropy subscription"]"#
+    );
+}
+
+#[tokio::test]
+async fn older_events_arriving_after_open_do_not_displace_snapshot_items() {
+    let fixture = Fixture::new(settings_with_nip77(Some(nip77(2000, 3, 60_000))));
+    let events: Vec<Event> = (0..2000).map(stored_event).collect();
+    let records: Vec<EventRecord> = events.iter().map(EventRecord::from_event).collect();
+    nostream_storage::repositories::EventRepository::create_many(fixture.events.as_ref(), &records)
+        .await
+        .expect("the events store");
+    let newest_snapshot_id = events.last().expect("events exist").id;
+    let server = start(fixture).await;
+    let (mut client, _challenge) = server.connect().await;
+
+    let empty = storage_from_items([]).expect("empty storage");
+    let mut client_neg = Negentropy::owned(empty, 0).expect("valid client frame limit");
+    let mut outgoing = Some(client_neg.initiate().expect("client initiates"));
+    let mut have_ids = Vec::new();
+    let mut need_ids = Vec::new();
+    let mut rounds = 0;
+
+    while let Some(bytes) = outgoing.take() {
+        rounds += 1;
+        assert!(rounds < 12, "reconciliation must converge");
+
+        if rounds == 1 {
+            client
+                .send(&neg_open_frame("sync1", json!({"kinds": [1]}), &bytes))
+                .await;
+        } else {
+            client.send(&neg_msg_frame("sync1", &bytes)).await;
+        }
+
+        let frame = client.expect_frame().await;
+        let response = payload_of(&frame);
+        if rounds == 1 {
+            assert!(
+                !response
+                    .windows(newest_snapshot_id.as_bytes().len())
+                    .any(|window| window == newest_snapshot_id.as_bytes()),
+                "the newest snapshot event is beyond the first frame limit"
+            );
+            // Two older matching events fill the opening read's cap when a later round reads
+            // from scratch; they must not push the visible snapshot item out of its sealed set.
+            let late = vec![
+                EventRecord::from_event(&stored_event_at(3000, NOW_SECS - 2)),
+                EventRecord::from_event(&stored_event_at(3001, NOW_SECS - 1)),
+            ];
+            nostream_storage::repositories::EventRepository::create_many(
+                server.fixture.events.as_ref(),
+                &late,
+            )
+            .await
+            .expect("the late events store");
+        }
+
+        outgoing = client_neg
+            .reconcile_with_ids(&response, &mut have_ids, &mut need_ids)
+            .expect("the client reconciles the relay's message");
+    }
+
+    let needed: HashSet<[u8; 32]> = need_ids.iter().map(|id| id.to_bytes()).collect();
+    assert!(
+        needed.contains(newest_snapshot_id.as_bytes()),
+        "the sealed snapshot event remains visible and must still be reconciled"
+    );
+    let expected: HashSet<[u8; 32]> = events.iter().map(|event| *event.id.as_bytes()).collect();
+    assert_eq!(needed, expected);
+    assert!(
+        have_ids.is_empty(),
+        "the client held nothing extra: {have_ids:?}"
     );
 }

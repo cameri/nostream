@@ -9,12 +9,21 @@ use std::future::Future;
 use std::pin::Pin;
 
 use futures_util::StreamExt;
-use nostream_core::Filter;
+use nostream_core::{EventId, Filter};
 use nostream_storage::repositories::{QueryStream, ReconciliationItem, ReconciliationRead};
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
+
+/// Which repository read the shared budget helper should perform.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadPurpose<'a> {
+    /// An opening `NEG-OPEN` read, capped at `max_events + 1` matches.
+    Opening { max_events: u64 },
+    /// A `NEG-MSG` visibility check restricted to the sealed snapshot's candidate ids.
+    Visibility { candidates: &'a [EventId] },
+}
 
 /// How one budgeted reconciliation read ended.
 pub(crate) enum BudgetedRead {
@@ -95,8 +104,20 @@ pub(crate) async fn read_items_within_budget(
     cancellation: &mut watch::Receiver<bool>,
     context: &HandlerContext,
     filter: &Filter,
-    max_events: u64,
+    purpose: ReadPurpose<'_>,
 ) -> BudgetedRead {
+    let cap = match purpose {
+        ReadPurpose::Opening { max_events } => usize::try_from(max_events)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1),
+        ReadPurpose::Visibility { candidates } => {
+            if candidates.is_empty() {
+                return BudgetedRead::Finished(Ok(Vec::new()));
+            }
+            candidates.len()
+        }
+    };
+
     let max_read_duration = context.reconciliation_budget.max_read_duration();
     let deadline = tokio::time::Instant::now() + max_read_duration;
     let permit = tokio::select! {
@@ -113,23 +134,34 @@ pub(crate) async fn read_items_within_budget(
         return BudgetedRead::BudgetTimedOut;
     }
 
-    let cap = usize::try_from(max_events)
-        .unwrap_or(usize::MAX)
-        .saturating_add(1);
-    let max_items = u64::try_from(cap).unwrap_or(u64::MAX);
     let opened = tokio::select! {
         biased;
         _ = cancelled(cancellation) => {
             drop(permit);
             return BudgetedRead::Cancelled;
         }
-        opened = tokio::time::timeout_at(
-            deadline,
-            context
-                .stores
-                .events
-                .open_reconciliation_read(filter, max_items),
-        ) => opened,
+        opened = tokio::time::timeout_at(deadline, async {
+            match purpose {
+                ReadPurpose::Opening { max_events } => {
+                    let cap = usize::try_from(max_events)
+                        .unwrap_or(usize::MAX)
+                        .saturating_add(1);
+                    let max_items = u64::try_from(cap).unwrap_or(u64::MAX);
+                    context
+                        .stores
+                        .events
+                        .open_reconciliation_read(filter, max_items)
+                        .await
+                }
+                ReadPurpose::Visibility { candidates } => {
+                    context
+                        .stores
+                        .events
+                        .open_reconciliation_revalidation(filter, candidates)
+                        .await
+                }
+            }
+        }) => opened,
     };
     let read = match opened {
         Ok(Ok(read)) => read,

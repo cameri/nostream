@@ -54,6 +54,11 @@ impl NegentropySession {
         })
     }
 
+    /// The candidate event ids in the sealed snapshot, for a visibility revalidation read.
+    pub(crate) fn snapshot_ids(&self) -> Vec<EventId> {
+        self.items.iter().map(|item| item.event_id).collect()
+    }
+
     /// Keeps only snapshot items whose ids the store still reports as visible, rebuilding the
     /// sealed set when deletion or moderation removed any (#1690).
     pub(crate) fn retain_current_visibility(

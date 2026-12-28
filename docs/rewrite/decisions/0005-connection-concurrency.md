@@ -289,13 +289,18 @@ deadline and no pending-reservation cancellation.
 ## Amended by #1690 — NIP-77 snapshot visibility revalidation
 
 The capture's `NEG-MSG` handler uses the sealed snapshot opened at `NEG-OPEN` without
-rechecking soft deletion or NIP-56 moderation. Rust now re-runs the session filter as a bounded
-budgeted read before every `NEG-MSG`, intersects the sealed snapshot with the currently visible
-IDs, and rebuilds the sealed set when deletion, moderation or expiry removed any item. This
-adds a second port-only deviation for Gate 2: the read is asynchronous, so `neg_msg` touches the
-session, restarts its idle timer and performs its synchronous authorization check in the
-connection-loop prefix, then runs the visibility refresh and reconciliation as a continuation.
-Session removal, close, replacement, timeout and drain cancel that read through the session's
-cancellation channel. If the refresh cannot complete (budget saturation, read timeout, storage
-error), the session fails closed with a terminal `NEG-ERR` instead of using the stale snapshot;
-new events added after opening do not join the existing snapshot.
+rechecking soft deletion or NIP-56 moderation. Rust now performs a bounded, budgeted
+**candidate-membership check** for the sealed snapshot's IDs before every `NEG-MSG`: the storage
+layer applies the same filter, liveness and moderation predicates to those candidate IDs only
+(PostgreSQL binds the ID list in SQL; LMDB checks each candidate through its matcher). It does
+not reload the whole filter set, so new matching events arriving after opening — even with
+timestamps older than the snapshot — cannot displace or drop a still-visible snapshot ID. The
+session keeps the visible candidates and rebuilds its sealed set when deletion, moderation or
+expiry removed any item. This adds a second port-only deviation for Gate 2: the check is
+asynchronous, so `neg_msg` touches the session, restarts its idle timer and performs its
+synchronous authorization check in the connection-loop prefix, then runs the visibility refresh
+and reconciliation as a continuation. Session removal, close, replacement, timeout and drain
+cancel that read through the session's cancellation channel. If the refresh cannot complete
+(budget saturation, read timeout, storage error), the session fails closed with a terminal
+`NEG-ERR` instead of using the stale snapshot; new events added after opening do not join the
+existing snapshot.

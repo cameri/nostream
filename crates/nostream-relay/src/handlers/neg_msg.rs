@@ -10,10 +10,10 @@ use nostream_core::nip42;
 use tokio::sync::watch;
 
 use crate::error::RelayError;
-use crate::handlers::reconciliation_read::{BudgetedRead, read_items_within_budget};
+use crate::handlers::reconciliation_read::{BudgetedRead, ReadPurpose, read_items_within_budget};
 use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
 use crate::negentropy_sessions::{NegentropySession, NegentropySessionToken, PublishOutcome};
-use crate::nip77::{get_nip77_limits, is_nip77_active};
+use crate::nip77::is_nip77_active;
 
 /// The handler's ordering-sensitive prefix: take the session, restart its idle timer, and
 /// check current authorization on the connection loop before spawning the visibility refresh
@@ -45,11 +45,12 @@ pub fn begin(message: NegMsgMessage, context: &Arc<HandlerContext>) -> Option<Ha
         return None;
     };
 
-    let filter = session
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .filter
-        .clone();
+    let (filter, candidates) = {
+        let session = session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (session.filter.clone(), session.snapshot_ids())
+    };
 
     // Access can lapse while a session is open (e.g. NIP-42 auth expiring), so check it on
     // every message.
@@ -74,7 +75,16 @@ pub fn begin(message: NegMsgMessage, context: &Arc<HandlerContext>) -> Option<Ha
     let context = Arc::clone(context);
 
     Some(Box::pin(async move {
-        process(message, session, token, filter, cancellation, context).await;
+        process(
+            message,
+            session,
+            token,
+            filter,
+            candidates,
+            cancellation,
+            context,
+        )
+        .await;
     }))
 }
 
@@ -88,21 +98,24 @@ async fn process(
     session: Arc<Mutex<NegentropySession>>,
     token: NegentropySessionToken,
     filter: Filter,
+    candidates: Vec<EventId>,
     mut cancellation: watch::Receiver<bool>,
     context: Arc<HandlerContext>,
 ) {
     let subscription_id = message.subscription_id.clone();
     let sessions = context.connection.negentropy_sessions();
-    let limits = get_nip77_limits(&context.settings);
 
     // Revalidate the session's snapshot against the store's current visibility before every
     // round, so events soft-deleted or hidden by NIP-56 moderation after NEG-OPEN cannot be
-    // disclosed by a later NEG-MSG (#1690).
+    // disclosed by a later NEG-MSG (#1690). The check is restricted to the sealed snapshot's
+    // candidates, so newly arrived events cannot displace an older snapshot id.
     let live_items = match read_items_within_budget(
         &mut cancellation,
         &context,
         &filter,
-        limits.max_events_per_session,
+        ReadPurpose::Visibility {
+            candidates: &candidates,
+        },
     )
     .await
     {

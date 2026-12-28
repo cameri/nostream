@@ -8,7 +8,7 @@ use nostream_core::messages::{NegMsgMessage, NegOpenMessage, RelayMessage};
 use nostream_core::nip42;
 use nostream_storage::repositories::ReconciliationItem;
 
-use crate::handlers::reconciliation_read::{BudgetedRead, read_items_within_budget};
+use crate::handlers::reconciliation_read::{BudgetedRead, ReadPurpose, read_items_within_budget};
 use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
 use crate::negentropy_sessions::{
     NegentropyReservation, NegentropySession, NegentropySessionToken, NegentropySessions,
@@ -92,7 +92,9 @@ async fn process(
         reservation.cancellation(),
         &context,
         &filter,
-        limits.max_events_per_session,
+        ReadPurpose::Opening {
+            max_events: limits.max_events_per_session,
+        },
     )
     .await
     {

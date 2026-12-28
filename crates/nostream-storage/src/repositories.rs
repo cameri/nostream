@@ -7,11 +7,14 @@
 //! a thenable with `.stream()`; here the two query methods return [`QueryStream`], which
 //! borrows the store for the stream's life.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use futures_core::Stream;
+use futures_util::StreamExt;
 use nostream_core::{EventId, Kind, KindSelector, Pubkey, SettingsPubkey};
 
 use crate::error::StorageError;
@@ -789,6 +792,48 @@ pub trait EventRepository: Send + Sync {
 
             Ok(ReconciliationRead {
                 stream,
+                cancel: Box::new(|| {}),
+                settled: Box::pin(std::future::ready(())),
+            })
+        })
+    }
+
+    /// Revalidates a known NIP-77 snapshot by returning the candidate ids still visible under
+    /// `filter` right now (#1690).
+    ///
+    /// Unlike [`find_reconciliation_items`](Self::find_reconciliation_items), new events that
+    /// match the filter do not displace snapshot candidates. The default implementation scans
+    /// the current matching stream and keeps only candidate ids; backends with indexed id lookup
+    /// override it.
+    fn open_reconciliation_revalidation<'a>(
+        &'a self,
+        filter: &'a nostream_core::Filter,
+        candidates: &'a [EventId],
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            if candidates.is_empty() {
+                return Ok(ReconciliationRead {
+                    stream: Box::pin(futures_util::stream::empty()),
+                    cancel: Box::new(|| {}),
+                    settled: Box::pin(std::future::ready(())),
+                });
+            }
+
+            let stream = self.find_reconciliation_items(filter).await?;
+            let wanted: Arc<HashSet<EventId>> = Arc::new(candidates.iter().copied().collect());
+            let filtered = stream.filter_map(move |item| {
+                let wanted = Arc::clone(&wanted);
+                async move {
+                    match item {
+                        Ok(item) if wanted.contains(&item.event_id) => Some(Ok(item)),
+                        Ok(_) => None,
+                        Err(error) => Some(Err(error)),
+                    }
+                }
+            });
+
+            Ok(ReconciliationRead {
+                stream: Box::pin(filtered),
                 cancel: Box::new(|| {}),
                 settled: Box::pin(std::future::ready(())),
             })

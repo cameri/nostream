@@ -3,7 +3,7 @@
 //! hex prefix groups, kind/time criteria, NIP-50 search, NIP-56 exclusion, one `EXISTS` per
 //! tag name, `UNION` across filters, and the capture's per-branch `ORDER BY`/`LIMIT`.
 
-use nostream_core::Filter;
+use nostream_core::{EventId, Filter};
 use sqlx::postgres::PgArguments;
 use sqlx::{AssertSqlSafe, Postgres};
 
@@ -196,6 +196,29 @@ pub(crate) fn find_reconciliation_items_limited(
     max_items: u64,
 ) -> Result<EventQuery, StorageError> {
     find_reconciliation_items_with_limit(filter, gates, now, Some(max_items))
+}
+
+/// Composes the visibility revalidation for a NIP-77 snapshot's candidate ids (#1690): the
+/// same filter, liveness and moderation predicates as a fresh read, restricted to those ids
+/// so newly arrived matching events cannot displace snapshot items.
+pub(crate) fn revalidate_reconciliation_items(
+    filter: &Filter,
+    gates: &Gates,
+    now: i64,
+    candidates: &[EventId],
+) -> Result<EventQuery, StorageError> {
+    let mut builder = Builder::default();
+    builder.push(
+        "SELECT events.event_created_at, events.event_id, events.expires_at FROM events WHERE 1 = 1",
+    );
+    let ids: Vec<Vec<u8>> = candidates.iter().map(|id| id.as_bytes().to_vec()).collect();
+    let slot = builder.arg(Arg::BytesList(ids));
+    builder.push(&format!(" AND events.event_id = ANY({slot})"));
+    push_conditions(&mut builder, filter, gates)?;
+    push_live_only(&mut builder, now);
+    builder.push(" ORDER BY event_created_at ASC, event_id ASC");
+
+    Ok(builder.finish())
 }
 
 fn find_reconciliation_items_with_limit(
@@ -890,6 +913,20 @@ plainto_tsquery('simple'::regconfig, $2)"
         let text = sql(&query);
         assert!(text.ends_with(" LIMIT $2"), "{text}");
         assert_eq!(query.args.items, vec![Arg::BigInt(42), Arg::BigInt(101)]);
+    }
+
+    #[test]
+    fn snapshot_revalidation_restricts_the_query_to_candidate_ids() {
+        let id = EventId::from_byte_array([7; 32]);
+        let query =
+            revalidate_reconciliation_items(&filter(), &gates(false, false), 42, &[id]).unwrap();
+        let text = sql(&query);
+        assert!(text.contains("events.event_id = ANY($1)"), "{text}");
+        assert!(text.contains("events.deleted_at IS NULL"), "{text}");
+        assert_eq!(
+            query.args.items[0],
+            Arg::BytesList(vec![id.as_bytes().to_vec()])
+        );
     }
 
     #[test]

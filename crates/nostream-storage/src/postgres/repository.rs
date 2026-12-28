@@ -83,6 +83,24 @@ impl EventRepository for PostgresBackend {
         })
     }
 
+    fn open_reconciliation_revalidation<'a>(
+        &'a self,
+        filter: &'a Filter,
+        candidates: &'a [EventId],
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            let gates = self.gates();
+            events::open_reconciliation_revalidation(
+                &self.reader,
+                filter,
+                &gates,
+                self.now_secs(),
+                candidates,
+            )
+            .await
+        })
+    }
+
     fn find_stored<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<EventRecord>> {
         Box::pin(async move { events::find_stored(&self.master, id).await })
     }

@@ -369,6 +369,25 @@ pub(crate) async fn open_reconciliation_read<'a>(
     now: i64,
 ) -> Result<ReconciliationRead<'a>, StorageError> {
     let query = sql::find_reconciliation_items_limited(filter, gates, now, max_items)?;
+    spawn_reconciliation_query(reader, query).await
+}
+
+/// Bounded revalidation of a NIP-77 snapshot's candidate ids (#1690).
+pub(crate) async fn open_reconciliation_revalidation<'a>(
+    reader: &'a sqlx::PgPool,
+    filter: &Filter,
+    gates: &Gates,
+    now: i64,
+    candidates: &[EventId],
+) -> Result<ReconciliationRead<'a>, StorageError> {
+    let query = sql::revalidate_reconciliation_items(filter, gates, now, candidates)?;
+    spawn_reconciliation_query(reader, query).await
+}
+
+async fn spawn_reconciliation_query<'a>(
+    reader: &'a sqlx::PgPool,
+    query: EventQuery,
+) -> Result<ReconciliationRead<'a>, StorageError> {
     let connection = reader.acquire().await?;
     let (sender, receiver) = mpsc::channel(32);
     let (cancel_sender, cancel_receiver) = watch::channel(false);
