@@ -294,13 +294,18 @@ rechecking soft deletion or NIP-56 moderation. Rust now performs a bounded, budg
 layer applies the same filter, liveness and moderation predicates to those candidate IDs only
 (PostgreSQL binds the ID list in SQL; LMDB checks each candidate through its matcher). It does
 not reload the whole filter set, so new matching events arriving after opening — even with
-timestamps older than the snapshot — cannot displace or drop a still-visible snapshot ID. The
-session keeps the visible candidates and rebuilds its sealed set when deletion, moderation or
-expiry removed any item. This adds a second port-only deviation for Gate 2: the check is
-asynchronous, so `neg_msg` touches the session, restarts its idle timer and performs its
-synchronous authorization check in the connection-loop prefix, then runs the visibility refresh
-and reconciliation as a continuation. Session removal, close, replacement, timeout and drain
-cancel that read through the session's cancellation channel. If the refresh cannot complete
-(budget saturation, read timeout, storage error), the session fails closed with a terminal
-`NEG-ERR` instead of using the stale snapshot; new events added after opening do not join the
-existing snapshot.
+timestamps older than the snapshot — cannot displace or drop a still-visible snapshot ID. Both
+the NIP-77 opening read and the visibility check use PostgreSQL's primary/master pool on this
+port, never a configured read replica, because deletion and actionable-moderation commits land
+on the primary and replica lag must not preserve a stale ID in a reply. The session keeps the
+visible candidates and rebuilds its sealed set when deletion, moderation or expiry removed any
+item. This adds a second port-only deviation for Gate 2: the check is asynchronous, so
+`neg_msg` admits at most one in-flight round per session (an overlapping `NEG-MSG` is rejected
+with `blocked: a reconciliation round is already in progress` and closes the session), touches
+the session, restarts its idle timer and performs its synchronous authorization check in the
+connection-loop prefix, then runs the visibility refresh and reconciliation as a continuation.
+The round slot is released when that continuation completes or is cancelled. Session removal,
+close, replacement, timeout and drain cancel the read through the session's cancellation
+channel. If the refresh cannot complete (budget saturation, read timeout, storage error), the
+session fails closed with a terminal `NEG-ERR` instead of using the stale snapshot; new events
+added after opening do not join the existing snapshot.

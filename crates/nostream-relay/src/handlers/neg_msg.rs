@@ -1,18 +1,17 @@
 //! The `neg-msg-message-handler.ts` handler (NIP-77).
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use nostream_core::EventId;
 use nostream_core::Filter;
 use nostream_core::messages::{NegMsgMessage, RelayMessage};
 use nostream_core::nip42;
-use tokio::sync::watch;
 
 use crate::error::RelayError;
 use crate::handlers::reconciliation_read::{BudgetedRead, ReadPurpose, read_items_within_budget};
 use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
-use crate::negentropy_sessions::{NegentropySession, NegentropySessionToken, PublishOutcome};
+use crate::negentropy_sessions::{NegentropyRound, PublishOutcome, RoundAdmission};
 use crate::nip77::is_nip77_active;
 
 /// The handler's ordering-sensitive prefix: take the session, restart its idle timer, and
@@ -36,16 +35,33 @@ pub fn begin(message: NegMsgMessage, context: &Arc<HandlerContext>) -> Option<Ha
         return None;
     }
 
-    let Some((session, token, cancellation)) = sessions.touch(&subscription_id) else {
-        context.send_neg_err(
-            &subscription_id,
-            "closed: unknown negentropy subscription",
-            None,
-        );
-        return None;
+    let round = match sessions.begin_round(&subscription_id) {
+        RoundAdmission::Ready(round) => round,
+        RoundAdmission::Missing => {
+            context.send_neg_err(
+                &subscription_id,
+                "closed: unknown negentropy subscription",
+                None,
+            );
+            return None;
+        }
+        RoundAdmission::Busy(token) => {
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "blocked: a reconciliation round is already in progress",
+                    None,
+                ),
+            );
+            return None;
+        }
     };
-
+    let token = round.token();
     let (filter, candidates) = {
+        let session = round.session();
         let session = session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -75,16 +91,7 @@ pub fn begin(message: NegMsgMessage, context: &Arc<HandlerContext>) -> Option<Ha
     let context = Arc::clone(context);
 
     Some(Box::pin(async move {
-        process(
-            message,
-            session,
-            token,
-            filter,
-            candidates,
-            cancellation,
-            context,
-        )
-        .await;
+        process(message, round, filter, candidates, context).await;
     }))
 }
 
@@ -95,22 +102,22 @@ enum RoundFailure {
 
 async fn process(
     message: NegMsgMessage,
-    session: Arc<Mutex<NegentropySession>>,
-    token: NegentropySessionToken,
+    mut round: NegentropyRound,
     filter: Filter,
     candidates: Vec<EventId>,
-    mut cancellation: watch::Receiver<bool>,
     context: Arc<HandlerContext>,
 ) {
     let subscription_id = message.subscription_id.clone();
     let sessions = context.connection.negentropy_sessions();
+    let token = round.token();
+    let session = round.session();
 
     // Revalidate the session's snapshot against the store's current visibility before every
     // round, so events soft-deleted or hidden by NIP-56 moderation after NEG-OPEN cannot be
     // disclosed by a later NEG-MSG (#1690). The check is restricted to the sealed snapshot's
     // candidates, so newly arrived events cannot displace an older snapshot id.
     let live_items = match read_items_within_budget(
-        &mut cancellation,
+        round.cancellation(),
         &context,
         &filter,
         ReadPurpose::Visibility {

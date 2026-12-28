@@ -1205,3 +1205,60 @@ async fn older_events_arriving_after_open_do_not_displace_snapshot_items() {
         "the client held nothing extra: {have_ids:?}"
     );
 }
+
+#[tokio::test]
+async fn an_overlapping_neg_msg_round_is_rejected_and_closes_the_session() {
+    let fixture = Fixture::new(settings_with_nip77(Some(nip77(100, 3, 60_000))));
+    fixture.seed_event(stored_event(0)).await;
+    let gate = fixture.events.gate_reads();
+    let server = start_with_budget(fixture, 1, Duration::from_secs(60)).await;
+    let (mut client, _challenge) = server.connect().await;
+
+    client
+        .send(&neg_open_frame(
+            "sync1",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    wait_until(
+        || server.fixture.events.reads() == 1,
+        "the opening read reached the gate",
+    )
+    .await;
+    gate.add_permits(1);
+    assert!(payload_of(&client.expect_frame().await).starts_with(&[0x61]));
+    wait_until(
+        || server.relay.reconciliation_budget().available() == 1,
+        "the opening read returned its permit",
+    )
+    .await;
+    // The gate keeps the permit its stream returned after opening; drain it so the next read
+    // actually waits at the gate.
+    let _leftover_gate_permit = gate
+        .try_acquire()
+        .expect("the opening stream returned its gate permit");
+
+    client
+        .send(&neg_msg_frame("sync1", &initial_message()))
+        .await;
+    wait_until(
+        || server.fixture.events.reads() == 2,
+        "the first NEG-MSG refresh reached the gate",
+    )
+    .await;
+    assert_eq!(server.relay.reconciliation_budget().available(), 0);
+
+    client
+        .send(&neg_msg_frame("sync1", &initial_message()))
+        .await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["NEG-ERR","sync1","blocked: a reconciliation round is already in progress"]"#
+    );
+    wait_until(
+        || server.relay.reconciliation_budget().available() == 1,
+        "cancelling the active round returned its permit",
+    )
+    .await;
+}
