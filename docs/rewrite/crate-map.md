@@ -55,7 +55,7 @@ eight `crates/*/src/lib.rs` files whose crates have a TypeScript ancestor; brace
 directory tokens were expanded to their files. 305 of the 357 head files are named by a `lib.rs`
 block; the others are named here from a call site, an ADR, or a recorded reason.
 
-**Totals over the 358 rows**, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 38, `nostream-relay` 43, `nostream-cli` 22, `nostream-storage` 23, `nostream-config` 9; 80 rows
+**Totals over the 358 rows**, counted at `4a6ac813`, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 38, `nostream-relay` 43, `nostream-cli` 22, `nostream-storage` 23, `nostream-config` 9; 80 rows
 name no crate because nothing replaced them. By class: `moved` 216, `split` 32,
 `type-only` 30, and 80 rows that are `not moved`, naming `#865` 19, `#867` 41, `#868` 1, `#1036` 10, `#1336` 9.
 
