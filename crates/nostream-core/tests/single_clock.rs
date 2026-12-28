@@ -635,7 +635,15 @@ fn collect_aliases(tokens: &[Token<'_>]) -> AliasScopes {
             let close = matching_delimiter(tokens, index + 3);
             let body_aliases = collect_macro_aliases(tokens, index + 3, close);
             macro_aliases.insert((*name).to_owned(), body_aliases);
-            index += 1;
+            let body_scope = scopes.parent.len();
+            scopes.parent.push(Some(current));
+            scopes.aliases.push(HashMap::new());
+            scope_module_paths.push(scope_module_paths[current].clone());
+            let end = (close + 1).min(tokens.len());
+            for token_scope in &mut scopes.token_scopes[index..end] {
+                *token_scope = body_scope;
+            }
+            index = end;
             continue;
         }
         if let TokenKind::Ident(name) = tokens[index].kind
@@ -715,7 +723,10 @@ fn scan_source(source: &str) -> Vec<(usize, &'static str)> {
         let qualified_scope = qualified_module_path(&tokens, index)
             .and_then(|path| aliases.modules.get(&path).copied());
         let needle = if let Some(scope) = qualified_scope {
-            aliases.aliases[scope].get(name).copied()
+            aliases.aliases[scope]
+                .get(name)
+                .copied()
+                .or_else(|| canonical_clock_needle(name))
         } else {
             aliases
                 .resolve(aliases.token_scopes[index], name)
@@ -1116,6 +1127,14 @@ fn uninvoked_macro_does_not_leak_clock_alias() {
         "macro_rules! import_clock { () => { use std::time::SystemTime as WallTime; }; } fn probe() { let _ = WallTime::now(); }",
         &[],
     );
+    assert_scan(
+        "macro_rules! m ( () => ( use std::time::SystemTime as W; ) ); fn probe() { let _ = W::now(); }",
+        &[],
+    );
+    assert_scan(
+        "macro_rules! m { () => { mod a { pub use std::time::SystemTime as Clock; } }; } fn probe() { let _ = a::Clock::now(); }",
+        &[],
+    );
 }
 
 #[test]
@@ -1223,6 +1242,18 @@ fn qualified_clock_alias_stays_in_named_module_and_shadows_local() {
     assert_scan(
         "mod a { pub use std::time::SystemTime as Clock; }\nfn probe() { use chrono::Utc as Clock; let _ = a::Clock::now(); }",
         &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "mod a {}\nfn probe() { let _ = a::SystemTime::now(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "use std::time::SystemTime as Clock;\nmod a { pub use chrono::Utc as Clock; }\nfn probe() { let _ = a::Clock::now(); }",
+        &[(3, "Utc::now")],
+    );
+    assert_scan(
+        "mod a { fn f() { let _ = a::SystemTime::now(); } }",
+        &[(1, "SystemTime::now")],
     );
 }
 
