@@ -1282,6 +1282,8 @@ fn char_literal_end_handles_utf8_widths() {
     assert_eq!(char_literal_end(b"'a", 0), None);
     assert_eq!(char_literal_end(b"'ab'", 0), None);
     assert_eq!(char_literal_end(b"''", 0), None);
+    assert_eq!(char_literal_end(b"'\xFF'", 0), None);
+    assert_eq!(char_literal_end(b"'\xC3''", 0), None);
 }
 
 #[test]
