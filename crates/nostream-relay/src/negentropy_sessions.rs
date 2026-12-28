@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use nostream_core::EventId;
 use nostream_core::filter::Filter;
 use nostream_core::messages::{NegErrMessage, RelayMessage};
 use nostream_core::negentropy::{Negentropy, NegentropyStorageVector, storage_from_items};
@@ -51,6 +52,21 @@ impl NegentropySession {
             negentropy,
             frame_size_limit,
         })
+    }
+
+    /// Keeps only snapshot items whose ids the store still reports as visible, rebuilding the
+    /// sealed set when deletion or moderation removed any (#1690).
+    pub(crate) fn retain_current_visibility(
+        &mut self,
+        live_ids: &HashSet<EventId>,
+    ) -> Result<(), RelayError> {
+        let before = self.items.len();
+        self.items.retain(|item| live_ids.contains(&item.event_id));
+        if self.items.len() != before {
+            self.negentropy = build_negentropy(&self.items, self.frame_size_limit)?;
+        }
+
+        Ok(())
     }
 
     /// Runs one reconciliation round, first dropping snapshot items whose expiry deadline is
@@ -106,6 +122,11 @@ impl NegentropyReservation {
     /// The ownership token to pass to `is_current` / `activate_and_publish` / `fail_if_current`.
     pub fn token(&self) -> NegentropySessionToken {
         self.token
+    }
+
+    /// The raw cancellation receiver for a shared bounded repository read.
+    pub(crate) fn cancellation(&mut self) -> &mut watch::Receiver<bool> {
+        &mut self.cancellation
     }
 
     /// Resolves once a replacement, close, timeout or drain has cancelled this reservation.
@@ -305,7 +326,6 @@ impl NegentropySessions {
         if let Some(timer) = entry.timer.take() {
             timer.abort();
         }
-        entry.cancel.take();
         entry.session = Some(Arc::new(Mutex::new(session)));
         entry.idle_timeout_ms = idle_timeout_ms;
         entry.activity = entry.activity.wrapping_add(1);
@@ -397,8 +417,12 @@ impl NegentropySessions {
     pub fn touch(
         self: &Arc<Self>,
         subscription_id: &str,
-    ) -> Option<(Arc<Mutex<NegentropySession>>, NegentropySessionToken)> {
-        let (session, token, activity, timeout) = {
+    ) -> Option<(
+        Arc<Mutex<NegentropySession>>,
+        NegentropySessionToken,
+        watch::Receiver<bool>,
+    )> {
+        let (session, token, cancellation, activity, timeout) = {
             let mut state = lock(&self.state);
             let pending = state
                 .entries
@@ -421,13 +445,14 @@ impl NegentropySessions {
             );
             let entry = state.entries.get_mut(subscription_id)?;
             let token = entry.token;
+            let cancellation = entry.cancel.as_ref()?.subscribe();
             entry.activity = entry.activity.wrapping_add(1);
             let activity = entry.activity;
             let timeout = entry.idle_timeout_ms;
             if let Some(timer) = entry.timer.take() {
                 timer.abort();
             }
-            (session, token, activity, timeout)
+            (session, token, cancellation, activity, timeout)
         };
 
         if let Some(timer) = self.start_timer(subscription_id, token, activity, timeout) {
@@ -446,7 +471,7 @@ impl NegentropySessions {
             }
         }
 
-        Some((session, token))
+        Some((session, token, cancellation))
     }
 
     /// Closes `subscription_id`, if present.

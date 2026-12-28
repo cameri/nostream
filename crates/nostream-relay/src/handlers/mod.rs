@@ -10,12 +10,15 @@
 //! handler as a future to spawn. The rule for which handler takes a prefix: it is the
 //! per-connection state a later frame's handler reads and expects to be there. `subscribe`
 //! registers its subscription and its read, `unsubscribe` clears them, `auth` records the
-//! session a restricted `REQ` is judged against, and `neg_open` reserves a NIP-77 session id
-//! while its event read runs, so those four are prefixes. For `auth` this is stronger than the
+//! session a restricted `REQ` is judged against, `neg_open` reserves a NIP-77 session id while
+//! its event read runs, and `neg_msg` touches its session and checks authorization before its
+//! snapshot refresh, so those five are prefixes. For `auth` this is stronger than the
 //! capture, whose handler awaits two checks before recording the session, so a `REQ` pipelined
 //! behind an `AUTH` may be refused there and is served here; ADR 0005 records the deviation.
-//! `neg_msg` and `neg_close` have no `await` of their own and run on the loop, preserving
-//! order with the session table. `event` and `count` keep their whole body as one future:
+//! `neg_msg` takes its session touch and authorization prefix on the loop and returns a
+//! continuation for the snapshot-visibility read; `neg_close` has no `await` and runs on the
+//! loop, preserving order with the session table. `event` and `count` keep their whole body as
+//! one future:
 //! neither establishes per-connection state that a later frame looks up, and the one shared
 //! table they touch is relay-wide — the event limiter, keyed on the event's author and window
 //! (`RateLimits::event_backoff`). So two pipelined `EVENT`s from one author record their hits in
@@ -31,6 +34,7 @@ pub mod event;
 pub mod neg_close;
 pub mod neg_msg;
 pub mod neg_open;
+mod reconciliation_read;
 pub mod subscribe;
 pub mod unsubscribe;
 
@@ -312,11 +316,7 @@ pub fn begin(
             None
         }
         ClientMessage::NegOpen(message) => neg_open::begin(message, context),
-        ClientMessage::NegMsg(message) => {
-            neg_msg::handle(message, context);
-
-            None
-        }
+        ClientMessage::NegMsg(message) => neg_msg::begin(message, context),
         ClientMessage::NegClose(message) => {
             neg_close::handle(message, context);
 

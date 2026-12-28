@@ -1,17 +1,14 @@
 //! The `neg-open-message-handler.ts` handler (NIP-77).
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use nostream_core::Filter;
 use nostream_core::filter::count_filter_values;
 use nostream_core::messages::{NegMsgMessage, NegOpenMessage, RelayMessage};
 use nostream_core::nip42;
-use nostream_storage::repositories::{QueryStream, ReconciliationItem, ReconciliationRead};
+use nostream_storage::repositories::ReconciliationItem;
 
-use crate::error::RelayError;
+use crate::handlers::reconciliation_read::{BudgetedRead, read_items_within_budget};
 use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
 use crate::negentropy_sessions::{
     NegentropyReservation, NegentropySession, NegentropySessionToken, NegentropySessions,
@@ -21,7 +18,6 @@ use crate::nip77::{
     NEGENTROPY_FRAME_SIZE_LIMIT, Nip77Limits, get_nip77_limits, is_nip77_active,
     subscription_limits,
 };
-use crate::reconciliation_budget::ReconciliationPermit;
 
 /// The handler's ordering-sensitive prefix (`handleMessage`, `:30-130`): validate, claim the
 /// id, and keep the reservation while the event read runs.
@@ -93,7 +89,7 @@ async fn process(
     mut reservation: NegentropyReservation,
 ) {
     let items = match read_items_within_budget(
-        &mut reservation,
+        reservation.cancellation(),
         &context,
         &filter,
         limits.max_events_per_session,
@@ -301,162 +297,6 @@ async fn process(
                     None,
                 ),
             );
-        }
-    }
-}
-
-/// How one budgeted opening read ended.
-enum BudgetedRead {
-    /// The repository stream finished (successfully or with its own error).
-    Finished(Result<Vec<ReconciliationItem>, RelayError>),
-    /// A close, replacement, timeout or drain cancelled the pending reservation.
-    Cancelled,
-    /// The shared budget did not free a permit before the opening read's deadline.
-    BudgetTimedOut,
-    /// The permit was acquired, but the repository read itself exceeded the deadline.
-    ReadTimedOut,
-    /// The raw budget semaphore closed; the request is answered generically.
-    BudgetUnavailable,
-}
-
-/// The budget permit and repository cleanup handles for one live opening read.
-///
-/// Dropping the lease drops the stream and hands the permit to a cleanup task that awaits
-/// the backend's `settled` future, so a timed-out, cancelled, early-capped or aborted socket
-/// read never returns its reader-pool slot while SQLx still holds the connection (#1689).
-struct ReadLease<'a> {
-    stream: QueryStream<'a, ReconciliationItem>,
-    cancel: Option<Box<dyn FnOnce() + Send>>,
-    settled: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
-    permit: Option<ReconciliationPermit>,
-    /// True except for a naturally exhausted/limit-capped stream: cancel closes the
-    /// connection instead of allowing it back into the pool.
-    cancel_on_drop: bool,
-}
-
-impl<'a> ReadLease<'a> {
-    fn new(permit: ReconciliationPermit, read: ReconciliationRead<'a>) -> Self {
-        Self {
-            stream: read.stream,
-            cancel: Some(read.cancel),
-            settled: Some(read.settled),
-            permit: Some(permit),
-            cancel_on_drop: true,
-        }
-    }
-}
-
-impl Drop for ReadLease<'_> {
-    fn drop(&mut self) {
-        let permit = self.permit.take();
-        let cancel = self.cancel.take();
-        let settled = self.settled.take();
-        let keep_cancel = if self.cancel_on_drop {
-            if let Some(cancel) = cancel {
-                cancel();
-            }
-            None
-        } else {
-            cancel
-        };
-
-        let (Some(permit), Some(settled)) = (permit, settled) else {
-            return;
-        };
-
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _keep_cancel = keep_cancel;
-                settled.await;
-                drop(permit);
-            });
-        }
-    }
-}
-
-/// Acquires one permit from the relay-wide reconciliation budget and runs the opening read
-/// under a single deadline covering both the wait and the database work (#1689).
-///
-/// The permit is transferred to [`ReadLease`] only once the repository read is open; every
-/// path that exits early hands it to cleanup rather than releasing it while a connection may
-/// still be in use.
-async fn read_items_within_budget(
-    reservation: &mut NegentropyReservation,
-    context: &HandlerContext,
-    filter: &Filter,
-    max_events: u64,
-) -> BudgetedRead {
-    let max_read_duration = context.reconciliation_budget.max_read_duration();
-    let deadline = tokio::time::Instant::now() + max_read_duration;
-    let permit = tokio::select! {
-        biased;
-        _ = reservation.cancelled() => return BudgetedRead::Cancelled,
-        permit = context.reconciliation_budget.acquire() => match permit {
-            Ok(permit) => permit,
-            Err(_) => return BudgetedRead::BudgetUnavailable,
-        },
-        _ = tokio::time::sleep_until(deadline) => return BudgetedRead::BudgetTimedOut,
-    };
-    if tokio::time::Instant::now() >= deadline {
-        drop(permit);
-        return BudgetedRead::BudgetTimedOut;
-    }
-
-    let cap = usize::try_from(max_events)
-        .unwrap_or(usize::MAX)
-        .saturating_add(1);
-    let max_items = u64::try_from(cap).unwrap_or(u64::MAX);
-    let opened = tokio::select! {
-        biased;
-        _ = reservation.cancelled() => {
-            drop(permit);
-            return BudgetedRead::Cancelled;
-        }
-        opened = tokio::time::timeout_at(
-            deadline,
-            context
-                .stores
-                .events
-                .open_reconciliation_read(filter, max_items),
-        ) => opened,
-    };
-    let read = match opened {
-        Ok(Ok(read)) => read,
-        Ok(Err(error)) => {
-            drop(permit);
-            return BudgetedRead::Finished(Err(error.into()));
-        }
-        Err(_) => {
-            drop(permit);
-            return BudgetedRead::ReadTimedOut;
-        }
-    };
-    let mut lease = ReadLease::new(permit, read);
-    let mut items = Vec::new();
-
-    loop {
-        let next = tokio::select! {
-            biased;
-            _ = reservation.cancelled() => return BudgetedRead::Cancelled,
-            next = tokio::time::timeout_at(deadline, lease.stream.next()) => match next {
-                Ok(next) => next,
-                Err(_) => return BudgetedRead::ReadTimedOut,
-            },
-        };
-
-        match next {
-            Some(Ok(item)) => {
-                items.push(item);
-                if items.len() >= cap {
-                    lease.cancel_on_drop = false;
-                    return BudgetedRead::Finished(Ok(items));
-                }
-            }
-            Some(Err(error)) => return BudgetedRead::Finished(Err(error.into())),
-            None => {
-                lease.cancel_on_drop = false;
-                return BudgetedRead::Finished(Ok(items));
-            }
         }
     }
 }

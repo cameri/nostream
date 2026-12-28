@@ -256,8 +256,8 @@ parity deviations are recorded here for Gate 2:
   serialize them. The sink's refusal result is reported as `PublishOutcome::Refused` instead of
   `Published`, but handlers do not send a different frame for that case.
 
-Snapshot staleness after a later deletion or moderation action is tracked separately; this
-amendment covers the concurrency, pending-reservation and NIP-40 expiry differences above.
+Snapshot staleness after a later deletion or moderation action is addressed by #1690 below;
+this amendment covers the concurrency, pending-reservation and NIP-40 expiry differences above.
 
 ## Amended by #1689 — NIP-77 reconciliation read budget
 
@@ -285,3 +285,17 @@ socket-aborted read cancels its repository stream and hands the permit to a clea
 awaits that settlement without delaying the client's timeout frame. These are port-only
 protections and failure strings: the capture has no aggregate read budget, no opening-read
 deadline and no pending-reservation cancellation.
+
+## Amended by #1690 — NIP-77 snapshot visibility revalidation
+
+The capture's `NEG-MSG` handler uses the sealed snapshot opened at `NEG-OPEN` without
+rechecking soft deletion or NIP-56 moderation. Rust now re-runs the session filter as a bounded
+budgeted read before every `NEG-MSG`, intersects the sealed snapshot with the currently visible
+IDs, and rebuilds the sealed set when deletion, moderation or expiry removed any item. This
+adds a second port-only deviation for Gate 2: the read is asynchronous, so `neg_msg` touches the
+session, restarts its idle timer and performs its synchronous authorization check in the
+connection-loop prefix, then runs the visibility refresh and reconciliation as a continuation.
+Session removal, close, replacement, timeout and drain cancel that read through the session's
+cancellation channel. If the refresh cannot complete (budget saturation, read timeout, storage
+error), the session fails closed with a terminal `NEG-ERR` instead of using the stale snapshot;
+new events added after opening do not join the existing snapshot.
