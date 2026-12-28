@@ -165,16 +165,42 @@ fn skip_string(bytes: &[u8], index: usize) -> usize {
 fn char_literal_end(bytes: &[u8], index: usize) -> Option<usize> {
     let next = *bytes.get(index + 1)?;
     if next == b'\\' {
-        bytes.get(index + 2)?;
-        let mut cursor = index + 3;
-        let limit = (index + 14).min(bytes.len());
-        while cursor < limit {
-            if bytes[cursor] == b'\'' {
-                return Some(cursor + 1);
+        let escape = *bytes.get(index + 2)?;
+        let closing = match escape {
+            b'u' if bytes.get(index + 3) == Some(&b'{') => {
+                let mut cursor = index + 4;
+                let mut digits = 0usize;
+                loop {
+                    match *bytes.get(cursor)? {
+                        b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
+                            digits += 1;
+                            cursor += 1;
+                        }
+                        b'_' if digits > 0 => cursor += 1,
+                        b'}' => break,
+                        _ => return None,
+                    }
+                }
+                if digits == 0 {
+                    return None;
+                }
+                cursor + 1
             }
-            cursor += 1;
+            b'x' => {
+                let high = *bytes.get(index + 3)?;
+                let low = *bytes.get(index + 4)?;
+                if !high.is_ascii_hexdigit() || !low.is_ascii_hexdigit() {
+                    return None;
+                }
+                index + 5
+            }
+            b'u' => return None,
+            _ => index + 3,
+        };
+        if bytes.get(closing) != Some(&b'\'') {
+            return None;
         }
-        return None;
+        return Some(closing + 1);
     }
     if next == b'\'' {
         return None;
@@ -457,43 +483,76 @@ fn skip_to_semicolon(tokens: &[Token<'_>], mut index: usize) -> usize {
 fn parse_use_group(
     tokens: &[Token<'_>],
     mut index: usize,
+    prefix: &[&str],
+    rooted: bool,
     aliases: &mut HashMap<String, &'static str>,
+    imports: &mut HashMap<String, ImportPath>,
 ) -> usize {
-    let mut depth = 1usize;
     while index < tokens.len() {
         match tokens[index].kind {
+            TokenKind::Other(b'}') => return index + 1,
+            TokenKind::Other(b',') => {
+                index += 1;
+                continue;
+            }
             TokenKind::Other(b'{') => {
-                depth += 1;
+                index = parse_use_group(tokens, index + 1, prefix, rooted, aliases, imports);
+                continue;
+            }
+            TokenKind::Other(b'*') => {
                 index += 1;
                 continue;
             }
-            TokenKind::Other(b'}') => {
-                depth -= 1;
+            TokenKind::Ident(_) => {}
+            _ => {
                 index += 1;
-                if depth == 0 {
-                    return index;
-                }
                 continue;
             }
-            _ => {}
         }
-        if let TokenKind::Ident(segment) = tokens[index].kind
-            && let Some(Token {
-                kind: TokenKind::Ident("as"),
-                ..
-            }) = tokens.get(index + 1)
-            && let Some(Token {
-                kind: TokenKind::Ident(alias),
-                ..
-            }) = tokens.get(index + 2)
+        let mut path: Vec<&str> = prefix.to_vec();
+        while let Some(Token {
+            kind: TokenKind::Ident(segment),
+            ..
+        }) = tokens.get(index)
         {
-            if let Some(needle) = canonical_clock_needle(segment) {
-                aliases.insert((*alias).to_owned(), needle);
+            path.push(segment);
+            index += 1;
+            match tokens.get(index).map(|token| token.kind) {
+                Some(TokenKind::PathSep) => {
+                    index += 1;
+                    if matches!(
+                        tokens.get(index).map(|token| token.kind),
+                        Some(TokenKind::Other(b'{'))
+                    ) {
+                        index = parse_use_group(tokens, index + 1, &path, rooted, aliases, imports);
+                        break;
+                    }
+                    if matches!(
+                        tokens.get(index).map(|token| token.kind),
+                        Some(TokenKind::Other(b'*'))
+                    ) {
+                        index += 1;
+                        break;
+                    }
+                }
+                Some(TokenKind::Ident("as")) => {
+                    index += 1;
+                    if let Some(Token {
+                        kind: TokenKind::Ident(alias),
+                        ..
+                    }) = tokens.get(index)
+                    {
+                        record_import_binding(segment, alias, &path, rooted, aliases, imports);
+                        index += 1;
+                    }
+                    break;
+                }
+                _ => {
+                    record_unaliased_import(segment, &path, rooted, imports);
+                    break;
+                }
             }
-            index += 3;
-            continue;
         }
-        index += 1;
     }
     index
 }
@@ -560,7 +619,7 @@ fn parse_use_item(
         tokens.get(index).map(|token| token.kind),
         Some(TokenKind::Other(b'{'))
     ) {
-        let end = parse_use_group(tokens, index + 1, aliases);
+        let end = parse_use_group(tokens, index + 1, &[], rooted, aliases, imports);
         return skip_to_semicolon(tokens, end);
     }
     let mut path: Vec<&str> = Vec::new();
@@ -580,7 +639,7 @@ fn parse_use_item(
                     tokens.get(index).map(|token| token.kind),
                     Some(TokenKind::Other(b'{'))
                 ) {
-                    let end = parse_use_group(tokens, index + 1, aliases);
+                    let end = parse_use_group(tokens, index + 1, &path, rooted, aliases, imports);
                     return skip_to_semicolon(tokens, end);
                 }
             }
@@ -662,15 +721,37 @@ impl AliasScopes {
         } else {
             self.module_of_scope[token_scope]
         };
-        for &segment in &path.segments {
+        for (position, &segment) in path.segments.iter().enumerate() {
             module = match segment {
                 "crate" => 0,
                 "self" => module,
                 "super" => self.parent_module(module)?,
+                other if position == 0 && !path.rooted => {
+                    self.resolve_lexical_module(token_scope, module, other)?
+                }
                 other => self.modules[module].get(other).copied()?,
             };
         }
         Some(module)
+    }
+
+    fn resolve_lexical_module(
+        &self,
+        token_scope: usize,
+        module: usize,
+        name: &str,
+    ) -> Option<usize> {
+        let mut scope = Some(token_scope);
+        while let Some(current) = scope {
+            if let Some(found) = self.modules[current].get(name) {
+                return Some(*found);
+            }
+            if current == module {
+                break;
+            }
+            scope = self.parent[current];
+        }
+        None
     }
 
     fn lookup_alias(&self, scope: usize, name: &str) -> Option<&'static str> {
@@ -1666,5 +1747,64 @@ fn qualified_alias_resolves_through_explicit_reexport() {
     assert_scan(
         "mod a { pub use super::Clock; }\nfn probe() { let _ = a::Clock::now(); }",
         &[],
+    );
+}
+
+#[test]
+fn unicode_escape_char_literal_in_attribute_does_not_hide_test_module() {
+    assert_scan(
+        r#"#[cfg(test)]
+#[cfg_attr(any(), foo('\u{1_f_6_0_0}'['x']))]
+mod tests { fn t() { std::time::SystemTime::now(); } }
+fn prod() { std::time::SystemTime::now(); }"#,
+        &[(4, "SystemTime::now")],
+    );
+    assert_eq!(char_literal_end(br"'\u{1_f_6_0_0}'", 0), Some(15));
+    assert_eq!(char_literal_end(br"'\u{1_f_6_0_0'", 0), None);
+    assert_eq!(char_literal_end(br"'\u{1_f_g_0_0}'", 0), None);
+    assert_eq!(char_literal_end(br"'\u{}'", 0), None);
+}
+
+#[test]
+fn grouped_reexports_record_import_paths() {
+    assert_scan(
+        "pub use std::time::SystemTime as Clock;\nmod a { pub use super::{Clock}; }\nfn probe() { let _ = a::Clock::now(); }",
+        &[(3, "SystemTime::now")],
+    );
+    assert_scan(
+        "pub use std::time::SystemTime as Clock;\nmod a { pub use super::{Clock as C}; }\nfn probe() { let _ = a::C::now(); }",
+        &[(3, "SystemTime::now")],
+    );
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as Clock; }\nmod b { pub use super::a::{Clock}; }\nfn probe() { let _ = b::Clock::now(); }",
+        &[(3, "SystemTime::now")],
+    );
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as Clock; }\nmod b { pub use super::{a::{Clock}}; }\nfn probe() { let _ = b::Clock::now(); }",
+        &[(3, "SystemTime::now")],
+    );
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as Clock; }\nmod b { pub use super::{a::{Clock as C}}; }\nfn probe() { let _ = b::C::now(); }",
+        &[(3, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn block_local_modules_resolve_before_enclosing_modules() {
+    assert_scan(
+        "fn f() {\n    mod a { pub use std::time::SystemTime as W; }\n    let _ = a::W::now();\n}",
+        &[(3, "SystemTime::now")],
+    );
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as W; }\nfn f() {\n    mod a { pub struct W; impl W { pub fn now() {} } }\n    let _ = a::W::now();\n}",
+        &[],
+    );
+    assert_scan(
+        "mod a { pub struct W; impl W { pub fn now() {} } }\nfn f() {\n    mod a { pub use std::time::SystemTime as W; }\n    let _ = a::W::now();\n}",
+        &[(4, "SystemTime::now")],
+    );
+    assert_scan(
+        "fn f() {\n    {\n        mod a { pub use std::time::SystemTime as W; }\n        let _ = a::W::now();\n    }\n}",
+        &[(4, "SystemTime::now")],
     );
 }
