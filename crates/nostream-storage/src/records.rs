@@ -89,7 +89,7 @@ pub enum ReplacementKey<'a> {
 /// only [`EventRecord::with_deduplication`] can produce); such a record keeps its own row.
 pub fn replacement_key(record: &EventRecord) -> Option<(Pubkey, u64, ReplacementKey<'_>)> {
     let kind = record.event.kind;
-    if !kind.is_replaceable() && !kind.is_parameterized_replaceable() {
+    if !nostream_kinds::classify(kind.0).has_replacement_key() {
         return None;
     }
 
@@ -110,7 +110,12 @@ pub fn replacement_key(record: &EventRecord) -> Option<(Pubkey, u64, Replacement
 /// fixed header and the id from the `replaceable` pointer, and decodes the body only once the
 /// incoming row has won.
 pub fn replaces_fields(candidate: (i64, EventId), current: (i64, EventId)) -> bool {
-    candidate.0 > current.0 || (candidate.0 == current.0 && candidate.1 < current.1)
+    nostream_kinds::supersedes(
+        candidate.0,
+        candidate.1.as_bytes(),
+        current.0,
+        current.1.as_bytes(),
+    )
 }
 
 /// [`replaces_fields`] applied to the two records a backend holds in memory.

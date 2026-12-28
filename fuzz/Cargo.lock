@@ -960,6 +960,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "negentropy",
+ "nostream-kinds",
  "secp256k1",
  "serde",
  "serde_json",
@@ -980,6 +981,10 @@ dependencies = [
  "serde_json",
  "serde_yaml",
 ]
+
+[[package]]
+name = "nostream-kinds"
+version = "0.1.0"
 
 [[package]]
 name = "nostream-relay"
@@ -1009,6 +1014,7 @@ dependencies = [
  "heed",
  "nostream-config",
  "nostream-core",
+ "nostream-kinds",
  "serde",
  "serde_json",
  "sqlx",

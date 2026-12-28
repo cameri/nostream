@@ -1513,6 +1513,7 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "negentropy",
+ "nostream-kinds",
  "secp256k1",
  "serde",
  "serde_json",
@@ -1521,6 +1522,10 @@ dependencies = [
  "tokio",
  "url",
 ]
+
+[[package]]
+name = "nostream-kinds"
+version = "0.1.0"
 
 [[package]]
 name = "nostream-mcp"
@@ -1616,6 +1621,7 @@ dependencies = [
  "heed",
  "nostream-config",
  "nostream-core",
+ "nostream-kinds",
  "serde",
  "serde_json",
  "serde_yaml",
