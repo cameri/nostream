@@ -51,19 +51,26 @@ answers 404.
 
 It has six views:
 
-- **Metrics**: health, throughput, events and resource use. The charts need Prometheus
-  (`PROMETHEUS_URL`), and the embedded dashboards need Grafana (`GRAFANA_URL`). Both come with
-  the source-checkout `docker-compose.yml`; the production stack in [Production setup](SETUP.md)
-  runs neither, so there, point those two variables at your own Prometheus and Grafana or
-  leave the panels empty.
+- **Metrics**: health, throughput, events and resource use. The charts read from Prometheus
+  (`PROMETHEUS_URL`), and the embedded dashboards come from Grafana (`GRAFANA_URL`). Both come
+  with the source-checkout `docker-compose.yml`, which also wires the relay to its OpenTelemetry
+  collector (`OTEL_EXPORTER_OTLP_ENDPOINT`). The production stack in [Production setup](SETUP.md)
+  runs none of these, so there you need your own: set `OTEL_EXPORTER_OTLP_ENDPOINT` so the relay
+  exports metrics to a collector that Prometheus scrapes (without it the relay sends no metrics
+  and the charts stay empty), then point `PROMETHEUS_URL` and `GRAFANA_URL` at that Prometheus and
+  at a Grafana that has the `nostream-overview` dashboard (or the UID in `GRAFANA_DASHBOARD_UID`)
+  and a Prometheus data source. The `grafana/` folder of the repository holds the dashboards and
+  provisioning the bundled stack uses. Otherwise leave the panels empty.
 
   In the source-checkout stack Grafana is published on `127.0.0.1:7777` of the host, which is
   also the address the console embeds by default, so the dashboards load in a browser on that
   host or through an SSH tunnel to port 7777. Compose passes `GRAFANA_URL` to Grafana only, not
   to the relay, so to embed Grafana for a remote browser, serve it over HTTPS and add
   `GRAFANA_URL` to the `nostream` service's `environment:`. That Grafana allows anonymous
-  viewing (the console embeds it that way) and its administrator password defaults to `admin`:
-  before exposing it, set `GRAFANA_ADMIN_PASSWORD` and put it behind a proxy that
+  viewing (the console embeds it that way) and its administrator password defaults to `admin`.
+  `GRAFANA_ADMIN_PASSWORD` only sets the password the first time Grafana creates its data (the
+  `grafana-data` volume), so if it has already run with the default, change the password in
+  Grafana itself (or remove that volume). Before exposing it, also put it behind a proxy that
   authenticates visitors.
 - **Operations**: background workers, peering and its invoices, Tor/I2P and network probes,
   NIP-05 verifications, and storage counts.
