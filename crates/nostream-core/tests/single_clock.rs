@@ -1091,11 +1091,15 @@ fn production_code_reads_time_only_through_the_clock_seam() {
 }
 
 #[test]
-fn macro_generated_clock_imports_follow_invocations() {
+fn macro_invocation_promotes_clock_import() {
     assert_scan(
         "macro_rules! import_clock { () => { use std::time::SystemTime as WallTime; }; } import_clock!(); fn probe() { let _ = WallTime::now(); }",
         &[(1, "SystemTime::now")],
     );
+}
+
+#[test]
+fn macro_invocation_delimiters_promote_clock_import() {
     assert_scan(
         "macro_rules! import_clock { () => { use std::time::SystemTime as WallTime; }; } import_clock!{}; fn probe() { let _ = WallTime::now(); }",
         &[(1, "SystemTime::now")],
@@ -1104,10 +1108,18 @@ fn macro_generated_clock_imports_follow_invocations() {
         "macro_rules! import_clock { () => { use std::time::SystemTime as WallTime; }; } import_clock![]; fn probe() { let _ = WallTime::now(); }",
         &[(1, "SystemTime::now")],
     );
+}
+
+#[test]
+fn uninvoked_macro_does_not_leak_clock_alias() {
     assert_scan(
         "macro_rules! import_clock { () => { use std::time::SystemTime as WallTime; }; } fn probe() { let _ = WallTime::now(); }",
         &[],
     );
+}
+
+#[test]
+fn outer_alias_resolves_inside_macro_bodies() {
     assert_scan(
         "use std::time::SystemTime as W;\nmacro_rules! m { () => { fn f() { let _ = W::now(); } }; }",
         &[(2, "SystemTime::now")],
@@ -1116,6 +1128,10 @@ fn macro_generated_clock_imports_follow_invocations() {
         "use std::time::SystemTime as W;\nmacro_rules! m { () => { fn f() { let _ = W::now(); } }; }\nm!();",
         &[(2, "SystemTime::now")],
     );
+}
+
+#[test]
+fn macro_promotion_stays_in_invoking_scope() {
     assert_scan(
         "fn f() { macro_rules! m { () => { use std::time::SystemTime as W; }; } m!(); let _ = W::now(); }\nfn g() { let _ = W::now(); }",
         &[(1, "SystemTime::now")],
@@ -1123,7 +1139,7 @@ fn macro_generated_clock_imports_follow_invocations() {
 }
 
 #[test]
-fn attribute_char_literals_and_comments_do_not_hide_test_modules() {
+fn attribute_char_quote_does_not_hide_test_module() {
     assert_scan(
         "#[cfg(test)] #[cfg_attr(any(), foo('\"'))] mod tests { fn t() { let _ = std::time::SystemTime::now(); } }",
         &[],
@@ -1132,6 +1148,10 @@ fn attribute_char_literals_and_comments_do_not_hide_test_modules() {
         "#[cfg(test)] #[cfg_attr(any(), foo('\"'))] mod tests { fn t() { let _ = std::time::SystemTime::now(); } }\nfn prod() { let _ = chrono::Utc::now(); }",
         &[(2, "Utc::now")],
     );
+}
+
+#[test]
+fn attribute_char_brackets_do_not_change_bracket_depth() {
     assert_scan(
         "#[cfg(test)] #[cfg_attr(any(), foo(']'))] mod tests { fn t() { let _ = std::time::SystemTime::now(); } }\nfn prod() { let _ = chrono::Utc::now(); }",
         &[(2, "Utc::now")],
@@ -1140,6 +1160,10 @@ fn attribute_char_literals_and_comments_do_not_hide_test_modules() {
         "#[cfg(test)] #[cfg_attr(any(), foo('['))] mod tests { fn t() { let _ = std::time::SystemTime::now(); } }\nfn prod() { let _ = chrono::Utc::now(); }",
         &[(2, "Utc::now")],
     );
+}
+
+#[test]
+fn attribute_comments_do_not_hide_test_module() {
     assert_scan(
         "#[cfg(test)] #[doc = /* /* \" */ */ \"ok\"] mod tests { fn t() { let _ = std::time::SystemTime::now(); } }\nfn prod() { let _ = chrono::Utc::now(); }",
         &[(2, "Utc::now")],
@@ -1152,6 +1176,10 @@ fn attribute_char_literals_and_comments_do_not_hide_test_modules() {
         "#[cfg(test)] #[doc = // \"\n\"ok\"] mod tests { fn t() { let _ = std::time::SystemTime::now(); } }\nfn prod() { let _ = chrono::Utc::now(); }",
         &[(3, "Utc::now")],
     );
+}
+
+#[test]
+fn attribute_lifetime_is_not_a_char_literal() {
     assert_scan(
         "#[cfg(test)] #[cfg_attr(any(), foo('a))] mod tests { fn t() { let _ = std::time::SystemTime::now(); } }\nfn prod() { let _ = chrono::Utc::now(); }",
         &[(2, "Utc::now")],
@@ -1159,11 +1187,15 @@ fn attribute_char_literals_and_comments_do_not_hide_test_modules() {
 }
 
 #[test]
-fn qualified_clock_aliases_resolve_against_their_module() {
+fn qualified_clock_alias_resolves_against_its_module() {
     assert_scan(
         "mod a { pub use std::time::SystemTime as Clock; } fn probe() { let _ = a::Clock::now(); }",
         &[(1, "SystemTime::now")],
     );
+}
+
+#[test]
+fn qualified_clock_alias_handles_nested_and_prefixed_paths() {
     assert_scan(
         "mod a { mod b { pub use chrono::Utc as Moment; } } fn probe() { let _ = a::b::Moment::now(); }",
         &[(1, "Utc::now")],
@@ -1176,6 +1208,10 @@ fn qualified_clock_aliases_resolve_against_their_module() {
         "mod a { pub use std::time::SystemTime as Clock; } fn probe() { let _ = ::a::Clock::now(); }",
         &[(1, "SystemTime::now")],
     );
+}
+
+#[test]
+fn qualified_clock_alias_stays_in_named_module_and_shadows_local() {
     assert_scan(
         "use chrono::Utc as Clock; mod a {} fn probe() { let _ = a::Clock::now(); }",
         &[],
@@ -1204,6 +1240,10 @@ fn multibyte_char_literals_do_not_mask_production() {
         "#[cfg(test)] mod tests { fn t(c: char) { let _ = matches!(c, '🦀'|'{'); } }\nfn production() { let _ = std::time::SystemTime::now(); }",
         &[(2, "SystemTime::now")],
     );
+}
+
+#[test]
+fn char_literal_end_handles_utf8_widths() {
     assert_eq!(char_literal_end("'é'".as_bytes(), 0), Some(4));
     assert_eq!(char_literal_end("'€'".as_bytes(), 0), Some(5));
     assert_eq!(char_literal_end("'🦀'".as_bytes(), 0), Some(6));
@@ -1214,15 +1254,23 @@ fn multibyte_char_literals_do_not_mask_production() {
 }
 
 #[test]
-fn nested_use_groups_record_aliases() {
+fn leading_nested_use_group_records_alias() {
     assert_scan(
         "use {std::{time::SystemTime as WallTime}};\nfn probe() { let _ = WallTime::now(); }",
         &[(2, "SystemTime::now")],
     );
+}
+
+#[test]
+fn path_nested_use_group_records_alias() {
     assert_scan(
         "use std::{time::{SystemTime as WallTime}};\nfn probe() { let _ = WallTime::now(); }",
         &[(2, "SystemTime::now")],
     );
+}
+
+#[test]
+fn deeper_nested_use_groups_record_aliases() {
     assert_scan(
         "use {std::{time::{SystemTime as WallTime}}};\nfn probe() { let _ = WallTime::now(); }",
         &[(2, "SystemTime::now")],
