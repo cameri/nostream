@@ -7,7 +7,13 @@
 use crate::app::Context;
 use crate::compose::run_compose;
 use crate::config::CommandOutput;
+use crate::env_file::Environment;
 use crate::error::CliError;
+
+/// Placeholder values passed to `docker compose` when `stop` loads `docker-compose.nginx.yml`
+/// and the operator has not set `RELAY_DOMAIN` or `CERTBOT_EMAIL`.
+const PLACEHOLDER_RELAY_DOMAIN: &str = "unused.invalid";
+const PLACEHOLDER_CERTBOT_EMAIL: &str = "unused@unused.invalid";
 
 /// The parsed `stop` flags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -29,10 +35,13 @@ impl StopOptions {
     }
 }
 
+fn includes_all(options: &StopOptions) -> bool {
+    options.all || (!options.tor && !options.i2p && !options.nginx && !options.local)
+}
+
 /// The overlay files `stop` names, base file first.
 pub fn compose_files(options: &StopOptions) -> Vec<String> {
-    let include_all =
-        options.all || (!options.tor && !options.i2p && !options.nginx && !options.local);
+    let include_all = includes_all(options);
 
     let mut files = vec!["docker-compose.yml".to_owned()];
 
@@ -50,6 +59,32 @@ pub fn compose_files(options: &StopOptions) -> Vec<String> {
     }
 
     files
+}
+
+/// The environment overrides `stop` hands to `docker compose`.
+///
+/// `docker-compose.nginx.yml` requires `RELAY_DOMAIN` and `CERTBOT_EMAIL` via `${VAR:?}`, and
+/// Compose validates them before running even `down`, which never uses them. When `stop` loads
+/// the nginx overlay, fill in placeholders for any that are unset or empty while passing
+/// operator-set values through unchanged.
+pub fn stop_env(options: &StopOptions, env: &Environment) -> Vec<(&'static str, String)> {
+    if !(includes_all(options) || options.nginx) {
+        return Vec::new();
+    }
+
+    [
+        ("RELAY_DOMAIN", PLACEHOLDER_RELAY_DOMAIN),
+        ("CERTBOT_EMAIL", PLACEHOLDER_CERTBOT_EMAIL),
+    ]
+    .into_iter()
+    .map(|(key, placeholder)| {
+        let value = env
+            .get(key)
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| placeholder.to_owned());
+        (key, value)
+    })
+    .collect()
 }
 
 /// Runs `stop` on a runtime the command owns.
@@ -72,7 +107,8 @@ pub(crate) async fn stop(
     args.extend(passthrough.iter().cloned());
 
     let named: Vec<&str> = files.iter().map(String::as_str).collect();
-    let code = run_compose(&context.cwd, &named, &args, &[]).await?;
+    let env = stop_env(options, &context.env);
+    let code = run_compose(&context.cwd, &named, &args, &env).await?;
     Ok(CommandOutput::with_code(
         Vec::new(),
         u8::try_from(code).unwrap_or(1),
@@ -82,6 +118,8 @@ pub(crate) async fn stop(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::collections::BTreeMap;
 
     use super::*;
 
@@ -121,5 +159,65 @@ mod tests {
     #[test]
     fn all_is_every_overlay_too() {
         assert_eq!(compose_files(&StopOptions::every_overlay()), all());
+    }
+
+    #[test]
+    fn nginx_stop_fills_placeholders_and_keeps_operator_values() {
+        let empty = Environment::empty();
+        let expected_placeholders = vec![
+            ("RELAY_DOMAIN", PLACEHOLDER_RELAY_DOMAIN.to_owned()),
+            ("CERTBOT_EMAIL", PLACEHOLDER_CERTBOT_EMAIL.to_owned()),
+        ];
+        assert_eq!(
+            stop_env(&StopOptions::default(), &empty),
+            expected_placeholders
+        );
+        assert_eq!(
+            stop_env(&StopOptions::every_overlay(), &empty),
+            expected_placeholders
+        );
+        assert_eq!(
+            stop_env(
+                &StopOptions {
+                    nginx: true,
+                    ..StopOptions::default()
+                },
+                &empty,
+            ),
+            expected_placeholders
+        );
+
+        let partial = Environment::from_values(BTreeMap::from([
+            ("RELAY_DOMAIN".to_owned(), "relay.example.com".to_owned()),
+            ("CERTBOT_EMAIL".to_owned(), String::new()),
+        ]));
+        assert_eq!(
+            stop_env(&StopOptions::default(), &partial),
+            vec![
+                ("RELAY_DOMAIN", "relay.example.com".to_owned()),
+                ("CERTBOT_EMAIL", PLACEHOLDER_CERTBOT_EMAIL.to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn non_nginx_overlays_do_not_inject_nginx_variables() {
+        let empty = Environment::empty();
+        for options in [
+            StopOptions {
+                tor: true,
+                ..StopOptions::default()
+            },
+            StopOptions {
+                i2p: true,
+                ..StopOptions::default()
+            },
+            StopOptions {
+                local: true,
+                ..StopOptions::default()
+            },
+        ] {
+            assert!(stop_env(&options, &empty).is_empty(), "{options:?}");
+        }
     }
 }

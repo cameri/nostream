@@ -1553,6 +1553,114 @@ fn ac19_stop_selects_its_overlays_and_defaults_to_all_four() {
 }
 
 #[test]
+fn stop_supplies_nginx_placeholders_when_unset_and_keeps_operator_values() {
+    let (work, log) = compose_work();
+    let shim = shims(work.path()).join("docker");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\n\
+             echo \"docker $* RELAY_DOMAIN=${{RELAY_DOMAIN-__UNSET__}} CERTBOT_EMAIL=${{CERTBOT_EMAIL-__UNSET__}}\" >> {log}\n\
+             case \" $* \" in\n\
+               *\"docker-compose.nginx.yml\"*)\n\
+                 if [ -z \"${{RELAY_DOMAIN:-}}\" ]; then\n\
+                   echo \"required variable RELAY_DOMAIN is missing a value\" >&2\n\
+                   exit 1\n\
+                 fi\n\
+                 if [ -z \"${{CERTBOT_EMAIL:-}}\" ]; then\n\
+                   echo \"required variable CERTBOT_EMAIL is missing a value\" >&2\n\
+                   exit 1\n\
+                 fi\n\
+                 ;;\n\
+             esac\n\
+             exit 0\n",
+            log = log.display(),
+        ),
+    )
+    .expect("the nginx-checking docker shim writes");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+
+    for args in [vec!["stop"], vec!["stop", "--all"], vec!["stop", "--nginx"]] {
+        fs::write(&log, "").expect("the log resets");
+        let output = run_env(work.path(), &args, &[]);
+        assert_eq!(code(&output), 0, "{args:?}: {}", stderr(&output));
+        let logged = fs::read_to_string(&log).expect("the shim log");
+        assert!(logged.contains("docker-compose.nginx.yml"), "{logged}");
+        assert!(logged.contains(" down"), "{logged}");
+        assert!(
+            logged.contains("RELAY_DOMAIN=unused.invalid"),
+            "{args:?}: {logged}"
+        );
+        assert!(
+            logged.contains("CERTBOT_EMAIL=unused@unused.invalid"),
+            "{args:?}: {logged}"
+        );
+    }
+
+    fs::write(&log, "").expect("the log resets");
+    let output = run_env(
+        work.path(),
+        &["stop"],
+        &[("RELAY_DOMAIN", ""), ("CERTBOT_EMAIL", "")],
+    );
+    assert_eq!(code(&output), 0, "empty env: {}", stderr(&output));
+    let logged = fs::read_to_string(&log).expect("the shim log");
+    assert!(logged.contains("RELAY_DOMAIN=unused.invalid"), "{logged}");
+    assert!(
+        logged.contains("CERTBOT_EMAIL=unused@unused.invalid"),
+        "{logged}"
+    );
+
+    fs::write(&log, "").expect("the log resets");
+    let output = run_env(
+        work.path(),
+        &["stop"],
+        &[
+            ("RELAY_DOMAIN", "relay.example.com"),
+            ("CERTBOT_EMAIL", "ops@example.com"),
+        ],
+    );
+    assert_eq!(code(&output), 0, "operator env: {}", stderr(&output));
+    let logged = fs::read_to_string(&log).expect("the shim log");
+    assert!(
+        logged.contains("RELAY_DOMAIN=relay.example.com"),
+        "{logged}"
+    );
+    assert!(logged.contains("CERTBOT_EMAIL=ops@example.com"), "{logged}");
+
+    fs::write(
+        work.path().join(".env"),
+        "RELAY_DOMAIN=dotenv.example.com\n",
+    )
+    .expect("the .env file writes");
+    fs::write(&log, "").expect("the log resets");
+    let output = run_env(work.path(), &["stop"], &[]);
+    assert_eq!(code(&output), 0, "dotenv partial: {}", stderr(&output));
+    let logged = fs::read_to_string(&log).expect("the shim log");
+    assert!(
+        logged.contains("RELAY_DOMAIN=dotenv.example.com"),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("CERTBOT_EMAIL=unused@unused.invalid"),
+        "{logged}"
+    );
+    fs::remove_file(work.path().join(".env")).expect("the .env file removes");
+
+    fs::write(&log, "").expect("the log resets");
+    let output = run_env(work.path(), &["stop", "--tor"], &[]);
+    assert_eq!(code(&output), 0, "stop --tor: {}", stderr(&output));
+    let logged = fs::read_to_string(&log).expect("the shim log");
+    assert!(logged.contains("docker-compose.tor.yml"), "{logged}");
+    assert!(!logged.contains("docker-compose.nginx.yml"), "{logged}");
+    assert!(logged.contains("RELAY_DOMAIN=__UNSET__"), "{logged}");
+    assert!(logged.contains("CERTBOT_EMAIL=__UNSET__"), "{logged}");
+}
+
+#[test]
 fn ac20_clean_stops_then_prunes_both_families() {
     let (work, log) = compose_work();
     write_shim(work.path(), "docker", &log);
