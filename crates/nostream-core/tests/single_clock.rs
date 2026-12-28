@@ -665,6 +665,7 @@ fn parse_use_item(
 
 struct MacroDef {
     exposed: HashMap<String, &'static str>,
+    exposed_imports: HashMap<String, ImportPath>,
     invocation_scopes: Vec<usize>,
     body_root: usize,
 }
@@ -781,11 +782,14 @@ impl AliasScopes {
         } else {
             self.module_of_scope[scope]
         };
-        for segment in prefix {
+        for (position, segment) in prefix.iter().enumerate() {
             module = match segment.as_str() {
                 "crate" => 0,
                 "self" => module,
                 "super" => self.parent_module(module)?,
+                other if position == 0 && !import.rooted => {
+                    self.resolve_lexical_module(scope, module, other)?
+                }
                 other => self.modules[module].get(other).copied()?,
             };
         }
@@ -940,6 +944,7 @@ fn collect_tokens(
             let macro_id = scopes.macro_defs.len();
             scopes.macro_defs.push(MacroDef {
                 exposed: HashMap::new(),
+                exposed_imports: HashMap::new(),
                 invocation_scopes: Vec::new(),
                 body_root: 0,
             });
@@ -952,6 +957,7 @@ fn collect_tokens(
             }
             collect_macro_arms(tokens, scopes, index + 3, close, body_scope);
             scopes.macro_defs[macro_id].exposed = scopes.aliases[body_scope].clone();
+            scopes.macro_defs[macro_id].exposed_imports = scopes.imports[body_scope].clone();
             index = definition_end;
             continue;
         }
@@ -970,6 +976,10 @@ fn collect_tokens(
             let promoted = scopes.macro_defs[macro_id].exposed.clone();
             for (alias, needle) in promoted {
                 scopes.aliases[current].insert(alias, needle);
+            }
+            let promoted_imports = scopes.macro_defs[macro_id].exposed_imports.clone();
+            for (alias, path) in promoted_imports {
+                scopes.imports[current].insert(alias, path);
             }
             scopes.macro_defs[macro_id].invocation_scopes.push(current);
         }
@@ -1806,5 +1816,41 @@ fn block_local_modules_resolve_before_enclosing_modules() {
     assert_scan(
         "fn f() {\n    {\n        mod a { pub use std::time::SystemTime as W; }\n        let _ = a::W::now();\n    }\n}",
         &[(4, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn block_local_module_resolves_in_import_path() {
+    assert_scan(
+        "fn f() { mod a { pub use std::time::SystemTime as W; } use a::W; let _ = W::now(); }",
+        &[(1, "SystemTime::now")],
+    );
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as W; }\nfn f() {\n    mod a { pub struct W; impl W { pub fn now() {} } }\n    use a::W;\n    let _ = W::now();\n}",
+        &[],
+    );
+    assert_scan(
+        "mod a { pub struct W; impl W { pub fn now() {} } }\nfn f() {\n    mod a { pub use std::time::SystemTime as W; }\n    use a::W;\n    let _ = W::now();\n}",
+        &[(5, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn macro_generated_import_paths_are_promoted() {
+    assert_scan(
+        "pub mod b { pub use std::time::SystemTime as Clock; }\nmacro_rules! imp { () => { pub use crate::b::Clock; }; }\nimp!();\nfn main() { let _ = Clock::now(); }",
+        &[(4, "SystemTime::now")],
+    );
+    assert_scan(
+        "pub mod b { pub use std::time::SystemTime as Clock; }\nmacro_rules! imp { () => { pub use crate::b::Clock as C; }; }\nimp!();\nfn main() { let _ = C::now(); }",
+        &[(4, "SystemTime::now")],
+    );
+    assert_scan(
+        "pub mod b { pub use std::time::SystemTime as Clock; }\nmacro_rules! imp { () => { pub use crate::b::Clock; }; }\nfn main() { let _ = Clock::now(); }",
+        &[],
+    );
+    assert_scan(
+        "pub mod b { pub use std::time::SystemTime as Clock; }\nmacro_rules! imp { () => { fn scope() { pub use crate::b::Clock; } }; }\nimp!();\nfn main() { let _ = Clock::now(); }",
+        &[],
     );
 }
