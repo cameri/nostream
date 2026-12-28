@@ -190,12 +190,7 @@ fn char_literal_end(bytes: &[u8], index: usize) -> Option<usize> {
     if closing >= bytes.len() {
         return None;
     }
-    for offset in 2..=width {
-        let byte = *bytes.get(index + offset)?;
-        if !(0x80..=0xBF).contains(&byte) {
-            return None;
-        }
-    }
+    std::str::from_utf8(bytes.get(index + 1..closing)?).ok()?;
     if bytes.get(closing) != Some(&b'\'') {
         return None;
     }
@@ -346,7 +341,12 @@ fn canonical_clock_needle(name: &str) -> Option<&'static str> {
         .find(|needle| needle.strip_suffix("::now") == Some(name))
 }
 
-fn qualified_module_path(tokens: &[Token<'_>], index: usize) -> Option<String> {
+struct QualifiedPath<'a> {
+    rooted: bool,
+    segments: Vec<&'a str>,
+}
+
+fn qualified_module_path<'a>(tokens: &'a [Token<'a>], index: usize) -> Option<QualifiedPath<'a>> {
     let mut segments: Vec<&str> = Vec::new();
     let mut cursor = index;
     while cursor >= 2
@@ -357,13 +357,15 @@ fn qualified_module_path(tokens: &[Token<'_>], index: usize) -> Option<String> {
         cursor -= 2;
     }
     segments.reverse();
+    let mut rooted = cursor > 0 && matches!(tokens[cursor - 1].kind, TokenKind::PathSep);
     if segments.first().copied() == Some("crate") {
         segments.remove(0);
+        rooted = true;
     }
     if segments.is_empty() {
         return None;
     }
-    Some(segments.join("::"))
+    Some(QualifiedPath { rooted, segments })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -496,15 +498,62 @@ fn parse_use_group(
     index
 }
 
+#[derive(Clone)]
+struct ImportPath {
+    rooted: bool,
+    segments: Vec<String>,
+}
+
+fn record_import_binding(
+    segment: &str,
+    alias: &str,
+    path: &[&str],
+    rooted: bool,
+    aliases: &mut HashMap<String, &'static str>,
+    imports: &mut HashMap<String, ImportPath>,
+) {
+    if let Some(needle) = canonical_clock_needle(segment) {
+        aliases.insert(alias.to_owned(), needle);
+    } else if path.len() > 1 {
+        imports.insert(
+            alias.to_owned(),
+            ImportPath {
+                rooted,
+                segments: path.iter().map(|part| (*part).to_owned()).collect(),
+            },
+        );
+    }
+}
+
+fn record_unaliased_import(
+    name: &str,
+    path: &[&str],
+    rooted: bool,
+    imports: &mut HashMap<String, ImportPath>,
+) {
+    if canonical_clock_needle(name).is_some() || path.len() <= 1 {
+        return;
+    }
+    imports.insert(
+        name.to_owned(),
+        ImportPath {
+            rooted,
+            segments: path.iter().map(|part| (*part).to_owned()).collect(),
+        },
+    );
+}
+
 fn parse_use_item(
     tokens: &[Token<'_>],
     mut index: usize,
     aliases: &mut HashMap<String, &'static str>,
+    imports: &mut HashMap<String, ImportPath>,
 ) -> usize {
-    if matches!(
+    let rooted = matches!(
         tokens.get(index).map(|token| token.kind),
         Some(TokenKind::PathSep)
-    ) {
+    );
+    if rooted {
         index += 1;
     }
     if matches!(
@@ -514,6 +563,7 @@ fn parse_use_item(
         let end = parse_use_group(tokens, index + 1, aliases);
         return skip_to_semicolon(tokens, end);
     }
+    let mut path: Vec<&str> = Vec::new();
     loop {
         let Some(token) = tokens.get(index) else {
             return index;
@@ -521,6 +571,7 @@ fn parse_use_item(
         let TokenKind::Ident(segment) = token.kind else {
             return skip_to_semicolon(tokens, index);
         };
+        path.push(segment);
         index += 1;
         match tokens.get(index).map(|token| token.kind) {
             Some(TokenKind::PathSep) => {
@@ -529,8 +580,8 @@ fn parse_use_item(
                     tokens.get(index).map(|token| token.kind),
                     Some(TokenKind::Other(b'{'))
                 ) {
-                    index = parse_use_group(tokens, index + 1, aliases);
-                    return skip_to_semicolon(tokens, index);
+                    let end = parse_use_group(tokens, index + 1, aliases);
+                    return skip_to_semicolon(tokens, end);
                 }
             }
             Some(TokenKind::Ident("as")) => {
@@ -540,33 +591,170 @@ fn parse_use_item(
                     ..
                 }) = tokens.get(index)
                 {
-                    if let Some(needle) = canonical_clock_needle(segment) {
-                        aliases.insert((*alias).to_owned(), needle);
-                    }
+                    record_import_binding(segment, alias, &path, rooted, aliases, imports);
                     index += 1;
                 }
                 return skip_to_semicolon(tokens, index);
             }
-            _ => return skip_to_semicolon(tokens, index),
+            _ => {
+                record_unaliased_import(segment, &path, rooted, imports);
+                return skip_to_semicolon(tokens, index);
+            }
         }
     }
+}
+
+struct MacroDef {
+    exposed: HashMap<String, &'static str>,
+    invocation_scopes: Vec<usize>,
+    body_root: usize,
 }
 
 struct AliasScopes {
     parent: Vec<Option<usize>>,
     aliases: Vec<HashMap<String, &'static str>>,
+    imports: Vec<HashMap<String, ImportPath>>,
     token_scopes: Vec<usize>,
-    modules: HashMap<String, usize>,
+    modules: Vec<HashMap<String, usize>>,
+    module_of_scope: Vec<usize>,
+    macros: Vec<HashMap<String, usize>>,
+    macro_defs: Vec<MacroDef>,
+    scope_macro: Vec<Option<usize>>,
 }
 
 impl AliasScopes {
-    fn resolve(&self, mut scope: usize, name: &str) -> Option<&'static str> {
+    fn push_scope(&mut self, parent: usize, macro_id: Option<usize>, is_module: bool) -> usize {
+        let scope = self.parent.len();
+        self.parent.push(Some(parent));
+        self.aliases.push(HashMap::new());
+        self.imports.push(HashMap::new());
+        self.modules.push(HashMap::new());
+        self.macros.push(HashMap::new());
+        self.module_of_scope.push(if is_module {
+            scope
+        } else {
+            self.module_of_scope[parent]
+        });
+        self.scope_macro.push(macro_id.or(self.scope_macro[parent]));
+        scope
+    }
+
+    fn resolve_macro(&self, mut scope: usize, name: &str) -> Option<usize> {
         loop {
-            if let Some(needle) = self.aliases[scope].get(name) {
-                return Some(*needle);
+            if let Some(id) = self.macros[scope].get(name) {
+                return Some(*id);
             }
             scope = self.parent[scope]?;
         }
+    }
+
+    fn parent_module(&self, module: usize) -> Option<usize> {
+        if module == 0 {
+            return None;
+        }
+        let parent_scope = self.parent[module]?;
+        Some(self.module_of_scope[parent_scope])
+    }
+
+    fn resolve_module(&self, token_scope: usize, path: &QualifiedPath<'_>) -> Option<usize> {
+        let mut module = if path.rooted {
+            0
+        } else {
+            self.module_of_scope[token_scope]
+        };
+        for &segment in &path.segments {
+            module = match segment {
+                "crate" => 0,
+                "self" => module,
+                "super" => self.parent_module(module)?,
+                other => self.modules[module].get(other).copied()?,
+            };
+        }
+        Some(module)
+    }
+
+    fn lookup_alias(&self, scope: usize, name: &str) -> Option<&'static str> {
+        self.lookup_alias_depth(scope, name, 0)
+    }
+
+    fn lookup_alias_depth(&self, scope: usize, name: &str, depth: usize) -> Option<&'static str> {
+        if depth > 16 {
+            return None;
+        }
+        if let Some(needle) = self.aliases[scope].get(name) {
+            return Some(*needle);
+        }
+        let import = self.imports[scope].get(name)?;
+        self.resolve_import(scope, import, depth + 1)
+    }
+
+    fn resolve_import(
+        &self,
+        scope: usize,
+        import: &ImportPath,
+        depth: usize,
+    ) -> Option<&'static str> {
+        let (target, prefix) = import.segments.split_last()?;
+        let mut module = if import.rooted {
+            0
+        } else {
+            self.module_of_scope[scope]
+        };
+        for segment in prefix {
+            module = match segment.as_str() {
+                "crate" => 0,
+                "self" => module,
+                "super" => self.parent_module(module)?,
+                other => self.modules[module].get(other).copied()?,
+            };
+        }
+        self.lookup_alias_depth(module, target, depth)
+            .or_else(|| canonical_clock_needle(target))
+    }
+
+    fn resolve_lexical(&self, mut scope: usize, name: &str) -> Option<&'static str> {
+        loop {
+            if let Some(needle) = self.lookup_alias(scope, name) {
+                return Some(needle);
+            }
+            scope = self.parent[scope]?;
+        }
+    }
+
+    fn enclosing_macro(&self, mut scope: usize) -> Option<(usize, usize)> {
+        loop {
+            if let Some(macro_id) = self.scope_macro[scope] {
+                return Some((macro_id, self.macro_defs[macro_id].body_root));
+            }
+            scope = self.parent[scope]?;
+        }
+    }
+
+    fn resolve_token(&self, token_scope: usize, name: &str) -> Option<&'static str> {
+        let Some((macro_id, body_root)) = self.enclosing_macro(token_scope) else {
+            return self.resolve_lexical(token_scope, name);
+        };
+        let mut scope = Some(token_scope);
+        while let Some(current) = scope {
+            if let Some(needle) = self.lookup_alias(current, name) {
+                return Some(needle);
+            }
+            if current == body_root {
+                break;
+            }
+            scope = self.parent[current];
+        }
+        if let Some(parent) = self.parent[body_root]
+            && let Some(needle) = self.resolve_lexical(parent, name)
+        {
+            return Some(needle);
+        }
+        for &invocation_scope in &self.macro_defs[macro_id].invocation_scopes {
+            if let Some(needle) = self.resolve_lexical(invocation_scope, name) {
+                return Some(needle);
+            }
+        }
+        None
     }
 }
 
@@ -587,38 +775,73 @@ fn matching_delimiter(tokens: &[Token<'_>], open: usize) -> usize {
     tokens.len()
 }
 
-fn collect_macro_aliases(
+fn collect_macro_arms(
     tokens: &[Token<'_>],
+    scopes: &mut AliasScopes,
     open: usize,
     close: usize,
-) -> HashMap<String, &'static str> {
-    let body = &tokens[..close];
-    let mut aliases = HashMap::new();
-    let mut index = open + 1;
-    while index < close {
-        if matches!(body[index].kind, TokenKind::Ident("use")) {
-            index = parse_use_item(body, index + 1, &mut aliases);
+    body_scope: usize,
+) {
+    let mut cursor = open + 1;
+    while cursor < close {
+        if matches!(tokens[cursor].kind, TokenKind::Other(b';' | b',')) {
+            cursor += 1;
+            continue;
+        }
+        let mut arrow = None;
+        while cursor < close {
+            match tokens[cursor].kind {
+                TokenKind::Other(b'(' | b'[' | b'{') => {
+                    cursor = (matching_delimiter(tokens, cursor) + 1).min(close);
+                }
+                TokenKind::Other(b'=')
+                    if matches!(
+                        tokens.get(cursor + 1).map(|token| token.kind),
+                        Some(TokenKind::Other(b'>'))
+                    ) =>
+                {
+                    arrow = Some(cursor);
+                    break;
+                }
+                _ => cursor += 1,
+            }
+        }
+        let Some(arrow) = arrow else {
+            break;
+        };
+        cursor = arrow + 2;
+        if cursor >= close {
+            break;
+        }
+        if matches!(tokens[cursor].kind, TokenKind::Other(b'(' | b'[' | b'{')) {
+            let expansion_open = cursor;
+            let expansion_close = matching_delimiter(tokens, expansion_open).min(close);
+            collect_tokens(
+                tokens,
+                scopes,
+                expansion_open + 1,
+                expansion_close,
+                body_scope,
+            );
+            cursor = (expansion_close + 1).min(close);
         } else {
-            index += 1;
+            cursor += 1;
         }
     }
-    aliases
 }
 
-fn collect_aliases(tokens: &[Token<'_>]) -> AliasScopes {
-    let mut scopes = AliasScopes {
-        parent: vec![None],
-        aliases: vec![HashMap::new()],
-        token_scopes: vec![0; tokens.len()],
-        modules: HashMap::new(),
-    };
-    let mut scope_module_paths = vec![String::new()];
-    let mut macro_aliases: HashMap<String, HashMap<String, &'static str>> = HashMap::new();
-    let mut current = 0usize;
-    let mut index = 0usize;
-    while index < tokens.len() {
+fn collect_tokens(
+    tokens: &[Token<'_>],
+    scopes: &mut AliasScopes,
+    start: usize,
+    end: usize,
+    mut current: usize,
+) {
+    let mut index = start;
+    while index < end {
         scopes.token_scopes[index] = current;
         if matches!(tokens[index].kind, TokenKind::Ident("macro_rules"))
+            && index + 3 < end
             && matches!(
                 tokens.get(index + 1).map(|token| token.kind),
                 Some(TokenKind::Other(b'!'))
@@ -632,21 +855,27 @@ fn collect_aliases(tokens: &[Token<'_>]) -> AliasScopes {
                 Some(TokenKind::Other(b'(' | b'[' | b'{'))
             )
         {
-            let close = matching_delimiter(tokens, index + 3);
-            let body_aliases = collect_macro_aliases(tokens, index + 3, close);
-            macro_aliases.insert((*name).to_owned(), body_aliases);
-            let body_scope = scopes.parent.len();
-            scopes.parent.push(Some(current));
-            scopes.aliases.push(HashMap::new());
-            scope_module_paths.push(scope_module_paths[current].clone());
-            let end = (close + 1).min(tokens.len());
-            for token_scope in &mut scopes.token_scopes[index..end] {
+            let close = matching_delimiter(tokens, index + 3).min(end);
+            let macro_id = scopes.macro_defs.len();
+            scopes.macro_defs.push(MacroDef {
+                exposed: HashMap::new(),
+                invocation_scopes: Vec::new(),
+                body_root: 0,
+            });
+            scopes.macros[current].insert((*name).to_owned(), macro_id);
+            let body_scope = scopes.push_scope(current, Some(macro_id), false);
+            scopes.macro_defs[macro_id].body_root = body_scope;
+            let definition_end = (close + 1).min(end);
+            for token_scope in &mut scopes.token_scopes[index..definition_end] {
                 *token_scope = body_scope;
             }
-            index = end;
+            collect_macro_arms(tokens, scopes, index + 3, close, body_scope);
+            scopes.macro_defs[macro_id].exposed = scopes.aliases[body_scope].clone();
+            index = definition_end;
             continue;
         }
         if let TokenKind::Ident(name) = tokens[index].kind
+            && index + 2 < end
             && matches!(
                 tokens.get(index + 1).map(|token| token.kind),
                 Some(TokenKind::Other(b'!'))
@@ -655,19 +884,27 @@ fn collect_aliases(tokens: &[Token<'_>]) -> AliasScopes {
                 tokens.get(index + 2).map(|token| token.kind),
                 Some(TokenKind::Other(b'(' | b'[' | b'{'))
             )
-            && let Some(promoted) = macro_aliases.get(name)
+            && let Some(macro_id) = scopes.resolve_macro(current, name)
         {
+            let promoted = scopes.macro_defs[macro_id].exposed.clone();
             for (alias, needle) in promoted {
-                scopes.aliases[current].insert(alias.clone(), *needle);
+                scopes.aliases[current].insert(alias, needle);
             }
+            scopes.macro_defs[macro_id].invocation_scopes.push(current);
         }
         match tokens[index].kind {
             TokenKind::Ident("use") => {
-                let end = parse_use_item(tokens, index + 1, &mut scopes.aliases[current]);
-                for token_scope in &mut scopes.token_scopes[index..end] {
+                let use_end = parse_use_item(
+                    tokens,
+                    index + 1,
+                    &mut scopes.aliases[current],
+                    &mut scopes.imports[current],
+                );
+                let stop = use_end.min(end);
+                for token_scope in &mut scopes.token_scopes[index..stop] {
                     *token_scope = current;
                 }
-                index = end;
+                index = stop;
             }
             TokenKind::Other(b'{') => {
                 let module_name = if index >= 2
@@ -678,19 +915,11 @@ fn collect_aliases(tokens: &[Token<'_>]) -> AliasScopes {
                 } else {
                     None
                 };
-                let parent_path = &scope_module_paths[current];
-                let next_path = match module_name {
-                    Some(name) if parent_path.is_empty() => name.to_owned(),
-                    Some(name) => format!("{parent_path}::{name}"),
-                    None => parent_path.clone(),
-                };
-                let scope = scopes.parent.len();
-                if module_name.is_some() {
-                    scopes.modules.insert(next_path.clone(), scope);
+                let macro_id = scopes.scope_macro[current];
+                let scope = scopes.push_scope(current, macro_id, module_name.is_some());
+                if let Some(module_name) = module_name {
+                    scopes.modules[current].insert(module_name.to_owned(), scope);
                 }
-                scopes.parent.push(Some(current));
-                scopes.aliases.push(HashMap::new());
-                scope_module_paths.push(next_path);
                 current = scope;
                 index += 1;
             }
@@ -703,6 +932,21 @@ fn collect_aliases(tokens: &[Token<'_>]) -> AliasScopes {
             _ => index += 1,
         }
     }
+}
+
+fn collect_aliases(tokens: &[Token<'_>]) -> AliasScopes {
+    let mut scopes = AliasScopes {
+        parent: vec![None],
+        aliases: vec![HashMap::new()],
+        imports: vec![HashMap::new()],
+        token_scopes: vec![0; tokens.len()],
+        modules: vec![HashMap::new()],
+        module_of_scope: vec![0],
+        macros: vec![HashMap::new()],
+        macro_defs: Vec::new(),
+        scope_macro: vec![None],
+    };
+    collect_tokens(tokens, &mut scopes, 0, tokens.len(), 0);
     scopes
 }
 
@@ -720,16 +964,16 @@ fn scan_source(source: &str) -> Vec<(usize, &'static str)> {
         else {
             continue;
         };
+        let token_scope = aliases.token_scopes[index];
         let qualified_scope = qualified_module_path(&tokens, index)
-            .and_then(|path| aliases.modules.get(&path).copied());
+            .and_then(|path| aliases.resolve_module(token_scope, &path));
         let needle = if let Some(scope) = qualified_scope {
-            aliases.aliases[scope]
-                .get(name)
-                .copied()
+            aliases
+                .lookup_alias(scope, name)
                 .or_else(|| canonical_clock_needle(name))
         } else {
             aliases
-                .resolve(aliases.token_scopes[index], name)
+                .resolve_token(token_scope, name)
                 .or_else(|| canonical_clock_needle(name))
         };
         let Some(needle) = needle else {
@@ -1284,6 +1528,9 @@ fn char_literal_end_handles_utf8_widths() {
     assert_eq!(char_literal_end(b"''", 0), None);
     assert_eq!(char_literal_end(b"'\xFF'", 0), None);
     assert_eq!(char_literal_end(b"'\xC3''", 0), None);
+    assert_eq!(char_literal_end(b"'\xC0\x80'", 0), None);
+    assert_eq!(char_literal_end(b"'\xE0\x80\x80'", 0), None);
+    assert_eq!(char_literal_end(b"'\xF4\x90\x80\x80'", 0), None);
 }
 
 #[test]
@@ -1311,5 +1558,113 @@ fn deeper_nested_use_groups_record_aliases() {
     assert_scan(
         "use {std::{time::{SystemTime as W}}, chrono::{Utc as U}};\nfn probe() { let _ = W::now(); let _ = U::now(); }",
         &[(2, "Utc::now"), (2, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn macro_aliases_resolve_inside_definition_and_invocation_scopes() {
+    assert_scan(
+        "macro_rules! read_clock {\n    () => {{ use std::time::SystemTime as W; W::now() }};\n}\nfn probe() { read_clock!(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "macro_rules! call_now {\n    () => { W::now() };\n}\nfn p() { use std::time::SystemTime as W; call_now!(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "macro_rules! call_now {\n    () => { W::now() };\n}\nfn p() { use std::time::SystemTime as W; }",
+        &[],
+    );
+}
+
+#[test]
+fn macro_body_internal_alias_scopes_are_preserved() {
+    assert_scan(
+        "macro_rules! m {\n    () => {{ use std::time::SystemTime as W; W::now() }};\n}\nfn probe() { let _ = m!(); }",
+        &[(2, "SystemTime::now")],
+    );
+    assert_scan(
+        "macro_rules! import_local {\n    () => {{ use std::time::SystemTime as LocalClock; }};\n}\nimport_local!();\nfn probe() { let _ = LocalClock::now(); }",
+        &[],
+    );
+}
+
+#[test]
+fn generated_nested_macro_scopes_do_not_promote_imports() {
+    assert_scan(
+        "struct W;\nimpl W { fn now() {} }\nmacro_rules! m {\n    () => { mod a { pub use std::time::SystemTime as W; } };\n}\nm!();\nfn probe() { W::now(); }",
+        &[],
+    );
+    assert_scan(
+        "macro_rules! m {\n    () => { fn f() { use std::time::SystemTime as W; } };\n}\nm!();\nfn probe() { W::now(); }",
+        &[],
+    );
+    assert_scan(
+        "macro_rules! m {\n    () => {{ use std::time::SystemTime as W; }};\n}\nm!();\nfn probe() { W::now(); }",
+        &[],
+    );
+    assert_scan(
+        "macro_rules! import_clock { () => { use std::time::SystemTime as WallTime; }; }\nimport_clock!();\nfn probe() { let _ = WallTime::now(); }",
+        &[(3, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn macro_definitions_stay_in_their_lexical_scopes() {
+    assert_scan(
+        "struct W; impl W { fn now() {} }\nmacro_rules! m { () => {}; }\nmod a { macro_rules! m { () => { use std::time::SystemTime as W; }; } }\nm!();\nfn probe() { W::now(); }",
+        &[],
+    );
+    assert_scan(
+        "macro_rules! m { () => { use std::time::SystemTime as Root; }; }\nmod a {\n    macro_rules! m { () => { use chrono::Utc as Inner; }; }\n    fn f() { m!(); let _ = Inner::now(); }\n}\nm!();\nfn probe() { let _ = Root::now(); }",
+        &[(4, "Utc::now"), (7, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn local_module_does_not_shadow_root_module_identity() {
+    assert_scan(
+        "mod a { pub struct W; impl W { pub fn now() {} } }\nfn local() { mod a { pub use std::time::SystemTime as W; } }\nfn probe() { crate::a::W::now(); }",
+        &[],
+    );
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as W; }\nfn local() { mod a { pub struct W; impl W { pub fn now() {} } } }\nfn probe() { crate::a::W::now(); }",
+        &[(3, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn relative_module_paths_resolve_from_the_calling_module() {
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as W; }\nmod b {\n    mod a { pub struct W; impl W { pub fn now() {} } }\n    fn probe() { a::W::now(); }\n}",
+        &[],
+    );
+    assert_scan(
+        "mod c {\n    mod a { pub use std::time::SystemTime as W; }\n    fn probe() { a::W::now(); }\n}",
+        &[(3, "SystemTime::now")],
+    );
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as W; }\nmod b {\n    mod a { pub struct W; impl W { pub fn now() {} } }\n    fn probe() { crate::a::W::now(); }\n}",
+        &[(4, "SystemTime::now")],
+    );
+    assert_scan(
+        "mod a { pub use std::time::SystemTime as W; }\nmod b {\n    mod a { pub struct W; impl W { pub fn now() {} } }\n    fn probe() { ::a::W::now(); }\n}",
+        &[(4, "SystemTime::now")],
+    );
+}
+
+#[test]
+fn qualified_alias_resolves_through_explicit_reexport() {
+    assert_scan(
+        "pub use std::time::SystemTime as Clock;\nmod a { pub use super::Clock; }\nfn probe() { let _ = a::Clock::now(); }",
+        &[(3, "SystemTime::now")],
+    );
+    assert_scan(
+        "pub use chrono::Utc as Clock;\nmod a { pub use super::Clock; }\nmod b { pub use super::a::Clock; }\nfn probe() { let _ = b::Clock::now(); }",
+        &[(4, "Utc::now")],
+    );
+    assert_scan(
+        "mod a { pub use super::Clock; }\nfn probe() { let _ = a::Clock::now(); }",
+        &[],
     );
 }
