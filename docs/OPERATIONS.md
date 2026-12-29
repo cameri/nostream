@@ -57,7 +57,8 @@ It has six views:
   collector (`OTEL_EXPORTER_OTLP_ENDPOINT`). The production stack in [Production setup](SETUP.md)
   runs none of these, so there you need your own: set `OTEL_EXPORTER_OTLP_ENDPOINT` so the relay
   exports metrics to a collector that Prometheus scrapes (without it the relay sends no metrics
-  and the charts stay empty), then point `PROMETHEUS_URL` and `GRAFANA_URL` at that Prometheus and
+  and the charts stay empty). The relay exports over OTLP/HTTP, so point it at the collector's
+  HTTP receiver (port 4318 in the bundled `otel-collector-config.yaml`), not the gRPC one (4317), then point `PROMETHEUS_URL` and `GRAFANA_URL` at that Prometheus and
   at a Grafana that has the `nostream-overview` dashboard (or the UID in `GRAFANA_DASHBOARD_UID`)
   and a Prometheus data source. The `grafana/` folder of the repository holds the dashboards and
   provisioning the bundled stack uses. Otherwise leave the panels empty.
@@ -70,8 +71,8 @@ It has six views:
   viewing (the console embeds it that way) and its administrator password defaults to `admin`.
   `GRAFANA_ADMIN_PASSWORD` only sets the password the first time Grafana creates its data (the
   `grafana-data` volume), so if it has already run with the default, change the password in
-  Grafana itself (or remove that volume). Before exposing it, also put it behind a proxy that
-  authenticates visitors.
+  Grafana itself (removing the volume also resets it, but erases every dashboard and user stored
+  there). Before exposing it, also put it behind a proxy that authenticates visitors.
 - **Operations**: background workers, peering and its invoices, Tor/I2P and network probes,
   NIP-05 verifications, and storage counts.
 - **Notifications**: operator notification targets, a test send, and the delivery history.
