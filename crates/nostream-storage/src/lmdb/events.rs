@@ -25,6 +25,7 @@ use heed::{Database, Env, RoTxn, RwTxn};
 #[cfg(test)]
 use nostream_core::KindSelector;
 use nostream_core::{EventId, Filter, Kind, Pubkey};
+use nostream_keys::{created_at_range, filter, stored_kind};
 use tokio::task::JoinHandle;
 
 #[cfg(test)]
@@ -667,7 +668,7 @@ fn counted_earlier(
             (Some(tag_name), Some(candidate))
                 if tag_name == name
                     && !candidate.is_empty()
-                    && matching_value(is_geohash, criterion, candidate).is_some()
+                    && filter::tag_matches(is_geohash, criterion, candidate)
                     && candidate.as_str() < value
         )
     }))
@@ -1017,7 +1018,7 @@ fn plain_ranges<'a>(ranges: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<encoding::KeyRange<'
 fn author_kind_ranges(authors: &[String], kinds: &[Kind]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     let mut kinds: Vec<i32> = kinds
         .iter()
-        .map(|kind| i32::try_from(kind.0).unwrap_or(i32::MAX))
+        .filter_map(|kind| stored_kind(kind.0))
         .collect();
     kinds.sort_unstable();
     kinds.dedup();
@@ -1061,19 +1062,7 @@ fn tag_path(filter: &Filter) -> Option<(&str, &[String])> {
 }
 
 fn created_at_ranges(filter: &Filter) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let lower = match filter.since {
-        Some(since) => encoding::i64_key(since).to_vec(),
-        None => Vec::new(),
-    };
-    let upper = match filter.until {
-        Some(until) => {
-            let mut upper = encoding::i64_key(until).to_vec();
-            upper.extend([0xff; 32]);
-            upper
-        }
-        None => vec![0xff; 64],
-    };
-    vec![(lower, upper)]
+    vec![created_at_range(filter.since, filter.until)]
 }
 
 /// The `(created_at, event_id)` one index key carries, when the key carries it.
@@ -1251,18 +1240,11 @@ impl<'a> Matcher<'a> {
         if let Some(kinds) = &self.filter.kinds
             && !kinds
                 .iter()
-                .any(|kind| i32::try_from(kind.0).unwrap_or(i32::MAX) == header.kind)
+                .any(|kind| stored_kind(kind.0) == Some(header.kind))
         {
             return Ok(None);
         }
-        if let Some(since) = self.filter.since
-            && header.created_at < since
-        {
-            return Ok(None);
-        }
-        if let Some(until) = self.filter.until
-            && header.created_at > until
-        {
+        if !filter::time_matches(self.filter.since, self.filter.until, header.created_at) {
             return Ok(None);
         }
         if self.gates.nip56 && self.reported(txn, databases, id, &header.pubkey)? {
@@ -1341,16 +1323,6 @@ pub(crate) fn generic_tag_name(key: &str) -> Option<&str> {
     Some(&key[1..2])
 }
 
-/// The value a criterion selects, when it selects `value`: an exact equality, and only `#g`
-/// honours a trailing `*` as a prefix. The one place the wildcard rule is written.
-fn matching_value<'v>(is_geohash: bool, criterion: &str, value: &'v str) -> Option<&'v str> {
-    let matches = match criterion.strip_suffix('*').filter(|_| is_geohash) {
-        Some(prefix) => value.starts_with(prefix),
-        None => value == criterion,
-    };
-    matches.then_some(value)
-}
-
 /// Whether a tag value satisfies one of a family's criteria.
 ///
 /// `event_tags` holds no empty value, so an empty one satisfies nothing. The criterion a `tags`
@@ -1359,7 +1331,7 @@ fn tag_value_matches(is_geohash: bool, criteria: &[String], value: &str) -> bool
     !value.is_empty()
         && criteria
             .iter()
-            .any(|criterion| matching_value(is_geohash, criterion, value).is_some())
+            .any(|criterion| filter::tag_matches(is_geohash, criterion, value))
 }
 
 /// Whether an event carries a tag called `name` whose value satisfies one of `criteria`.

@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+pub mod filter;
+
 #[cfg(kani)]
 mod proofs;
 
@@ -180,18 +182,28 @@ pub fn replaceable_key(
 /// mapping [`hex_bytes`] gives the range that selected the row, so a criterion means the same
 /// thing to the matcher as to the index it was sought in.
 pub fn hex_matches(bytes: &[u8], prefix: &str) -> bool {
+    hex_matches_by(bytes, prefix.as_bytes(), |digit, nibble| {
+        hex_digit(digit) == nibble
+    })
+}
+
+fn hex_matches_by(bytes: &[u8], prefix: &[u8], matches: impl Fn(u8, u8) -> bool) -> bool {
     if prefix.len() > bytes.len() * 2 {
         return false;
     }
-    prefix.bytes().enumerate().all(|(index, character)| {
-        let byte = bytes[index / 2];
-        let nibble = if index % 2 == 0 {
-            byte >> 4
-        } else {
-            byte & 0x0f
-        };
-        nibble == hex_digit(character)
-    })
+    prefix
+        .iter()
+        .copied()
+        .enumerate()
+        .all(|(index, character)| {
+            let byte = bytes[index / 2];
+            let nibble = if index % 2 == 0 {
+                byte >> 4
+            } else {
+                byte & 0x0f
+            };
+            matches(character, nibble)
+        })
 }
 
 /// Hex to bytes, mapping an invalid digit to zero exactly as the SQL composer does.
@@ -211,6 +223,28 @@ fn hex_digit(digit: u8) -> u8 {
         b'A'..=b'F' => digit - b'A' + 10,
         _ => 0,
     }
+}
+
+/// An out-of-range kind has no index key. Clamping would select a different event.
+pub fn stored_kind(kind: u64) -> Option<i32> {
+    i32::try_from(kind).ok()
+}
+
+/// Inclusive bounds for the created_at ‖ event_id index.
+pub fn created_at_range(since: Option<i64>, until: Option<i64>) -> (Vec<u8>, Vec<u8>) {
+    let lower = match since {
+        Some(since) => i64_key(since).to_vec(),
+        None => Vec::new(),
+    };
+    let upper = match until {
+        Some(until) => {
+            let mut upper = i64_key(until).to_vec();
+            upper.extend([0xff; EVENT_ID_LEN]);
+            upper
+        }
+        None => vec![0xff; 64],
+    };
+    (lower, upper)
 }
 
 /// The inclusive key ranges one hex criterion family covers, over a 32-byte id or pubkey.
@@ -303,6 +337,10 @@ pub fn tag_ranges<'a>(name: &str, criteria: &'a [String]) -> Vec<KeyRange<'a>> {
     let is_geohash = name == "g";
     let mut ranges = Vec::with_capacity(criteria.len());
     for (index, criterion) in criteria.iter().enumerate() {
+        // A separator in the criterion would let it match bytes of the timestamp.
+        if refuse_nul(criterion.as_bytes()).is_err() {
+            continue;
+        }
         let mut head = Vec::with_capacity(name.len() + 1 + criterion.len());
         head.extend_from_slice(name.as_bytes());
         head.push(0);
@@ -391,11 +429,19 @@ mod tests {
             assert_eq!(ranges.len(), 1);
             let (low, high) = &ranges[0];
             assert!(low.as_slice() <= id.as_slice() && id.as_slice() <= high.as_slice());
+            assert!(filter::hex_prefix_matches(&id, criterion));
             let mut other = id;
             other[(length - 1) / 2] ^= if length % 2 == 1 { 0x10 } else { 1 };
             assert!(!hex_matches(&other, criterion));
+            assert!(!filter::hex_prefix_matches(&other, criterion));
             assert!(other.as_slice() < low.as_slice() || other.as_slice() > high.as_slice());
         }
+    }
+
+    #[test]
+    fn a_tag_query_cannot_cross_the_value_separator() {
+        assert!(tag_ranges("t", &["a\0".to_owned()]).is_empty());
+        assert!(tag_ranges("g", &["u\0*".to_owned()]).is_empty());
     }
 
     #[test]
