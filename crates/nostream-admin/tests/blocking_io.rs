@@ -411,7 +411,10 @@ async fn a_dropped_settings_patch_finishes_before_the_next_write_starts() {
     );
 
     let _ = release.send(());
-    let second = second.await.unwrap();
+    let second = tokio::time::timeout(FALLBACK, &mut second)
+        .await
+        .expect("the second write finished after release")
+        .unwrap();
     assert!(matches!(second, SettingsWrite::Written(_)), "{second:?}");
 
     let audit = std::fs::read_to_string(server.config_dir.join("settings-audit.jsonl")).unwrap();
