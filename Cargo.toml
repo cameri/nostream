@@ -37,6 +37,7 @@ nostream-cli = { path = "crates/nostream-cli" }
 nostream-config = { path = "crates/nostream-config" }
 nostream-core = { path = "crates/nostream-core" }
 nostream-keys = { path = "crates/nostream-keys" }
+nostream-kinds = { path = "crates/nostream-kinds" }
 nostream-mcp = { path = "crates/nostream-mcp" }
 nostream-relay = { path = "crates/nostream-relay" }
 nostream-scan = { path = "crates/nostream-scan" }

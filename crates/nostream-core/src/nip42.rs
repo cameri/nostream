@@ -376,6 +376,45 @@ pub fn is_count_authorized(
     })
 }
 
+/// `isReconciliationAuthorized` (`src/utils/nip42.ts:101-119`): NIP-77 reconciliation
+/// reveals the id of every event a filter matches — unlike REQ, it cannot hide restricted
+/// events per event — so a filter that could match a restricted kind must be scoped to the
+/// client's own pubkeys through `authors` or `#p`.
+pub fn is_reconciliation_authorized(
+    restricted_kinds: &[KindSelector],
+    filter: &Filter,
+    authenticated: &HashSet<Pubkey>,
+) -> bool {
+    if restricted_kinds.is_empty() {
+        return true;
+    }
+
+    let may_match_restricted = filter.kinds.as_ref().is_none_or(|kinds| {
+        kinds.iter().any(|kind| {
+            restricted_kinds
+                .iter()
+                .any(|selector| covers(*selector, *kind))
+        })
+    });
+
+    if !may_match_restricted {
+        return true;
+    }
+
+    let is_scoped_to_client = |values: Option<&Vec<String>>| {
+        values.is_some_and(|values| {
+            !values.is_empty()
+                && values.iter().all(|value| {
+                    value
+                        .parse::<Pubkey>()
+                        .is_ok_and(|pubkey| authenticated.contains(&pubkey))
+                })
+        })
+    };
+
+    is_scoped_to_client(filter.authors.as_ref()) || is_scoped_to_client(filter.tags.get("#p"))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -892,6 +931,76 @@ mod tests {
             &restricted(),
             &[filter_for(&[1]), filter_for(&[1, 4])],
             &unauthenticated
+        ));
+    }
+
+    #[test]
+    fn reconciliation_auth_requires_restricted_capable_filters_to_be_self_scoped() {
+        let own = Pubkey::from_byte_array([1; 32]);
+        let other = Pubkey::from_byte_array([2; 32]);
+        let authenticated = set(&[own]);
+        let restricted = restricted();
+
+        let filter =
+            |kinds: Option<Vec<u64>>, authors: Option<Vec<Pubkey>>, p: Option<Vec<Pubkey>>| {
+                let mut filter = Filter {
+                    kinds: kinds.map(|kinds| kinds.into_iter().map(Kind).collect()),
+                    authors: authors.map(|keys| keys.iter().map(Pubkey::to_string).collect()),
+                    ..Filter::default()
+                };
+                if let Some(keys) = p {
+                    filter.tags.insert(
+                        "#p".to_owned(),
+                        keys.iter().map(Pubkey::to_string).collect(),
+                    );
+                }
+                filter
+            };
+
+        assert!(is_reconciliation_authorized(
+            &[],
+            &filter(None, None, None),
+            &set(&[])
+        ));
+        assert!(!is_reconciliation_authorized(
+            &restricted,
+            &filter(None, None, None),
+            &set(&[])
+        ));
+        assert!(is_reconciliation_authorized(
+            &restricted,
+            &filter(Some(vec![1]), None, None),
+            &authenticated
+        ));
+        assert!(!is_reconciliation_authorized(
+            &restricted,
+            &filter(Some(vec![1, 1059]), None, None),
+            &authenticated
+        ));
+        assert!(is_reconciliation_authorized(
+            &restricted,
+            &filter(Some(vec![1059]), Some(vec![own]), None),
+            &authenticated
+        ));
+        assert!(is_reconciliation_authorized(
+            &restricted,
+            &filter(None, None, Some(vec![own])),
+            &authenticated
+        ));
+        assert!(!is_reconciliation_authorized(
+            &restricted,
+            &filter(Some(vec![1059]), Some(vec![own, other]), None),
+            &authenticated
+        ));
+        assert!(!is_reconciliation_authorized(
+            &restricted,
+            &filter(Some(vec![1059]), Some(vec![]), None),
+            &authenticated
+        ));
+        assert!(is_reconciliation_authorized(
+            &restricted,
+            &filter(Some(vec![1, 7]), None, None),
+            &set(&[])
         ));
     }
 }

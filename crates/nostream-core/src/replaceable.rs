@@ -20,8 +20,12 @@ use crate::event::{Event, EventId};
 /// Whether `candidate` takes the place of the stored event with `stored_created_at` and
 /// `stored_id`.
 pub fn supersedes(candidate: &Event, stored_created_at: i64, stored_id: &EventId) -> bool {
-    candidate.created_at > stored_created_at
-        || (candidate.created_at == stored_created_at && candidate.id < *stored_id)
+    nostream_kinds::supersedes(
+        candidate.created_at,
+        candidate.id.as_bytes(),
+        stored_created_at,
+        stored_id.as_bytes(),
+    )
 }
 
 #[cfg(test)]

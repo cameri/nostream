@@ -278,6 +278,17 @@ mod tests {
     }
 
     #[test]
+    fn no_earlier_strategy_intercepts_a_parameterized_kind() {
+        for kind in 30_000..=39_999 {
+            assert_eq!(
+                select(&event_of(kind)),
+                Selection::ParameterizedReplaceable,
+                "kind {kind}"
+            );
+        }
+    }
+
+    #[test]
     fn selection_follows_the_capture_chain() {
         let cases = [
             (62, Selection::Vanish),

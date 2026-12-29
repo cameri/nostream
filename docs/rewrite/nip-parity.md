@@ -1049,7 +1049,7 @@ no relay-side test reaches them.
 | 66 | `core/nip66.rs`; `services/monitor.rs` | `no-wire-surface: the probes and the publisher are #865 checklist stubs` |
 | 67 | `core/messages.rs`; `relay/handlers/subscribe.rs` | `divergent: handlers::eose_hints_more_when_the_limit_was_reached` |
 | 70 | `core/event.rs`; `relay/handlers/event.rs` | `session event-rejections` |
-| 77 | `core/negentropy.rs` | `vectors-only: negentropy_parity::answers_that_message_exactly_like_the_reference` *(nostream-core; the `NEG-*` handlers are #865's)* |
+| 77 | `core/{negentropy,nip77,messages}.rs`; `relay/{negentropy_sessions,nip77}.rs`; `relay/handlers/neg_*.rs` | `vectors-only: negentropy_parity::answers_that_message_exactly_like_the_reference` *(nostream-core)*; relay `vectors-only`: `nip77::disabled_nip77_answers_neg_err_without_reading_events`, `::a_full_reconciliation_round_trip_converges`, `::oversized_queries_and_session_limits_answer_with_the_recorded_bounds`, `::an_idle_neg_session_times_out_with_neg_err`, `nip11::supported_nips_is_the_advertised_set_filtered_by_what_runs` |
 | 89 | the generic path | `session nip-generic-events` |
 | 90 | `core/event.rs`; `relay/strategies/dvm_job_request.rs`; `services/workers/dvm_orchestrator.rs` | `vectors-only: strategies::dvm_job_request_creates_the_event` |
 | 98 | `core/nip98.rs` | `no-wire-surface: header verification needs the admin HTTP surface (D1, #865)` |

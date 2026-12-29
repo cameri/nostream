@@ -122,7 +122,8 @@ what that change did not do.
 **Amended by #1510** (ADR 0036, D56): the repair described here covers the stored membership list,
 not the paid notification. A confirm's notification is enqueued before its publish begins, so the
 window this record's guard repairs is the list's; a notification whose own write is lost is not
-repaired by the reconcile tick, and that window is #1206.
+repaired by the reconcile tick, because the storage seam carries no cross-repository
+transaction (ADR 0003; ADR 0011 D3).
 
 ### D44 — The rejected alternatives
 

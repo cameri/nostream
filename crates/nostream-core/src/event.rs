@@ -4,6 +4,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use nostream_kinds::{Class, classify};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -240,28 +241,25 @@ impl Kind {
     /// Whether the event replaces the previous event of its key (`isReplaceableEvent`,
     /// `src/utils/event.ts:203-210`): kinds 0, 3, 41, 10000..=19999.
     pub fn is_replaceable(self) -> bool {
-        matches!(
-            self,
-            Self::METADATA | Self::CONTACT_LIST | Self::CHANNEL_METADATA
-        ) || (self >= Self::REPLACEABLE_START && self <= Self::REPLACEABLE_END)
+        classify(self.0) == Class::Replaceable
     }
 
     /// Whether the event is relayed but never stored (`isEphemeralEvent`,
     /// `src/utils/event.ts:212-214`).
     pub fn is_ephemeral(self) -> bool {
-        self >= Self::EPHEMERAL_START && self <= Self::EPHEMERAL_END
+        classify(self.0) == Class::Ephemeral
     }
 
     /// Whether the event is addressable by its `d` tag
     /// (`isParameterizedReplaceableEvent`, `src/utils/event.ts:220-224`).
     pub fn is_parameterized_replaceable(self) -> bool {
-        self >= Self::PARAMETERIZED_REPLACEABLE_START && self <= Self::PARAMETERIZED_REPLACEABLE_END
+        classify(self.0) == Class::ParameterizedReplaceable
     }
 
     /// Whether the event is a NIP-90 job request (`isDvmJobRequestEvent`,
     /// `src/utils/event.ts:216-218`).
     pub fn is_dvm_job_request(self) -> bool {
-        self >= Self::DVM_JOB_REQUEST_START && self <= Self::DVM_JOB_REQUEST_END
+        classify(self.0) == Class::DvmJobRequest
     }
 
     /// Whether the event is a NIP-02 contact list (`isContactListEvent`,

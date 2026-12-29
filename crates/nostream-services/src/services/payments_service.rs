@@ -186,7 +186,7 @@ impl PaymentsService {
     /// admission whose notification was never written: the invoice has left the pending page, so
     /// nothing returns to it. Writing the row first is what closes that window, so a stop inside
     /// the publish can no longer lose the notification. A cross-repository transaction on the
-    /// seam would close what this order does not (#1206).
+    /// seam would close what this order does not (ADR 0003; ADR 0011 D3).
     pub async fn confirm_invoice(&self, invoice: &Invoice) -> Result<(), ServicesError> {
         let Some(confirmed_at) = invoice.confirmed_at else {
             return Err(ServicesError::Payment(

@@ -46,6 +46,8 @@ use crate::event::{Event, EventId, Pubkey, Signature};
 use crate::filter::{
     Filter, KIND_DOES_NOT_FIT, SubscriptionId, U64_RANGE_END, validate_filter_issues,
 };
+use crate::nip77::decode_negentropy_hex;
+pub use crate::nip77::{NegCloseMessage, NegErrMessage, NegMsgMessage, NegOpenMessage};
 use crate::validation::CREATED_AT_LIMIT;
 
 /// The wire message kinds (`src/@types/messages.ts` `MessageType`).
@@ -61,6 +63,14 @@ pub enum MessageType {
     Count,
     Closed,
     Auth,
+    #[serde(rename = "NEG-OPEN")]
+    NegOpen,
+    #[serde(rename = "NEG-MSG")]
+    NegMsg,
+    #[serde(rename = "NEG-CLOSE")]
+    NegClose,
+    #[serde(rename = "NEG-ERR")]
+    NegErr,
 }
 
 /// `["REQ", <subscription id>, <filters…>]` (`src/@types/messages.ts` `SubscribeMessage`).
@@ -182,6 +192,9 @@ pub enum ClientMessage {
     Count(CountMessage),
     Unsubscribe(UnsubscribeMessage),
     Auth(AuthMessage),
+    NegOpen(NegOpenMessage),
+    NegMsg(NegMsgMessage),
+    NegClose(NegCloseMessage),
 }
 
 impl ClientMessage {
@@ -193,6 +206,9 @@ impl ClientMessage {
             Self::Count(_) => MessageType::Count,
             Self::Unsubscribe(_) => MessageType::Close,
             Self::Auth(_) => MessageType::Auth,
+            Self::NegOpen(_) => MessageType::NegOpen,
+            Self::NegMsg(_) => MessageType::NegMsg,
+            Self::NegClose(_) => MessageType::NegClose,
         }
     }
 }
@@ -207,6 +223,8 @@ pub enum RelayMessage {
     Event(OutgoingEventMessage),
     Count(CountResultMessage),
     Auth(AuthChallengeMessage),
+    NegMsg(NegMsgMessage),
+    NegErr(NegErrMessage),
 }
 
 impl RelayMessage {
@@ -258,6 +276,25 @@ impl RelayMessage {
                 ],
             ),
             Self::Auth(message) => frame("AUTH", &[&quote(&message.challenge)]),
+            Self::NegMsg(message) => frame(
+                "NEG-MSG",
+                &[
+                    &quote(&message.subscription_id),
+                    &quote(&hex::encode(&message.message)),
+                ],
+            ),
+            Self::NegErr(message) => {
+                let subscription_id = quote(&message.subscription_id);
+                let reason = quote(&message.message);
+
+                match message.max_records {
+                    Some(max_records) => frame(
+                        "NEG-ERR",
+                        &[&subscription_id, &reason, &max_records.to_string()],
+                    ),
+                    None => frame("NEG-ERR", &[&subscription_id, &reason]),
+                }
+            }
         }
     }
 
@@ -539,6 +576,9 @@ pub fn decode(text: &str) -> Result<ClientMessage, WireError> {
 
             Ok(ClientMessage::Auth(AuthMessage { event }))
         }
+        Some("NEG-OPEN") => decode_neg_open(&items).map(ClientMessage::NegOpen),
+        Some("NEG-MSG") => decode_neg_msg(&items).map(ClientMessage::NegMsg),
+        Some("NEG-CLOSE") => decode_neg_close(&items).map(ClientMessage::NegClose),
         _ => Err(invalid("Invalid input")),
     }
 }
@@ -634,6 +674,105 @@ fn decode_request(items: &[Value], verb: &str) -> Result<(String, Vec<Filter>), 
     }
 
     Ok((subscription_id.clone(), filters))
+}
+
+/// `NEG-OPEN`: `["NEG-OPEN", <id>, <filter>, <hex>]` (`negOpenMessageSchema` in
+/// `src/schemas/message-schema.ts:61-66`). Missing or wrong-typed fields abort the union as
+/// `Invalid input`; then the fixed tuple's upper length bound is reported; only then are the
+/// recorded field constraints answered, in element order.
+fn decode_neg_open(items: &[Value]) -> Result<NegOpenMessage, WireError> {
+    let Some(Value::String(subscription_id)) = items.get(1) else {
+        return Err(invalid("Invalid input"));
+    };
+
+    let Some(filter_value) = items.get(2) else {
+        return Err(invalid("Invalid input"));
+    };
+    let filter = match validate_filter_issues(filter_value) {
+        Ok(filter) => Ok(filter),
+        Err(failure) if failure.aborted => return Err(invalid("Invalid input")),
+        Err(failure) => {
+            let message = failure
+                .issues
+                .into_iter()
+                .next()
+                .map(|issue| issue.message)
+                .unwrap_or_else(|| "Invalid input".to_owned());
+
+            Err(invalid(&message))
+        }
+    };
+
+    let Some(Value::String(hex_message)) = items.get(3) else {
+        return Err(invalid("Invalid input"));
+    };
+
+    exactly(items, 4)?;
+    validate_neg_subscription_id(subscription_id)?;
+    let filter = filter?;
+    let initial_message = decode_neg_hex(hex_message)?;
+
+    Ok(NegOpenMessage {
+        subscription_id: subscription_id.clone(),
+        filter,
+        initial_message,
+    })
+}
+
+/// `NEG-MSG`: `["NEG-MSG", <id>, <hex>]` (`negMsgMessageSchema`): field aborts first, then
+/// the tuple's upper length bound, then the id and hex constraints.
+fn decode_neg_msg(items: &[Value]) -> Result<NegMsgMessage, WireError> {
+    let Some(Value::String(subscription_id)) = items.get(1) else {
+        return Err(invalid("Invalid input"));
+    };
+    let Some(Value::String(hex_message)) = items.get(2) else {
+        return Err(invalid("Invalid input"));
+    };
+
+    exactly(items, 3)?;
+    validate_neg_subscription_id(subscription_id)?;
+    let message = decode_neg_hex(hex_message)?;
+
+    Ok(NegMsgMessage {
+        subscription_id: subscription_id.clone(),
+        message,
+    })
+}
+
+/// `NEG-CLOSE`: `["NEG-CLOSE", <id>]` (`negCloseMessageSchema`): field aborts first, then
+/// the tuple's upper length bound, then the id constraint.
+fn decode_neg_close(items: &[Value]) -> Result<NegCloseMessage, WireError> {
+    let Some(Value::String(subscription_id)) = items.get(1) else {
+        return Err(invalid("Invalid input"));
+    };
+
+    exactly(items, 2)?;
+    validate_neg_subscription_id(subscription_id)?;
+
+    Ok(NegCloseMessage {
+        subscription_id: subscription_id.clone(),
+    })
+}
+
+/// `subscriptionSchema` on the NIP-77 handlers: non-empty and at most 256 UTF-16 units,
+/// like the other subscription ids.
+fn validate_neg_subscription_id(subscription_id: &str) -> Result<(), WireError> {
+    let length = subscription_id.encode_utf16().count();
+
+    if length == 0 {
+        return Err(invalid("String must contain at least 1 character(s)"));
+    }
+    if length > 256 {
+        return Err(invalid("String must contain at most 256 character(s)"));
+    }
+
+    Ok(())
+}
+
+/// `negentropyHexSchema`: one or more hex byte pairs, mixed case accepted.
+fn decode_neg_hex(value: &str) -> Result<Vec<u8>, WireError> {
+    decode_negentropy_hex(value)
+        .ok_or_else(|| invalid("negentropy message must be hex-encoded bytes"))
 }
 
 /// `z.number().int().min(0)` for an event's numeric fields (`src/schemas/base-schema.ts:17`),

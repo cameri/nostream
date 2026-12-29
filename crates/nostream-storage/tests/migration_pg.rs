@@ -174,6 +174,102 @@ async fn scratch() -> PostgresBackend {
 
 #[tokio::test]
 #[ignore = "needs PARITY_ADMIN_URL; the Rust Checks job sets it"]
+async fn users_read_batch_and_find_by_pubkey_decode_every_column_identically() {
+    use nostream_core::Pubkey;
+    use nostream_storage::migration::MigratedUser;
+    use nostream_storage::repositories::{User, UserRepository};
+
+    let source = scratch().await;
+    let pool = source.master();
+
+    let first_pubkey = Pubkey::from_byte_array([0x11; 32]);
+    let second_pubkey = Pubkey::from_byte_array([0x22; 32]);
+
+    // Distinct values on every column (including NULL coalesces and created_at != updated_at)
+    // so a swapped, dropped, or uncoalesced column fails field-by-field.
+    sqlx::query(
+        "INSERT INTO users (pubkey, is_admitted, is_vanished, balance, tos_accepted_at, \
+         created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(first_pubkey.as_bytes().as_slice())
+    .bind(Some(true))
+    .bind(false)
+    .bind(Some(42i64))
+    .bind(Some(naive(60)))
+    .bind(timestamptz(10))
+    .bind(timestamptz(20))
+    .execute(pool)
+    .await
+    .expect("first user inserts");
+
+    sqlx::query(
+        "INSERT INTO users (pubkey, is_admitted, is_vanished, balance, tos_accepted_at, \
+         created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(second_pubkey.as_bytes().as_slice())
+    .bind(None::<bool>)
+    .bind(true)
+    .bind(None::<i64>)
+    .bind(None::<NaiveDateTime>)
+    .bind(timestamptz(30))
+    .bind(timestamptz(40))
+    .execute(pool)
+    .await
+    .expect("second user inserts");
+
+    let expected = [
+        MigratedUser {
+            user: User {
+                pubkey: first_pubkey,
+                is_admitted: true,
+                is_vanished: false,
+                balance: 42,
+                created_at: timestamptz(10),
+                updated_at: timestamptz(20),
+            },
+            tos_accepted_at: Some(timestamptz(60)),
+        },
+        MigratedUser {
+            user: User {
+                pubkey: second_pubkey,
+                is_admitted: false,
+                is_vanished: true,
+                balance: 0,
+                created_at: timestamptz(30),
+                updated_at: timestamptz(40),
+            },
+            tos_accepted_at: None,
+        },
+    ];
+
+    let page_one = MigrationSource::read_batch(&source, MigratedTable::Users, None, 1)
+        .await
+        .expect("first users page reads");
+    assert_eq!(page_one, vec![MigrationRow::User(expected[0].clone())]);
+
+    let page_two =
+        MigrationSource::read_batch(&source, MigratedTable::Users, Some(&page_one[0].key()), 1)
+            .await
+            .expect("second users page reads");
+    assert_eq!(page_two, vec![MigrationRow::User(expected[1].clone())]);
+
+    let done =
+        MigrationSource::read_batch(&source, MigratedTable::Users, Some(&page_two[0].key()), 1)
+            .await
+            .expect("trailing users page reads");
+    assert!(done.is_empty());
+
+    for row in &expected {
+        let fetched = UserRepository::find_by_pubkey(&source, &row.user.pubkey)
+            .await
+            .expect("find_by_pubkey reads")
+            .expect("seeded user exists");
+        assert_eq!(fetched, row.user);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs PARITY_ADMIN_URL; the Rust Checks job sets it"]
 async fn a_seeded_source_copies_into_an_lmdb_store_that_matches_it() {
     let source = scratch().await;
     seed(&source).await;

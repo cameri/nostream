@@ -495,6 +495,10 @@ pub enum MessageError {
     /// The recording ran out of draws.
     #[error("the recording has no draw left")]
     NoRecordedDraw,
+
+    /// A NIP-77 `NEG-OPEN` frame could not be serialized.
+    #[error("neg-open frame: {message}")]
+    NegOpenEncoding { message: String },
 }
 
 #[cfg(test)]

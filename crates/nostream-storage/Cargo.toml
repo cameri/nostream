@@ -27,6 +27,7 @@ heed = { workspace = true, optional = true }
 nostream-config.workspace = true
 nostream-core.workspace = true
 nostream-keys.workspace = true
+nostream-kinds.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, optional = true }

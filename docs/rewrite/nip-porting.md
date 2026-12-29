@@ -68,7 +68,7 @@ red, in the same shape as a `build.md` row's `inversion:`.
 | 45 | `nip-45.feature`, `test/unit/handlers/count-message-handler.spec.ts` | `nostream-relay/tests/handlers.rs::count_answers_with_the_count_object` | the `COUNT` reply shape changes, or a disabled COUNT is still answered | **partial** — every COUNT test counts an empty store; no non-empty match set is counted |
 | 50 | `nip-50.feature` | `nostream-storage/tests/parity_lmdb.rs::a_search_returns_the_recorded_rows_in_rank_order`, `::a_search_orders_by_proximity_then_event_id`, `::a_limited_count_counts_the_rank_page`; `nostream-relay/tests/nip_vectors.rs::nip50_a_search_filter_is_served_only_when_enabled` | the recorded rank order changes, a proximity tie stops breaking on event id, or a non-matching note is served with the setting on | **partial** — rank order is proven at the store; the relay test asserts membership only, so nothing asserts that the served frame order matches the store's rank |
 | 65 | `nip-65.feature` | `nostream-relay/tests/nip_vectors.rs::nip65_a_relay_list_is_stored_and_replaces_the_previous_one` | a second kind 10002 stops replacing the first | ported |
-| 77 | `test/unit/handlers/neg-open-message-handler.spec.ts` | none — the relay answers `NEG-OPEN` with `["NOTICE","invalid: Invalid input"]` (`handlers.rs::an_invalid_frame_gets_the_capture_notice`) and both encoders return `NotImplemented` | negentropy sync never happens, which is today's whole surface | **open** — `negentropy_parity.rs` asserts library frames, never relay sync |
+| 77 | `test/unit/handlers/neg-open-message-handler.spec.ts`, `test/unit/handlers/neg-msg-message-handler.spec.ts`, `test/unit/handlers/neg-close-message-handler.spec.ts`, `test/unit/utils/negentropy-sessions.spec.ts`, `test/unit/utils/nip77.spec.ts` | `nostream-relay/tests/nip77.rs::disabled_nip77_answers_neg_err_without_reading_events`, `::a_full_reconciliation_round_trip_converges`, `::neg_open_replies_neg_msg_and_answers_malformed_and_missing_sessions`, `::oversized_queries_and_session_limits_answer_with_the_recorded_bounds`, `::nip42_restricted_reconciliation_requires_a_self_scoped_authenticated_filter`, `::an_idle_neg_session_times_out_with_neg_err`, `::draining_ends_open_neg_sessions_with_a_closed_neg_err`; `nostream-relay/tests/nip11.rs::supported_nips_is_the_advertised_set_filtered_by_what_runs`; `nostream-core/tests/wire_codec.rs::neg_msg_and_neg_err_frames_encode_their_array_shapes` | an enabled PostgreSQL relay stops serving `NEG-OPEN`/`NEG-MSG`/`NEG-CLOSE` or stops refusing disabled/LMDB and over-bound requests, the idle or drain `NEG-ERR` changes, or NIP-11 advertises 77 without `is_nip77_active` | ported — the rewrite advertises 77 only when `is_nip77_active(settings)` (enabled over PostgreSQL); the wire encoders are implemented, and a disabled or LMDB relay answers `NEG-OPEN` with `NEG-ERR` instead of a `NOTICE` |
 
 ## 4. Counting
 
@@ -76,26 +76,25 @@ red, in the same shape as a `build.md` row's `inversion:`.
 status reads `ported`, out of 25. Nothing else is aggregated — a percentage over `partial` rows
 would mix a missing branch with a missing feature.
 
-**Measured at `b9ba0923` (job 053's branch head, based on `4c4f6a6d`): 16 of 25 `ported`, 7
-`partial`, 2 `open`.** Every Rust citation above was checked to exist at that commit, and the
-citations job 053 added were checked there; the two `open` rows were read in the code rather
-than inferred from a missing file.
+**Measured at `6a778364` (the #1671 branch head, based on `b91b9e18`): 17 of 25 `ported`,
+7 `partial`, 1 `open`.** Every Rust citation above was checked to exist at that commit, and
+the NIP-77 citations added by #1671 were checked there; the one `open` row was read in the
+code rather than inferred from a missing file.
 
 | status | nips |
 |---|---|
-| ported | `02 03 09 12 14 15 16 17 20 22 33 40 42 43 44 65` |
+| ported | `02 03 09 12 14 15 16 17 20 22 33 40 42 43 44 65 77` |
 | partial | `01 04 13 25 28 45 50` |
-| open | `11 77` |
+| open | `11` |
 
-## 5. What the missing nine cost
+## 5. What the missing eight cost
 
 The gap is not uniform, and the fix differs per row, which is why the ledger lists them
 instead of a percentage:
 
-- **Two are unbuilt surfaces, not untested code.** NIP-11 needs an HTTP document served at the
-  relay's own URI (decision D1 defers it), and NIP-77 needs negentropy on the wire — the relay
-  answers `NEG-OPEN` as an invalid frame today. Neither moves until someone builds it, and
-  neither can be closed by a test.
+- **One is an unbuilt surface, not untested code.** NIP-11 needs an HTTP document served at
+  the relay's own URI (decision D1 defers it). It cannot be closed by a test until that
+  surface is built.
 - **Seven are branches a test was never written for**, each named in its row: `limit: 0` on the
   wire (01), the restricted-read default (04), the `nonce`/`difficulty` tag (13), reaction
   content and store/serve (25), kinds 43–49 (28), a non-empty `COUNT` (45), and served-frame
@@ -105,6 +104,6 @@ instead of a percentage:
   so its row cites the base-protocol test; that is not double-counting NIP-01, because the two
   rows ask different questions of the same assertion.
 
-So of the nine rows short of `ported`: two need a surface built (11, 77) and seven need a test
+So of the eight rows short of `ported`: one needs a surface built (11) and seven need a test
 written. Only those seven are cheap, and none of them is optional — the gate counts `ported`
 rows, not intentions.

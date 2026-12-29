@@ -1,11 +1,14 @@
 //! `nostream-relay` owns the Nostr wire: the transport and per-connection state machine, the
-//! positional frame codec's use, the five message handlers, the event strategies and their
-//! ordered registry, the NIP-42 session and read guards, and the rate limiters.
+//! positional frame codec's use, the wire message handlers, the event strategies and their
+//! ordered registry, the NIP-42 session and read guards, NIP-77 server sessions, configured
+//! peering peer recognition, and the rate limiters.
 //!
 //! It owns these TypeScript paths from the capture commit
 //! (`242a3001d77149e4d70151ec03060c4ef44a1547`):
 //!
 //! - `src/handlers/{auth,count,event,subscribe,unsubscribe}-message-handler.ts`
+//! - `src/handlers/neg-{open,msg,close}-message-handler.ts`, `src/utils/{nip77,negentropy-sessions,peering-auth}.ts`
+//!   (from the porting oracle `041fe34e`)
 //! - `src/handlers/event-strategies/*-event-strategy.ts` (15 strategies)
 //! - `src/adapters/web-socket-adapter.ts`, `src/adapters/web-socket-server-adapter.ts`
 //! - `src/controllers/admission/get-admission-check-controller.ts`,
@@ -20,20 +23,19 @@
 //! **Implemented here:** the transport (`transport.rs`: `tokio-tungstenite` 0.30, the
 //! settings-derived message limit, the close codes, the drain timeout), the per-socket state
 //! machine (`connection.rs`, `relay.rs`: subscriptions, liveness, drain, live dispatch), the
-//! five handlers, the strategy trait with its ordered registry and all fifteen strategies,
-//! the web-of-trust seam from `nostream-core`, the NIP-42 session and read
-//! guards' wiring, the two rate limiters over an in-process store, and the NIP-56
-//! hidden-content mirror. `Relay::hub` exposes the live broadcast sender, so a
+//! wire handlers (including NIP-77's `NEG-OPEN`/`NEG-MSG`/`NEG-CLOSE` session handlers and the
+//! configured-peer recognition tied to the NIP-42 session), the strategy trait with its
+//! ordered registry and all fifteen strategies, the web-of-trust seam from `nostream-core`,
+//! the NIP-42 session and read guards' wiring, the two rate limiters over an in-process
+//! store, and the NIP-56 hidden-content mirror. `Relay::hub` exposes the live broadcast sender, so a
 //! service-published event reaches subscriptions exactly as a handler's own broadcast does.
 //! The relay-signed membership-list publisher (`src/utils/nip43-membership.ts`) lives in
 //! `nostream_storage::nip43_membership`; this crate keeps the handler-facing publish helper.
 //! The positional codec, `validation::validate_event`
 //! and `nip42::{authenticate, generate_challenge}` are `nostream-core`'s.
 //!
-//! **Still stubbed:** `NegentropySession`/`open_negentropy_session` (a NIP-77 job cut against
-//! `041fe34e`, where the `neg-*` handlers first exist). Cross-worker Redis broadcast fan-out
-//! (`src/relay-broadcast/redis-relay-broadcast-fanout.ts` and
-//! `src/utils/relay-broadcast-{deduplicator,message,state}.ts`) was removed (#1313): the
+//! Cross-worker Redis broadcast fan-out (`src/relay-broadcast/redis-relay-broadcast-fanout.ts`
+//! and `src/utils/relay-broadcast-{deduplicator,message,state}.ts`) was removed (#1313): the
 //! in-process fan-out this crate needs is the relay's own broadcast channel ([`Relay::hub`]).
 //!
 //! Phase 2+ areas this crate does not own: the HTTP surface (`nostream-admin`) and the probe
@@ -55,8 +57,11 @@ pub mod handlers;
 pub mod hidden_content;
 pub mod limits;
 pub mod metrics;
+pub mod negentropy_sessions;
 pub mod nip11;
 pub mod nip43_membership;
+pub mod nip77;
+pub mod peering_auth;
 pub mod relay;
 pub mod sink;
 pub mod strategies;

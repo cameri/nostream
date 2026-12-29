@@ -115,6 +115,7 @@ resolver 3:
 | `nostream-core` | domain vocabulary: events, filters, kinds, wire messages, NIP type surfaces, NIP-09 deletion targets, `ShutdownState`, `WotGraph`, `RelayKeySource`, `PublishedEvent`, drain timeout |
 | `nostream-config` | typed settings, loader, deep merge, validator, dot-path editor, redaction, guided catalogue |
 | `nostream-keys` | dependency-free storage key and event header codecs, index ranges and their Kani proofs |
+| `nostream-kinds` | dependency-free event kind classification, replacement precedence and their Kani proofs |
 | `nostream-storage` | event-store backends (LMDB via heed, Postgres), the shared membership-list publisher (`MembershipListPublisher`), and the shared in-memory test doubles; no cache adapter — the embedded decision is ADR 0010 |
 | `nostream-relay` | connections, wire protocol, handlers, rate limiters, live dispatch, NIP-77 engine (the acceptor lives in `nostreamd`) |
 | `nostream-services` | payment processors and the invoice lifecycle, operator notifications, the web-of-trust graph, Tor, the scheduler and its workers, event import, NIP-66 monitors (#865) |
@@ -229,6 +230,10 @@ file does **not** run the Rust job, so a change that alters what `cargo` sees (a
 fixture directory, a `.cargo/config.toml`) needs the filter extended in the same PR.
 `resources/default-settings.yaml` joins **both** the TS and Rust filters because both
 pipelines read it.
+
+The TypeScript `src` filter follows the same rule: it lists every file the TS pipeline reads.
+`scripts/ts-pg-bench.ts` is included because unit specs import it and `tsconfig.json` compiles
+it, and `docs/rewrite/benchmarks/lmdb-50k-seed7.json` is included because unit specs read it.
 
 ## Branch protection
 

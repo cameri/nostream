@@ -241,10 +241,11 @@ pub(super) fn scan_batch(
                     "a key without a timestamp and an event id".to_owned(),
                 ));
             };
-            if matcher.matches(txn, databases, &event_id)?.is_some() {
+            if let Some(verdict) = matcher.matches(txn, databases, &event_id)? {
                 items.push(ReconciliationItem {
                     created_at,
                     event_id,
+                    expires_at: verdict.header.expires_at,
                 });
             }
         }
@@ -284,10 +285,11 @@ fn scan_ids(
             let Some((created_at, event_id)) = candidate(txn, databases, plan.path, key)? else {
                 continue;
             };
-            if matcher.matches(txn, databases, &event_id)?.is_some() {
+            if let Some(verdict) = matcher.matches(txn, databases, &event_id)? {
                 items.push(ReconciliationItem {
                     created_at,
                     event_id,
+                    expires_at: verdict.header.expires_at,
                 });
             }
         }

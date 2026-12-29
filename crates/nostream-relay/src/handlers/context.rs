@@ -73,6 +73,8 @@ impl HandlerContext {
         pow: Arc<Mutex<AdaptivePowState>>,
         metrics: Arc<RelayMetrics>,
     ) -> Self {
+        connection.set_negentropy_sink(sink.clone());
+
         Self {
             settings,
             clock,

@@ -1075,14 +1075,17 @@ async fn a_reconciliation_over_ids_lists_exactly_those_rows_oldest_first() {
             ReconciliationItem {
                 created_at: 1_700_000_012,
                 event_id: records[12].event.id,
+                expires_at: None,
             },
             ReconciliationItem {
                 created_at: 1_700_000_199,
                 event_id: records[199].event.id,
+                expires_at: None,
             },
             ReconciliationItem {
                 created_at: 1_700_000_250,
                 event_id: records[250].event.id,
+                expires_at: None,
             },
         ],
         "the request's ids, oldest first, whatever order the ids arrive in"
@@ -1136,6 +1139,7 @@ async fn a_reconciliation_over_an_id_prefix_lists_every_row_the_prefix_selects()
         .map(|record| ReconciliationItem {
             created_at: record.event.created_at,
             event_id: record.event.id,
+            expires_at: record.expires_at,
         })
         .collect();
     assert!(

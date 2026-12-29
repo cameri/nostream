@@ -78,9 +78,10 @@ pub use postgres::{PostgresBackend, PostgresTransaction};
 /// drift apart). Postgres does **not** clamp by constant: it honours the filter's own `limit`,
 /// with `DEFAULT_FILTER_LIMIT = 500` when there is none. The bound reaches it through the wire
 /// instead — `limits.client.subscription.maxLimit` ships at this number and a `REQ` above it is
-/// refused (`subscribe.rs:525`) — so the two agree only while that setting does. Raising it
-/// above this constant leaves Postgres able to serve more than the relay will believe, which
-/// suppresses `finish` where it could have been proved and never claims it where it should not.
+/// refused (`can_subscribe` in `nostream-relay`'s `handlers/subscribe.rs`) — so the two agree
+/// only while that setting does. Raising it above this constant leaves Postgres able to serve
+/// more than the relay will believe, which suppresses `finish` where it could have been proved
+/// and never claims it where it should not.
 pub const MAX_PAGE_ROWS: u64 = 5_000;
 
 /// The page a read materialises when its filter carries no `limit`: the capture's own default,

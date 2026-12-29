@@ -1,5 +1,5 @@
-//! The five wire message handlers. Mirrors `src/handlers/*-message-handler.ts` at the
-//! capture commit (the NIP-77 `neg-*` handlers are at the oracle, not here).
+//! The wire message handlers. Mirrors `src/handlers/*-message-handler.ts` at the capture
+//! commit plus the NIP-77 `neg-*` handlers from the porting oracle (`041fe34e`).
 //!
 //! Handlers never touch the transport: they receive a [`HandlerContext`], which carries the
 //! write-point sink, the read-through settings, the clock, the connection state and the
@@ -9,13 +9,15 @@
 //! connection loop — before the loop reads the next frame, and returns the rest of the
 //! handler as a future to spawn. The rule for which handler takes a prefix: it is the
 //! per-connection state a later frame's handler reads and expects to be there. `subscribe`
-//! registers its subscription and its read, `unsubscribe` clears them, and `auth` records the
-//! session a restricted `REQ` is judged against, so those three are prefixes. For `auth` this is
-//! stronger than the capture, whose handler awaits two checks before recording the session, so a
-//! `REQ` pipelined behind an `AUTH` may be refused there and is served here; ADR 0005 records the
-//! deviation. `event` and `count` keep their whole body as one future: neither establishes
-//! per-connection state that a later frame looks up, and the one shared table they touch is
-//! relay-wide — the event limiter, keyed on the event's author and window
+//! registers its subscription and its read, `unsubscribe` clears them, `auth` records the
+//! session a restricted `REQ` is judged against, and `neg_open` reserves a NIP-77 session id
+//! while its event read runs, so those four are prefixes. For `auth` this is stronger than the
+//! capture, whose handler awaits two checks before recording the session, so a `REQ` pipelined
+//! behind an `AUTH` may be refused there and is served here; ADR 0005 records the deviation.
+//! `neg_msg` and `neg_close` have no `await` of their own and run on the loop, preserving
+//! order with the session table. `event` and `count` keep their whole body as one future:
+//! neither establishes per-connection state that a later frame looks up, and the one shared
+//! table they touch is relay-wide — the event limiter, keyed on the event's author and window
 //! (`RateLimits::event_backoff`). So two pipelined `EVENT`s from one author record their hits in
 //! whichever order their tasks are polled, and which of the two is refused is not fixed by
 //! arrival order. The capture races the same way:
@@ -26,6 +28,9 @@
 pub mod auth;
 pub mod count;
 pub mod event;
+pub mod neg_close;
+pub mod neg_msg;
+pub mod neg_open;
 pub mod subscribe;
 pub mod unsubscribe;
 
@@ -35,7 +40,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use nostream_config::settings::Nip42Settings;
-use nostream_core::messages::{ClosedMessage, CommandResult, NoticeMessage, RelayMessage};
+use nostream_core::messages::{
+    ClosedMessage, CommandResult, NegErrMessage, NoticeMessage, RelayMessage,
+};
 use nostream_core::nip42;
 use nostream_core::{Event, KindSelector, Pubkey};
 use nostream_storage::repositories::{
@@ -98,6 +105,16 @@ impl HandlerContext {
     /// The live authenticated pubkeys for this socket.
     pub fn authenticated_pubkeys(&self) -> HashSet<Pubkey> {
         self.connection.authenticated_pubkeys(self.now_secs())
+    }
+
+    /// The configured peering peer proven by a live NIP-42 AUTH on this socket.
+    pub fn peer_pubkey(&self) -> Option<Pubkey> {
+        self.connection.peer_pubkey(&self.settings, self.now_secs())
+    }
+
+    /// Whether this socket carries a live configured-peer identity.
+    pub fn is_peer(&self) -> bool {
+        self.peer_pubkey().is_some()
     }
 
     /// The restricted-read kinds this relay honours (`getRestrictedReadKinds`).
@@ -184,6 +201,30 @@ impl HandlerContext {
             message: message.to_owned(),
         }));
     }
+
+    /// `["NEG-ERR", <id>, <message>, <maxRecords>?]`.
+    pub(crate) fn send_neg_err(
+        &self,
+        subscription_id: &str,
+        message: &str,
+        max_records: Option<u64>,
+    ) {
+        self.sink
+            .send(&neg_err_message(subscription_id, message, max_records));
+    }
+}
+
+/// `["NEG-ERR", <id>, <message>, <maxRecords>?]` as one outgoing message.
+pub(crate) fn neg_err_message(
+    subscription_id: &str,
+    message: &str,
+    max_records: Option<u64>,
+) -> RelayMessage {
+    RelayMessage::NegErr(NegErrMessage {
+        subscription_id: subscription_id.to_owned(),
+        message: message.to_owned(),
+        max_records,
+    })
 }
 
 /// One socket's read-authorisation decision (`createReadAuthorizationGuard`).
@@ -267,6 +308,17 @@ pub fn begin(
         }
         ClientMessage::Auth(message) => {
             auth::handle(message, context);
+
+            None
+        }
+        ClientMessage::NegOpen(message) => neg_open::begin(message, context),
+        ClientMessage::NegMsg(message) => {
+            neg_msg::handle(message, context);
+
+            None
+        }
+        ClientMessage::NegClose(message) => {
+            neg_close::handle(message, context);
 
             None
         }

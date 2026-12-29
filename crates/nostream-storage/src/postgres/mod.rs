@@ -313,9 +313,10 @@ impl PostgresBackend {
     }
 }
 
-/// A serializable transaction over the master pool. It implements exactly the three
-/// repositories the capture's payments service spans; a streaming trait is deliberately
-/// absent, because a stream would hold the connection for its whole life.
+/// A serializable transaction over the master pool. It implements `UserRepository`,
+/// `InvoiceRepository`, `PeeringPaymentRepository` and `NotificationOutboxRepository`; a
+/// streaming trait is deliberately absent, because a stream would hold the connection for its
+/// whole life. `PaymentsService::confirm_invoice` does not open one (ADR 0003; ADR 0011 D3).
 pub struct PostgresTransaction {
     transaction: tokio::sync::Mutex<Option<Transaction<'static, Postgres>>>,
     clock: Arc<dyn Clock>,

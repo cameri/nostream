@@ -229,3 +229,32 @@ capture's only thread. The cost inside that radius is real: the loop is occupied
 
 Whether a plain `CLOSE` aborts a stored read was out of scope for this record; it is decided
 in `0007-close-aborts-read.md`.
+
+## Amended by #1671 — NIP-77 session publication and snapshot freshness
+
+The capture's NIP-77 handlers run in its single event loop, authorize in `getRejection` at
+`NEG-OPEN` (`src/handlers/neg-open-message-handler.ts`), and recheck restricted-read authority
+on every `NEG-MSG` before reconciling (`src/handlers/neg-msg-message-handler.ts:36-42`). The
+Rust session table runs over spawned tasks on a multi-threaded runtime, so the deliberate
+parity deviations are recorded here for Gate 2:
+
+- **Live authorization at publication.** In addition to the capture's checks, Rust rechecks
+  NIP-42 restricted-read authority after `NEG-OPEN`'s async PostgreSQL read and evaluates the
+  authorization callback under the session-state lock immediately before queuing either the
+  `NEG-OPEN` or `NEG-MSG` reply. Without those publication-time checks an AUTH that expires
+  while a worker builds/reconciles, or between the capture's check and enqueue, could leak
+  event ids. This is stricter than the capture and does not change the wire frames.
+- **Pending reservation cancellation and expiry.** `NegentropySessions::touch` deletes a pending
+  reservation when `NEG-MSG` arrives before its `NEG-OPEN` read finishes, unlike
+  `src/utils/negentropy-sessions.ts::touch`, so the stale read cannot activate a cancelled
+  session and send a late reply. A live `NegentropySession` also carries each item's
+  `expires_at` and rebuilds its sealed set before a round when an item expired; the capture
+  seals `(created_at, id)` once and never rechecks NIP-40, which would let later rounds disclose
+  an event whose deadline passed.
+- **Ownership and reply ordering.** All token checks and the synchronous `FrameSink::send` run
+  under the session-state lock, since the multi-threaded runtime has no capture event loop to
+  serialize them. The sink's refusal result is reported as `PublishOutcome::Refused` instead of
+  `Published`, but handlers do not send a different frame for that case.
+
+Snapshot staleness after a later deletion or moderation action is tracked separately; this
+amendment covers the concurrency, pending-reservation and NIP-40 expiry differences above.
