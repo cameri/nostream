@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use nostream_config::settings::Settings;
+#[cfg(any(test, feature = "testing"))]
 use nostream_core::Pubkey;
 use nostream_core::PublishedEvent;
 use nostream_core::adaptive_pow::AdaptivePowState;
