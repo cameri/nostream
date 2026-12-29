@@ -1012,7 +1012,21 @@ pub trait Nip05VerificationRepository: Send + Sync {
     ) -> StorageFuture<'a, Option<Nip05Verification>>;
 
     /// Inserts or updates a verification record, returning the row count.
+    ///
+    /// Backends stamp `updated_at` from their own clock.
     fn upsert<'a>(&'a self, verification: &'a Nip05Verification) -> StorageFuture<'a, u64>;
+
+    /// Inserts or updates a verification record while preserving the record's own
+    /// `updated_at`, returning the row count.
+    ///
+    /// This is for an invalidation that has no representable clock instant and must keep the
+    /// stored timestamps rather than fabricate one.
+    fn upsert_preserving_updated_at<'a>(
+        &'a self,
+        verification: &'a Nip05Verification,
+    ) -> StorageFuture<'a, u64> {
+        self.upsert(verification)
+    }
 
     /// Loads the verifications that are due for a check, oldest check first.
     fn find_pending_verifications<'a>(

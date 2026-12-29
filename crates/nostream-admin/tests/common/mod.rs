@@ -75,6 +75,9 @@ pub struct Fixture {
     pub worker_count: Option<u32>,
     /// The nip05 repository, when a case needs its own.
     pub nip05: Option<Arc<dyn nostream_storage::repositories::Nip05VerificationRepository>>,
+    /// The notification outbox repository, when a case needs to park or inspect its calls.
+    pub notification_outbox:
+        Option<Arc<dyn nostream_storage::repositories::NotificationOutboxRepository>>,
     /// The delivery-log repository, when a case needs rows.
     pub delivery_log:
         Option<Arc<dyn nostream_storage::repositories::NotificationDeliveryLogRepository>>,
@@ -101,6 +104,7 @@ impl Default for Fixture {
             metrics_interval: Duration::from_millis(1_000),
             worker_count: Some(1),
             nip05: None,
+            notification_outbox: None,
             delivery_log: None,
             fetch: None,
             limiter: None,
@@ -189,8 +193,10 @@ impl TestServer {
             }),
             dvm_jobs: Arc::clone(&backend)
                 as Arc<dyn nostream_storage::repositories::DvmJobRepository>,
-            notification_outbox: Arc::clone(&backend)
-                as Arc<dyn nostream_storage::repositories::NotificationOutboxRepository>,
+            notification_outbox: fixture.notification_outbox.unwrap_or_else(|| {
+                Arc::clone(&backend)
+                    as Arc<dyn nostream_storage::repositories::NotificationOutboxRepository>
+            }),
             notification_delivery_log: fixture.delivery_log.unwrap_or_else(|| {
                 Arc::clone(&backend)
                     as Arc<dyn nostream_storage::repositories::NotificationDeliveryLogRepository>

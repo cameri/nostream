@@ -1137,7 +1137,22 @@ impl Nip05VerificationRepository for LmdbBackend {
             let verification = verification.clone();
             let now = self.now();
             self.write(move |txn, databases| {
-                metadata::nip05_upsert(txn, databases, &verification, now)
+                metadata::nip05_upsert(txn, databases, &verification, now, now)
+            })
+            .await
+        })
+    }
+
+    fn upsert_preserving_updated_at<'a>(
+        &'a self,
+        verification: &'a Nip05Verification,
+    ) -> StorageFuture<'a, u64> {
+        Box::pin(async move {
+            let verification = verification.clone();
+            let now = self.now();
+            let updated_at = verification.updated_at;
+            self.write(move |txn, databases| {
+                metadata::nip05_upsert(txn, databases, &verification, now, updated_at)
             })
             .await
         })

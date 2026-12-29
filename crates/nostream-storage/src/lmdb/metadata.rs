@@ -56,6 +56,7 @@ pub(crate) fn nip05_upsert(
     databases: &Databases,
     verification: &Nip05Verification,
     now: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 ) -> Result<u64, StorageError> {
     let previous = nip05_find_by_pubkey(txn, databases, &verification.pubkey)?;
     let mut stored = verification.clone();
@@ -66,7 +67,7 @@ pub(crate) fn nip05_upsert(
     // truncated too, not only the ones this backend stamps.
     stored.last_checked_at = encoding::micros(stored.last_checked_at);
     stored.last_verified_at = stored.last_verified_at.map(encoding::micros);
-    stored.updated_at = encoding::micros(now);
+    stored.updated_at = encoding::micros(updated_at);
 
     let value = rows::encode("nip05_verifications", &stored)?;
     databases
@@ -85,8 +86,9 @@ pub(crate) fn nip05_upsert(
 
 /// Writes one verification row and its pending-check entry as the source carries them.
 ///
-/// [`nip05_upsert`] keeps a stored `created_at` and stamps `updated_at`; a migrated row arrives
-/// with both of its own, so this puts the row it is given and its own index entry.
+/// [`nip05_upsert`] keeps a stored `created_at` and takes `updated_at` from its caller; a
+/// migrated row arrives with both of its own, so this puts the row it is given and its own
+/// index entry.
 pub(super) fn nip05_write(
     txn: &mut RwTxn<'_>,
     databases: &Databases,

@@ -188,7 +188,11 @@ pub async fn reverify(
             invalidated.is_verified = false;
             invalidated.last_verified_at = None;
             invalidated.failure_count = invalidated.failure_count.saturating_add(1);
-            state.stores().nip05.upsert(&invalidated).await?;
+            state
+                .stores()
+                .nip05
+                .upsert_preserving_updated_at(&invalidated)
+                .await?;
         }
         return Err(AdminError::Internal(InternalFailure::ReVerificationFailed));
     };

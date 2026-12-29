@@ -344,9 +344,25 @@ impl Nip05VerificationRepository for PostgresBackend {
     }
 
     fn upsert<'a>(&'a self, verification: &'a Nip05Verification) -> StorageFuture<'a, u64> {
-        Box::pin(
-            async move { metadata::nip05_upsert(&self.master, verification, self.now()).await },
-        )
+        Box::pin(async move {
+            let now = self.now();
+            metadata::nip05_upsert(&self.master, verification, now, now).await
+        })
+    }
+
+    fn upsert_preserving_updated_at<'a>(
+        &'a self,
+        verification: &'a Nip05Verification,
+    ) -> StorageFuture<'a, u64> {
+        Box::pin(async move {
+            metadata::nip05_upsert(
+                &self.master,
+                verification,
+                self.now(),
+                verification.updated_at,
+            )
+            .await
+        })
     }
 
     fn find_pending_verifications<'a>(
