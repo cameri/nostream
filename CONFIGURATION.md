@@ -258,14 +258,18 @@ The settings below are listed in alphabetical order by name. Please keep this ta
 | nip77.maxEventsPerSession                   | Most events one session may cover. A `NEG-OPEN` whose filter matches more is rejected with `NEG-ERR blocked:` (clients should split the sync into `since`/`until` windows). The filter's `limit` is ignored, since reconciliation needs the whole set. Defaults to 100000. |
 | nip77.maxSessionsPerConnection              | Concurrent negentropy sessions one websocket connection may hold; opening an id that is already open replaces it. Further `NEG-OPEN`s are rejected with `NEG-ERR blocked:`. Defaults to 3. |
 | nip77.sessionIdleTimeoutMs                  | A session that receives no `NEG-MSG` for this many milliseconds is closed with `NEG-ERR closed:`. Defaults to 60000. |
-| paymentProcessors.lnbits.baseURL            | Base URL of your LNbits instance. |
-| paymentProcessors.lnbits.callbackBaseURL    | Public-facing nostream's LNbits Callback URL. (e.g. https://relay.your-domain.com/callbacks/lnbits) |
-| paymentProcessors.lnurl.invoiceURL          | [LUD-06 Pay Request](https://github.com/lnurl/luds/blob/luds/06.md) provider URL. (e.g. https://getalby.com/lnurlp/your-username) |
+| paymentsProcessors.lnbits.baseURL           | Base URL of your LNbits instance. |
+| paymentsProcessors.lnbits.callbackBaseURL   | Public-facing nostream's LNbits Callback URL. (e.g. https://relay.your-domain.com/callbacks/lnbits) |
+| paymentsProcessors.lnurl.invoiceURL         | [LUD-06 Pay Request](https://github.com/lnurl/luds/blob/luds/06.md) provider URL. (e.g. https://getalby.com/lnurlp/your-username) |
+| paymentsProcessors.nodeless.baseURL         | Base URL of the Nodeless API. See the Nodeless section below. |
+| paymentsProcessors.nodeless.storeId         | Your Nodeless store ID. |
 | paymentsProcessors.nwc.invoiceExpirySeconds | Expiry in seconds that the NWC processor asks the wallet to put on each invoice. Must be a positive integer. Defaults to 900. |
-| paymentsProcessors.nwc.replyTimeoutMs      | How long in milliseconds the NWC processor waits for the wallet to answer a request. Must be a positive number. Defaults to 10000. |
-| paymentProcessors.zebedee.baseURL           | Zebedee's API base URL. |
-| paymentProcessors.zebedee.callbackBaseURL   | Public-facing nostream's Zebedee Callback URL (e.g. https://relay.your-domain.com/callbacks/zebedee) |
-| paymentProcessors.zebedee.ipWhitelist       | List with Zebedee's API Production IPs. See [ZBD API Documentation](https://api-reference.zebedee.io/#c7e18276-6935-4cca-89ae-ad949efe9a6a) for more info. |
+| paymentsProcessors.nwc.replyTimeoutMs       | How long in milliseconds the NWC processor waits for the wallet to answer a request. Must be a positive number. Defaults to 10000. |
+| paymentsProcessors.opennode.baseURL         | OpenNode API host. Defaults to api.opennode.com. |
+| paymentsProcessors.opennode.callbackBaseURL | Public-facing nostream's OpenNode Callback URL (e.g. https://{YOUR_DOMAIN_HERE}/callbacks/opennode). |
+| paymentsProcessors.zebedee.baseURL          | Zebedee's API base URL. |
+| paymentsProcessors.zebedee.callbackBaseURL  | Public-facing nostream's Zebedee Callback URL (e.g. https://relay.your-domain.com/callbacks/zebedee) |
+| paymentsProcessors.zebedee.ipWhitelist      | List with Zebedee's API Production IPs. See [ZBD API Documentation](https://api-reference.zebedee.io/#c7e18276-6935-4cca-89ae-ad949efe9a6a) for more info. |
 | payments.enabled                            | Enabled payments. Defaults to false. |
 | payments.feeSchedules.admission[].amount    | Admission fee amount in msats. |
 | payments.feeSchedules.admission[].enabled   | Enables admission fee. Defaults to false. |
@@ -298,12 +302,6 @@ The settings below are listed in alphabetical order by name. Please keep this ta
 | nip05.proxy                                 | How NIP-05 verification requests reach the internet: `disabled` (default) connects directly and ignores `HTTPS_PROXY`; `pin` goes through the HTTP or HTTPS proxy in `HTTPS_PROXY` (`NO_PROXY` is not read). The relay resolves the host itself, refuses a private address, and asks the proxy for `CONNECT <address>:443` with the address it checked, then checks the certificate against the host name, a redirect target included. A proxy that refuses the `CONNECT` makes the verification fail with a reason naming the proxy and the host. With `pin` and no `HTTPS_PROXY` the connection is direct. |
 | nip05.verifyExpiration                      | Time in milliseconds before a successful NIP-05 verification expires and needs re-checking. Defaults to 604800000 (1 week). |
 | nip05.verifyUpdateFrequency                 | Minimum interval in milliseconds between re-verification attempts for a given author. Defaults to 86400000 (24 hours). |
-| paymentProcessors.lnbits.baseURL            | Base URL of your LNbits instance. |
-| paymentProcessors.lnbits.callbackBaseURL    | Public-facing nostream's LNbits Callback URL. (e.g. https://relay.your-domain.com/callbacks/lnbits) |
-| paymentProcessors.lnurl.invoiceURL          | [LUD-06 Pay Request](https://github.com/lnurl/luds/blob/luds/06.md) provider URL. (e.g. https://getalby.com/lnurlp/your-username) |
-| paymentProcessors.zebedee.baseURL           | Zebedee's API base URL. |
-| paymentProcessors.zebedee.callbackBaseURL   | Public-facing nostream's Zebedee Callback URL (e.g. https://relay.your-domain.com/callbacks/zebedee) |
-| paymentProcessors.zebedee.ipWhitelist       | List with Zebedee's API Production IPs. See [ZBD API Documentation](https://api-reference.zebedee.io/#c7e18276-6935-4cca-89ae-ad949efe9a6a) for more info. |
 | payments.enabled                            | Enabled payments. Defaults to false. |
 | payments.feeSchedules.admission[].amount    | Admission fee amount in msats. |
 | payments.feeSchedules.admission[].enabled   | Enables admission fee. Defaults to false. |
