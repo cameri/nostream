@@ -279,7 +279,8 @@ does not validate them (#1689 review). Because #1690 routes NIP-77 reads to Post
 primary pool, `Relay::new` also caps the effective read budget at one below the primary pool's
 configured connection count, leaving one connection for event and moderation writes; an
 override above that headroom is clamped with a warning, and a single-connection primary pool
-admits no concurrent reconciliation reads. A waiting request answers
+admits no concurrent reconciliation reads: NIP-11 then omits NIP-77, and `NEG-OPEN` is refused
+immediately instead of waiting for the read deadline. A waiting request answers
 `blocked: too many reconciliation reads in progress`; a request whose database work passes the
 deadline answers `error: reconciliation read timed out`. The opening read holds its permit until
 the backend's connection cleanup settles: PostgreSQL acquires a pooled connection explicitly,

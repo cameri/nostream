@@ -1094,6 +1094,29 @@ async fn a_neg_msg_hides_an_event_moderated_after_the_session_opened() {
 }
 
 #[tokio::test]
+async fn a_zero_capacity_relay_refuses_neg_open_immediately() {
+    let server = start_with_budget(
+        Fixture::new(settings_with_nip77(Some(nip77(100, 3, 60_000)))),
+        0,
+        Duration::from_secs(60),
+    )
+    .await;
+    let (mut client, _challenge) = server.connect().await;
+
+    client
+        .send(&neg_open_frame(
+            "sync1",
+            json!({"kinds": [1]}),
+            &initial_message(),
+        ))
+        .await;
+    assert_eq!(
+        client.expect_frame().await,
+        r#"["NEG-ERR","sync1","blocked: NIP-77 is disabled by relay configuration"]"#
+    );
+}
+
+#[tokio::test]
 async fn a_neg_msg_closes_the_session_when_the_snapshot_refresh_cannot_get_a_permit() {
     let fixture = Fixture::new(settings_with_nip77(Some(nip77(100, 3, 60_000))));
     fixture.seed_event(stored_event(0)).await;

@@ -49,6 +49,7 @@ impl AdminHttp {
         state: Arc<AdminState>,
         settings: Arc<Settings>,
         relay_pubkey: Option<Pubkey>,
+        nip77_available: bool,
     ) -> Arc<Self> {
         let path_prefix =
             nostream_admin::utils::http::path_prefix_from_relay_url(&settings.info.relay_url);
@@ -58,6 +59,7 @@ impl AdminHttp {
                 settings,
                 path_prefix,
                 relay_pubkey,
+                nip77_available,
             },
             nip11_middleware,
         ));
@@ -74,6 +76,7 @@ struct Nip11State {
     settings: Arc<Settings>,
     path_prefix: String,
     relay_pubkey: Option<Pubkey>,
+    nip77_available: bool,
 }
 
 /// Serves the NIP-11 document at the public root before the admin surface runs.
@@ -102,7 +105,12 @@ async fn nip11_middleware(
             .ok()
             .and_then(|published| published.document.relay_pubkey);
     let self_pubkey = nip11::resolve_self(&nip11.settings, status_pubkey.or(nip11.relay_pubkey));
-    let document = nip11::document(&nip11.settings, env!("CARGO_PKG_VERSION"), self_pubkey);
+    let document = nip11::document_with_nip77_available(
+        &nip11.settings,
+        env!("CARGO_PKG_VERSION"),
+        self_pubkey,
+        nip11.nip77_available,
+    );
 
     let mut response = axum::Json(document).into_response();
     response.headers_mut().insert(

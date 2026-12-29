@@ -21,8 +21,9 @@ pub fn begin(message: NegMsgMessage, context: &Arc<HandlerContext>) -> Option<Ha
     let subscription_id = message.subscription_id.clone();
     let sessions = context.connection.negentropy_sessions();
 
-    if !is_nip77_active(&context.settings) {
-        // Turned off while a session was open: end it instead of leaving it half-served.
+    if !is_nip77_active(&context.settings) || context.reconciliation_budget.max_concurrent() == 0 {
+        // Turned off while a session was open, or no primary read capacity exists: end it
+        // instead of leaving it half-served.
         sessions.close_and_publish(
             &subscription_id,
             &context.sink,

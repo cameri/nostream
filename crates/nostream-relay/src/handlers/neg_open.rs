@@ -29,7 +29,7 @@ pub fn begin(message: NegOpenMessage, context: &Arc<HandlerContext>) -> Option<H
     } = message;
     let sessions = context.connection.negentropy_sessions();
 
-    if !is_nip77_active(&context.settings) {
+    if !is_nip77_active(&context.settings) || context.reconciliation_budget.max_concurrent() == 0 {
         reject(
             &sessions,
             context,
