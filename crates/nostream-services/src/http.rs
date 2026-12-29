@@ -14,7 +14,6 @@ use std::time::Duration;
 use nostream_core::error::FetchError;
 use nostream_core::nip05::{FetchOutcome, Nip05Fetch};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use thiserror::Error;
 
 use crate::error::ServicesError;
 use crate::nip05_egress;
@@ -450,14 +449,6 @@ pub(crate) enum RedirectDecision {
     Follow,
 }
 
-/// Why a redirect hop could not be followed.
-#[derive(Debug, Error)]
-pub(crate) enum RedirectError {
-    /// The redirect budget was exhausted.
-    #[error("too many redirects")]
-    TooManyRedirects,
-}
-
 /// The NIP-05 redirect rule — the statuses followed and the hop budget — in one place, shared
 /// by the direct policy and the tunnel (ADR 0023, D5). `previous` is the number of requests
 /// already made in this fetch, the initial one included, which is what reqwest's
@@ -467,13 +458,13 @@ pub(crate) fn redirect_decision(
     status: u16,
     previous: usize,
     max_redirects: usize,
-) -> Result<RedirectDecision, RedirectError> {
+) -> Result<RedirectDecision, FetchError> {
     if !matches!(status, 301 | 302 | 303 | 307 | 308) {
         return Ok(RedirectDecision::Answer);
     }
 
     if previous > max_redirects {
-        return Err(RedirectError::TooManyRedirects);
+        return Err(FetchError::TooManyRedirects);
     }
 
     Ok(RedirectDecision::Follow)
@@ -641,6 +632,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use nostream_config::settings::{Nip05Mode, Nip05Proxy, Nip05Settings};
+    use nostream_core::error::FetchError;
     use nostream_core::nip05::{FetchOutcome, Nip05Fetch, VerificationOutcome};
     use reqwest::dns::{Addrs, Name, Resolve, Resolving};
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -649,8 +641,8 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     use super::{
-        GuardedResolver, HttpClient, RedirectDecision, RedirectError, ReqwestClient,
-        is_public_address, is_redirect_target_safe, redirect_decision,
+        GuardedResolver, HttpClient, RedirectDecision, ReqwestClient, is_public_address,
+        is_redirect_target_safe, redirect_decision,
     };
     use crate::nip05_egress::{authority, parse_proxy, resolve_proxy, target_port};
 
@@ -746,8 +738,8 @@ mod tests {
 
         // max = 1: the first redirect (one request made) is followed; the second (two) is not.
         assert!(matches!(redirect_decision(302, 1, 1), Ok(Follow)));
-        let refusal = redirect_decision(302, 2, 1).unwrap_err();
-        assert!(matches!(refusal, RedirectError::TooManyRedirects));
+        let refusal: nostream_core::error::FetchError = redirect_decision(302, 2, 1).unwrap_err();
+        assert!(matches!(refusal, FetchError::TooManyRedirects));
         assert_eq!(refusal.to_string(), "too many redirects");
 
         // max = 2: two hops; the third redirect refuses.

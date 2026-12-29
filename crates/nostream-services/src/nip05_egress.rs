@@ -216,11 +216,7 @@ pub(crate) async fn fetch(
         let hop = hop(egress, &proxy, resolver, &current, timeout_ms, max_bytes).await?;
 
         let decision = crate::http::redirect_decision(hop.status, redirects + 1, max_redirects)
-            .map_err(|error| match error {
-                crate::http::RedirectError::TooManyRedirects => {
-                    CoreError::Fetch(FetchError::TooManyRedirects)
-                }
-            })?;
+            .map_err(CoreError::Fetch)?;
         match decision {
             // The status set lives with the shared rule; a non-redirect status is the answer.
             crate::http::RedirectDecision::Answer => {
