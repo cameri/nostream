@@ -38,7 +38,7 @@ not the notification.
 | id | record | what |
 |---|---|---|
 | D55 | this ADR | `confirm_invoice` enqueues the paid row before it publishes; the publish stays in the method after the enqueue and inside the admission predicate; this reverses ADR 0033 D41's order and only its order |
-| D56 | this ADR | the crash window is the future ending at one of the five awaits inside `publish()`, not a publish error; nothing retries a missing row, and the order is the only in-process repair; the enqueue's own write failure is not covered and stays #1206 |
+| D56 | this ADR | the crash window is the future ending at one of the five awaits inside `publish()`, not a publish error; nothing retries a missing row, and the order is the only in-process repair; the enqueue's own write failure is not covered because the storage seam carries no cross-repository transaction (ADR 0003; ADR 0011 D3) |
 | D57 | this ADR | the acceptance is the crash-window test, not a call-order trace, which cannot see this flow; two regression tests keep the publish and the unconditional paid row |
 | D58 | this ADR | coalescing the walk's up-to-one-publish-per-invoice is rejected for this change: it moves the publish out of `confirm_invoice` and changes when an admission becomes visible |
 
@@ -96,7 +96,8 @@ that is the whole in-process repair this change adds.
 **Not covered:** the enqueue's own write can still fail, and then the `?` returns before the
 publish and no row exists either way — for that path the stored list waits for the reconcile tick
 (≤ 60 s) and the row is lost exactly as it was before this change. Closing it needs a transaction
-across the invoice, admission and outbox writes, which is #1206 and not this record.
+across the invoice, admission and outbox writes; the storage seam carries no cross-repository
+transaction today (ADR 0003; ADR 0011 D3).
 
 ### D57 — The acceptance is the crash window, not a call trace
 
@@ -138,7 +139,7 @@ same expectation. Rejected for this change.
 - A confirm that admits still publishes the list after the enqueue, in the same call and under the
   same predicate; a confirm that admits nobody still writes its paid row and publishes nothing.
 - An enqueue whose own write fails now returns before the publish, so that confirm's list change
-  waits for the reconcile tick; the row is lost for the same reason as before, and #1206 still owns
-  the transaction that would close it.
+  waits for the reconcile tick; the row is lost for the same reason as before, because the
+  storage seam carries no cross-repository transaction (ADR 0003; ADR 0011 D3).
 - The walk publishes once per admitting invoice as before; coalescing is D58's rejected option and
   its own future decision.
