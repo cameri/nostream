@@ -55,6 +55,10 @@ impl EventRepository for PostgresBackend {
         })
     }
 
+    fn primary_pool_capacity(&self) -> Option<u32> {
+        Some(self.master.options().get_max_connections())
+    }
+
     fn find_reconciliation_items<'a>(
         &'a self,
         filter: &'a Filter,

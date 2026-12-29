@@ -641,6 +641,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_lazy_backend_reports_its_primary_pool_capacity() {
+        let backend =
+            PostgresBackend::connect_lazy("postgres://localhost/postgres").expect("a lazy backend");
+        assert_eq!(backend.primary_pool_capacity(), Some(3));
+    }
+
+    #[tokio::test]
     async fn absent_settings_leave_both_gates_off() {
         let backend =
             PostgresBackend::connect_lazy("postgres://localhost/postgres").expect("a lazy backend");

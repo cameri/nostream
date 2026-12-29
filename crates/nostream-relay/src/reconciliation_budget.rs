@@ -1,12 +1,13 @@
 //! The process-wide NIP-77 reconciliation read budget (#1689).
 //!
 //! NIP-77's per-socket caps bound what one connection may ask for, not how many PostgreSQL
-//! reconciliation reads every connection together can hold against the reader pool shared with
-//! `REQ` and `COUNT`. One [`ReconciliationBudget`] belongs to the relay; every opening
-//! `NEG-OPEN` read takes a permit before touching the repository and returns it when the
-//! stream ends or is cancelled. The permit wait and the read both share one deadline from the
-//! opening request, so a saturated or stalled reader cannot leave opening reads alive
-//! indefinitely.
+//! reconciliation reads every connection together can hold against the primary pool shared with
+//! writes. One [`ReconciliationBudget`] belongs to the relay; every opening `NEG-OPEN` read and
+//! every `NEG-MSG` visibility check takes a permit before touching the repository and returns it
+//! when the stream ends or is cancelled. On a shared primary pool the budget is also capped at
+//! one less than the pool size, reserving a connection for deletion and moderation writes. The
+//! permit wait and the read both share one deadline from the request, so a saturated or stalled
+//! store cannot leave reconciliation reads alive indefinitely.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,6 +43,24 @@ impl std::fmt::Display for ReconciliationBudgetClosed {
 }
 
 impl std::error::Error for ReconciliationBudgetClosed {}
+
+/// Caps a configured reconciliation read count so a shared primary pool keeps one connection
+/// available for writes. A pool of one connection admits no concurrent reconciliation reads;
+/// backends with no shared primary pool (`None`) leave the configured count unchanged.
+pub fn effective_max_concurrent_reads(
+    configured: usize,
+    primary_pool_connections: Option<u32>,
+) -> usize {
+    match primary_pool_connections {
+        Some(connections) => {
+            let headroom = usize::try_from(connections)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(1);
+            configured.min(headroom)
+        }
+        None => configured,
+    }
+}
 
 /// The relay's shared allowance for in-flight reconciliation reads.
 #[derive(Debug)]
@@ -118,6 +137,15 @@ mod tests {
         assert_eq!(budget.available(), 1);
         drop(second);
         assert_eq!(budget.available(), 2);
+    }
+
+    #[test]
+    fn a_shared_primary_pool_reserves_one_connection_for_writes() {
+        assert_eq!(effective_max_concurrent_reads(2, Some(3)), 2);
+        assert_eq!(effective_max_concurrent_reads(9, Some(3)), 2);
+        assert_eq!(effective_max_concurrent_reads(1, Some(1)), 0);
+        assert_eq!(effective_max_concurrent_reads(1, Some(0)), 0);
+        assert_eq!(effective_max_concurrent_reads(5, None), 5);
     }
 
     #[test]

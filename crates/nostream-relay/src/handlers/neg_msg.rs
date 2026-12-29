@@ -60,12 +60,12 @@ pub fn begin(message: NegMsgMessage, context: &Arc<HandlerContext>) -> Option<Ha
         }
     };
     let token = round.token();
-    let (filter, candidates) = {
+    let filter = {
         let session = round.session();
         let session = session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (session.filter.clone(), session.snapshot_ids())
+        session.filter.clone()
     };
 
     // Access can lapse while a session is open (e.g. NIP-42 auth expiring), so check it on
@@ -91,7 +91,7 @@ pub fn begin(message: NegMsgMessage, context: &Arc<HandlerContext>) -> Option<Ha
     let context = Arc::clone(context);
 
     Some(Box::pin(async move {
-        process(message, round, filter, candidates, context).await;
+        process(message, round, filter, context).await;
     }))
 }
 
@@ -104,7 +104,6 @@ async fn process(
     message: NegMsgMessage,
     mut round: NegentropyRound,
     filter: Filter,
-    candidates: Vec<EventId>,
     context: Arc<HandlerContext>,
 ) {
     let subscription_id = message.subscription_id.clone();
@@ -120,9 +119,7 @@ async fn process(
         round.cancellation(),
         &context,
         &filter,
-        ReadPurpose::Visibility {
-            candidates: &candidates,
-        },
+        ReadPurpose::Visibility { session: &session },
     )
     .await
     {
@@ -218,9 +215,8 @@ async fn process(
             // The session-state lock makes this publication atomic with replacement, close,
             // idle-timeout and live-auth transitions; a stale or unauthorized round is
             // dropped rather than sent.
-            let outcome = sessions.publish_if_current(
-                &subscription_id,
-                token,
+            let outcome = sessions.publish_round_if_current(
+                &mut round,
                 &context.sink,
                 &RelayMessage::NegMsg(NegMsgMessage {
                     subscription_id: subscription_id.clone(),

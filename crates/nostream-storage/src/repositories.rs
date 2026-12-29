@@ -769,6 +769,16 @@ pub trait EventRepository: Send + Sync {
         false
     }
 
+    /// The maximum number of connections in the shared primary pool that NIP-77 reconciliation
+    /// reads can occupy, when the backend has one.
+    ///
+    /// The relay caps its process-wide reconciliation read budget below this value so at least
+    /// one primary connection stays available for event and moderation writes. Backends with no
+    /// shared primary pool return `None` and impose no ceiling beyond the configured budget.
+    fn primary_pool_capacity(&self) -> Option<u32> {
+        None
+    }
+
     /// Streams the live `(created_at, event_id)` pairs a NIP-77 reconciliation compares.
     fn find_reconciliation_items<'a>(
         &'a self,

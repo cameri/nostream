@@ -7,22 +7,28 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
-use nostream_core::{EventId, Filter};
+use nostream_core::Filter;
 use nostream_storage::repositories::{QueryStream, ReconciliationItem, ReconciliationRead};
 use tokio::sync::{OwnedSemaphorePermit, watch};
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
+use crate::negentropy_sessions::NegentropySession;
 
 /// Which repository read the shared budget helper should perform.
 #[derive(Clone, Copy)]
 pub(crate) enum ReadPurpose<'a> {
     /// An opening `NEG-OPEN` read, capped at `max_events + 1` matches.
     Opening { max_events: u64 },
-    /// A `NEG-MSG` visibility check restricted to the sealed snapshot's candidate ids.
-    Visibility { candidates: &'a [EventId] },
+    /// A `NEG-MSG` visibility check restricted to the sealed snapshot's candidate ids. The
+    /// candidates are copied only after a permit is acquired, so waiting rounds retain only the
+    /// shared session, not a per-waiter candidate vector.
+    Visibility {
+        session: &'a Arc<Mutex<NegentropySession>>,
+    },
 }
 
 /// How one budgeted reconciliation read ended.
@@ -106,17 +112,14 @@ pub(crate) async fn read_items_within_budget(
     filter: &Filter,
     purpose: ReadPurpose<'_>,
 ) -> BudgetedRead {
-    let cap = match purpose {
-        ReadPurpose::Opening { max_events } => usize::try_from(max_events)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1),
-        ReadPurpose::Visibility { candidates } => {
-            if candidates.is_empty() {
-                return BudgetedRead::Finished(Ok(Vec::new()));
-            }
-            candidates.len()
+    if let ReadPurpose::Visibility { session } = purpose {
+        let session = session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if session.snapshot_is_empty() {
+            return BudgetedRead::Finished(Ok(Vec::new()));
         }
-    };
+    }
 
     let max_read_duration = context.reconciliation_budget.max_read_duration();
     let deadline = tokio::time::Instant::now() + max_read_duration;
@@ -134,6 +137,27 @@ pub(crate) async fn read_items_within_budget(
         return BudgetedRead::BudgetTimedOut;
     }
 
+    let (candidates, cap) = match purpose {
+        ReadPurpose::Opening { max_events } => {
+            let cap = usize::try_from(max_events)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1);
+            (None, cap)
+        }
+        ReadPurpose::Visibility { session } => {
+            let candidates = session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .snapshot_ids();
+            let cap = candidates.len();
+            (Some(candidates), cap)
+        }
+    };
+    if cap == 0 {
+        drop(permit);
+        return BudgetedRead::Finished(Ok(Vec::new()));
+    }
+
     let opened = tokio::select! {
         biased;
         _ = cancelled(cancellation) => {
@@ -141,23 +165,20 @@ pub(crate) async fn read_items_within_budget(
             return BudgetedRead::Cancelled;
         }
         opened = tokio::time::timeout_at(deadline, async {
-            match purpose {
-                ReadPurpose::Opening { max_events } => {
-                    let cap = usize::try_from(max_events)
-                        .unwrap_or(usize::MAX)
-                        .saturating_add(1);
+            match candidates.as_deref() {
+                Some(candidates) => {
+                    context
+                        .stores
+                        .events
+                        .open_reconciliation_revalidation(filter, candidates)
+                        .await
+                }
+                None => {
                     let max_items = u64::try_from(cap).unwrap_or(u64::MAX);
                     context
                         .stores
                         .events
                         .open_reconciliation_read(filter, max_items)
-                        .await
-                }
-                ReadPurpose::Visibility { candidates } => {
-                    context
-                        .stores
-                        .events
-                        .open_reconciliation_revalidation(filter, candidates)
                         .await
                 }
             }

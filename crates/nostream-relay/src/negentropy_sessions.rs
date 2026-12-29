@@ -54,6 +54,11 @@ impl NegentropySession {
         })
     }
 
+    /// Whether the sealed snapshot has no candidate event ids.
+    pub(crate) fn snapshot_is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     /// The candidate event ids in the sealed snapshot, for a visibility revalidation read.
     pub(crate) fn snapshot_ids(&self) -> Vec<EventId> {
         self.items.iter().map(|item| item.event_id).collect()
@@ -169,7 +174,8 @@ struct Entry {
     round_active: bool,
 }
 
-/// Admission for one `NEG-MSG` round; dropping it releases the session's single round slot.
+/// Admission for one `NEG-MSG` round; dropping it releases the session's single round slot
+/// unless publication already released and disarmed it.
 #[derive(Debug)]
 pub struct NegentropyRound {
     sessions: Arc<NegentropySessions>,
@@ -177,6 +183,10 @@ pub struct NegentropyRound {
     token: NegentropySessionToken,
     session: Arc<Mutex<NegentropySession>>,
     cancellation: watch::Receiver<bool>,
+    /// Set while this guard still owns the session's `round_active` slot. Publication clears
+    /// the slot under the state lock and disarms the guard so a later drop cannot clear a newer
+    /// round's slot.
+    armed: bool,
 }
 
 impl NegentropyRound {
@@ -194,10 +204,18 @@ impl NegentropyRound {
     pub fn cancellation(&mut self) -> &mut watch::Receiver<bool> {
         &mut self.cancellation
     }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for NegentropyRound {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+
         let mut state = lock(&self.sessions.state);
         if let Some(entry) = state.entries.get_mut(&self.subscription_id)
             && entry.token == self.token
@@ -428,6 +446,42 @@ impl NegentropySessions {
         }
     }
 
+    /// Publishes a `NEG-MSG` reply and clears this round's admission slot atomically under the
+    /// session-state lock, before the reply can be observed by the connection loop. The round
+    /// guard is disarmed so its later drop cannot clear a newer round's slot.
+    pub fn publish_round_if_current(
+        &self,
+        round: &mut NegentropyRound,
+        sink: &FrameSink,
+        reply: &RelayMessage,
+        authorized: impl FnOnce() -> bool,
+    ) -> PublishOutcome {
+        let mut state = lock(&self.state);
+        let current = state
+            .entries
+            .get(&round.subscription_id)
+            .is_some_and(|entry| entry.token == round.token && entry.session.is_some());
+        if !current {
+            return PublishOutcome::NotCurrent;
+        }
+        if !authorized() {
+            return PublishOutcome::Unauthorized;
+        }
+        if let Some(entry) = state.entries.get_mut(&round.subscription_id)
+            && entry.token == round.token
+            && entry.session.is_some()
+        {
+            entry.round_active = false;
+        }
+        round.disarm();
+
+        if sink.send(reply) {
+            PublishOutcome::Published
+        } else {
+            PublishOutcome::Refused
+        }
+    }
+
     /// Closes `subscription_id` and publishes a terminal `NEG-ERR` atomically, but only if
     /// `token` still owns it. Returns `false` without sending when a newer owner took over.
     pub fn fail_if_current(
@@ -541,6 +595,7 @@ impl NegentropySessions {
             token,
             session,
             cancellation,
+            armed: true,
         })
     }
 
@@ -711,6 +766,43 @@ mod tests {
             frames.try_recv().is_err(),
             "the pending read published nothing"
         );
+    }
+
+    #[test]
+    fn publishing_a_round_releases_its_slot_before_the_old_guard_drops() {
+        let sessions = Arc::new(NegentropySessions::new());
+        let (sink, mut frames) = FrameSink::channel(4096, None);
+        let token = sessions.reserve("sync1", 3).expect("reservation");
+        assert_eq!(
+            sessions.activate_and_publish(
+                "sync1",
+                token,
+                session(),
+                60_000,
+                &sink,
+                &neg_err("opened"),
+                || true,
+            ),
+            PublishOutcome::Published
+        );
+        assert!(frames.try_recv().is_ok(), "the opening reply was queued");
+
+        let RoundAdmission::Ready(mut first) = sessions.begin_round("sync1") else {
+            unreachable!("the idle session admits a round");
+        };
+        assert_eq!(
+            sessions.publish_round_if_current(&mut first, &sink, &neg_err("round"), || true),
+            PublishOutcome::Published
+        );
+        let RoundAdmission::Ready(second) = sessions.begin_round("sync1") else {
+            unreachable!("the published round freed its slot");
+        };
+        drop(first);
+        assert!(matches!(
+            sessions.begin_round("sync1"),
+            RoundAdmission::Busy(_)
+        ));
+        drop(second);
     }
 
     #[test]
