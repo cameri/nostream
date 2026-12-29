@@ -15,6 +15,7 @@ use nostream_core::relay_key::RelayKeySource;
 use nostream_core::wot::WotGraph;
 use nostream_storage::nip43_membership::MembershipCache;
 
+use crate::author_locks::AuthorLocks;
 use crate::connection::Connection;
 use crate::hidden_content::HiddenContentCache;
 use crate::limits::RateLimits;
@@ -42,6 +43,7 @@ pub struct HandlerContext {
     pub limits: Arc<RateLimits>,
     pub hidden: Arc<HiddenContentCache>,
     pub keys: Arc<RelayKeySource>,
+    pub(crate) author_locks: AuthorLocks,
     pub(crate) membership_cache: MembershipCache,
     /// The live fan-out hub. Private to this module so a handler sends through
     /// [`publish`](Self::publish), the one place a handler's event is admitted to the fan-out
@@ -68,6 +70,7 @@ impl HandlerContext {
         limits: Arc<RateLimits>,
         hidden: Arc<HiddenContentCache>,
         keys: Arc<RelayKeySource>,
+        author_locks: AuthorLocks,
         membership_cache: MembershipCache,
         broadcast: broadcast::Sender<Arc<PublishedEvent>>,
         pow: Arc<Mutex<AdaptivePowState>>,
@@ -86,6 +89,7 @@ impl HandlerContext {
             limits,
             hidden,
             keys,
+            author_locks,
             membership_cache,
             broadcast,
             pow,

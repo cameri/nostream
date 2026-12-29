@@ -49,6 +49,7 @@
 //! predicate it calls — `nostream_core::time::check_created_at` — is core's, along with the
 //! rest of the reference-time arithmetic; do not re-implement it here.
 
+mod author_locks;
 pub mod connection;
 pub mod connection_cap;
 pub mod dispatch;
@@ -72,3 +73,59 @@ pub mod unavailable;
 
 pub use error::RelayError;
 pub use relay::{Relay, RelayConfig};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[tokio::test]
+async fn fixture_contexts_share_one_author_lock_registry() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use nostream_core::Pubkey;
+    use nostream_core::clock::TestClock;
+    use nostream_core::relay_key::RelayKeySource;
+    use tokio::sync::oneshot;
+
+    use crate::testing::{Fixture, settings};
+
+    let fixture = Fixture::new(settings());
+    let clock: Arc<dyn nostream_core::clock::Clock> = Arc::new(TestClock::new(0));
+    let first = fixture.anonymous_context(clock.clone(), RelayKeySource::from_values(None, None));
+    let second = fixture.anonymous_context(clock, RelayKeySource::from_values(None, None));
+    let pubkey = Pubkey::from_byte_array([4; 32]);
+
+    let guard = first.author_locks.acquire(pubkey).await;
+    assert_eq!(fixture.author_lock_entries(), 1);
+
+    let (acquired_tx, mut acquired_rx) = oneshot::channel();
+    let waiter = {
+        let locks = second.author_locks.clone();
+        tokio::spawn(async move {
+            let _guard = locks.acquire(pubkey).await;
+            let _ = acquired_tx.send(());
+        })
+    };
+
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        second.author_locks.wait_for_waiter(&pubkey),
+    )
+    .await
+    .expect("the second context waits on the shared entry");
+    assert_eq!(fixture.author_lock_waiters(&pubkey), 1);
+    assert!(
+        matches!(
+            acquired_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ),
+        "the second context does not acquire before the first releases"
+    );
+
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(1), &mut acquired_rx)
+        .await
+        .expect("the second context acquires after release")
+        .expect("acquire signal");
+    waiter.await.unwrap();
+    assert_eq!(fixture.author_lock_entries(), 0);
+}
