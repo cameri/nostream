@@ -465,6 +465,178 @@ async fn a_settings_patch_is_refused_when_the_value_does_not_fit_the_typed_schem
 }
 
 #[tokio::test]
+async fn out_of_range_clock_save_preserves_restore_backup() {
+    let server = TestServer::start_with(Fixture {
+        now_ms: u64::MAX,
+        ..Fixture::default()
+    })
+    .await;
+    let cookie = server.login().await;
+
+    let source = "settings.2026-12-01T00-00-00-000Z.yaml";
+    let backups = server.config_dir.join("backups");
+    std::fs::create_dir_all(&backups).expect("the backups directory");
+    std::fs::write(
+        backups.join(source),
+        serde_yaml::to_string(&settings_named("Original")).expect("the source yaml"),
+    )
+    .expect("the source backup");
+
+    let restore = server
+        .send_json(
+            "POST",
+            "/admin/settings/restore",
+            &cookie,
+            json!({ "filename": source }),
+        )
+        .await;
+    assert_eq!(restore.status, 200, "{}", restore.text());
+
+    let patch = server
+        .send_json(
+            "PATCH",
+            "/admin/settings",
+            &cookie,
+            json!({ "path": "info.name", "value": "Next" }),
+        )
+        .await;
+    assert_eq!(patch.status, 200, "{}", patch.text());
+
+    let read_name = |filename: &str| -> String {
+        let raw = std::fs::read_to_string(backups.join(filename)).expect("a backup file");
+        let doc: serde_yaml::Value = serde_yaml::from_str(&raw).expect("the backup yaml");
+        doc["info"]["name"].as_str().expect("a name").to_owned()
+    };
+    assert_eq!(
+        read_name("settings.1970-01-01T00-00-00-000Z.yaml"),
+        "Example",
+        "the restore recovery copy keeps the settings the restore displaced"
+    );
+    assert_eq!(
+        read_name("settings.1970-01-01T00-00-00-001Z.yaml"),
+        "Original",
+        "the patch's backup holds the restored settings it displaced"
+    );
+    assert_eq!(
+        read_name(source),
+        "Original",
+        "the source backup is unchanged"
+    );
+
+    let settings_raw =
+        std::fs::read_to_string(server.config_dir.join("settings.yaml")).expect("the settings");
+    let settings: serde_yaml::Value =
+        serde_yaml::from_str(&settings_raw).expect("the settings yaml");
+    assert_eq!(settings["info"]["name"].as_str(), Some("Next"));
+}
+
+#[tokio::test]
+async fn out_of_range_clock_save_skips_an_occupied_epoch_slot() {
+    let server = TestServer::start_with(Fixture {
+        now_ms: u64::MAX,
+        ..Fixture::default()
+    })
+    .await;
+    let cookie = server.login().await;
+
+    let backups = server.config_dir.join("backups");
+    std::fs::create_dir_all(&backups).expect("the backups directory");
+    let occupied = backups.join("settings.1970-01-01T00-00-00-000Z.yaml");
+    std::fs::write(&occupied, "sentinel: true\n").expect("the occupied epoch backup");
+
+    let response = server
+        .send_json(
+            "PATCH",
+            "/admin/settings",
+            &cookie,
+            json!({ "path": "info.name", "value": "Next" }),
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+
+    assert_eq!(
+        std::fs::read_to_string(&occupied).expect("the occupied backup"),
+        "sentinel: true\n",
+        "the occupied epoch slot keeps its sentinel bytes"
+    );
+    let next = backups.join("settings.1970-01-01T00-00-00-001Z.yaml");
+    let displaced: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&next).expect("the new backup"))
+            .expect("the backup yaml");
+    assert_eq!(
+        displaced["info"]["name"].as_str(),
+        Some("Example"),
+        "the new backup holds the settings the patch displaced"
+    );
+    let settings_raw =
+        std::fs::read_to_string(server.config_dir.join("settings.yaml")).expect("the settings");
+    let settings: serde_yaml::Value =
+        serde_yaml::from_str(&settings_raw).expect("the settings yaml");
+    assert_eq!(settings["info"]["name"].as_str(), Some("Next"));
+}
+
+#[tokio::test]
+async fn out_of_range_clock_restore_refuses_after_the_slot_cap() {
+    let server = TestServer::start_with(Fixture {
+        now_ms: u64::MAX,
+        ..Fixture::default()
+    })
+    .await;
+    let cookie = server.login().await;
+
+    let source = "settings.2026-12-01T00-00-00-000Z.yaml";
+    let backups = server.config_dir.join("backups");
+    std::fs::create_dir_all(&backups).expect("the backups directory");
+    let source_bytes = serde_yaml::to_string(&settings_named("Original")).expect("the source yaml");
+    std::fs::write(backups.join(source), &source_bytes).expect("the source backup");
+
+    let at = chrono::DateTime::UNIX_EPOCH;
+    for index in 0..1000 {
+        let name =
+            nostream_config::store::backup_filename(at + chrono::Duration::milliseconds(index));
+        std::fs::write(backups.join(name), "occupied: true\n").expect("an occupied slot");
+    }
+    let before_names = backup_names(&server);
+    let settings_before =
+        std::fs::read(server.config_dir.join("settings.yaml")).expect("the settings file");
+
+    let response = server
+        .send_json(
+            "POST",
+            "/admin/settings/restore",
+            &cookie,
+            json!({ "filename": source }),
+        )
+        .await;
+
+    assert_eq!(response.status, 400, "{}", response.text());
+    let error = response.json()["error"]
+        .as_str()
+        .expect("the refusal is a string")
+        .to_owned();
+    assert_eq!(error.lines().count(), 1, "one physical line: {error:?}");
+    assert!(
+        error.contains("no free backup slot after 1000 tries"),
+        "the refusal names the cap: {error:?}"
+    );
+    assert_eq!(
+        std::fs::read(server.config_dir.join("settings.yaml")).expect("the settings file"),
+        settings_before,
+        "the refused restore leaves settings unchanged"
+    );
+    assert_eq!(
+        std::fs::read_to_string(backups.join(source)).expect("the source backup"),
+        source_bytes,
+        "the refused restore leaves the source backup unchanged"
+    );
+    assert_eq!(
+        backup_names(&server),
+        before_names,
+        "the refused restore creates no backup"
+    );
+}
+
+#[tokio::test]
 async fn out_of_range_clock_restores_keep_distinct_backups() {
     let server = TestServer::start_with(Fixture {
         now_ms: u64::MAX,

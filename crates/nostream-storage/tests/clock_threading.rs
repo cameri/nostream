@@ -509,6 +509,73 @@ async fn lmdb_nip05_pending_cutoff_moves_with_the_injected_clock() {
     );
 }
 
+/// NIP-05 invalidation keeps the stored timestamps while an ordinary upsert still stamps
+/// `updated_at` from the backend clock.
+#[tokio::test]
+async fn lmdb_nip05_preserving_updated_at_keeps_invalidation_timestamps() {
+    let clock = Arc::new(TestClock::new(NOW_MS));
+    let (_directory, backend) = store_with(Arc::clone(&clock)).await;
+    let expected = at_millis(NOW_MS as i64);
+    let pubkey = Pubkey::from_byte_array([76; 32]);
+    let verification = Nip05Verification {
+        pubkey,
+        nip05: "_@example.test".to_owned(),
+        domain: "example.test".to_owned(),
+        is_verified: true,
+        last_verified_at: Some(expected),
+        last_checked_at: expected,
+        failure_count: 0,
+        created_at: expected,
+        updated_at: expected,
+    };
+    Nip05VerificationRepository::upsert(&backend, &verification)
+        .await
+        .unwrap();
+
+    clock.advance(60_000);
+    let mut invalidated = Nip05VerificationRepository::find_by_pubkey(&backend, &pubkey)
+        .await
+        .unwrap()
+        .expect("the verification row exists");
+    invalidated.is_verified = false;
+    invalidated.last_verified_at = None;
+    invalidated.failure_count = 1;
+    Nip05VerificationRepository::upsert_preserving_updated_at(&backend, &invalidated)
+        .await
+        .unwrap();
+    let stored = Nip05VerificationRepository::find_by_pubkey(&backend, &pubkey)
+        .await
+        .unwrap()
+        .expect("the invalidated row exists");
+    assert!(!stored.is_verified);
+    assert_eq!(stored.last_verified_at, None);
+    assert_eq!(stored.failure_count, 1);
+    assert_eq!(
+        stored.last_checked_at, expected,
+        "the stored check time is kept"
+    );
+    assert_eq!(
+        stored.updated_at, expected,
+        "the stored update time is kept despite the moved backend clock"
+    );
+
+    let mut renewed = stored.clone();
+    renewed.is_verified = true;
+    renewed.last_verified_at = Some(at_millis((NOW_MS + 60_000) as i64));
+    Nip05VerificationRepository::upsert(&backend, &renewed)
+        .await
+        .unwrap();
+    let renewed = Nip05VerificationRepository::find_by_pubkey(&backend, &pubkey)
+        .await
+        .unwrap()
+        .expect("the renewed row exists");
+    assert_eq!(
+        renewed.updated_at,
+        at_millis((NOW_MS + 60_000) as i64),
+        "an ordinary upsert still stamps updated_at from the backend clock"
+    );
+}
+
 /// C5: an invoice upsert stamps `updated_at` from the clock and keeps the caller's `created_at`.
 #[tokio::test]
 async fn lmdb_invoice_upsert_stamps_updated_at_from_the_injected_clock() {

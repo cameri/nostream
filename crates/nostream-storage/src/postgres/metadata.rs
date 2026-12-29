@@ -53,6 +53,7 @@ pub(crate) async fn nip05_upsert<'e, E>(
     executor: E,
     verification: &Nip05Verification,
     now: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 ) -> Result<u64, StorageError>
 where
     E: Executor<'e, Database = Postgres>,
@@ -69,7 +70,7 @@ where
     let last_checked_slot = args.push(Arg::Timestamp(verification.last_checked_at));
     let failures_slot = args.push(Arg::Int(verification.failure_count));
     let created_slot = args.push(Arg::Timestamp(now));
-    let updated_slot = args.push(Arg::Timestamp(now));
+    let updated_slot = args.push(Arg::Timestamp(updated_at));
     let sql = format!(
         "INSERT INTO nip05_verifications ({NIP05_COLUMNS}) VALUES ({pubkey_slot}, {nip05_slot}, \
          {domain_slot}, {verified_slot}, {last_verified_slot}, {last_checked_slot}, \
