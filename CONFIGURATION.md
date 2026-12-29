@@ -265,7 +265,7 @@ The settings below are listed in alphabetical order by name. Please keep this ta
 | paymentsProcessors.nodeless.storeId         | Your Nodeless store ID. |
 | paymentsProcessors.nwc.invoiceExpirySeconds | Expiry in seconds that the NWC processor asks the wallet to put on each invoice. Must be a positive integer. Defaults to 900. |
 | paymentsProcessors.nwc.replyTimeoutMs       | How long in milliseconds the NWC processor waits for the wallet to answer a request. Must be a positive number. Defaults to 10000. |
-| paymentsProcessors.opennode.baseURL         | OpenNode API host. Defaults to api.opennode.com. |
+| paymentsProcessors.opennode.baseURL         | Base URL of the OpenNode API, with the scheme, for example https://api.opennode.com. The value shipped in default-settings.yaml has no scheme, and requests fail with Invalid URL until you set it. |
 | paymentsProcessors.opennode.callbackBaseURL | Public-facing nostream's OpenNode Callback URL (e.g. https://{YOUR_DOMAIN_HERE}/callbacks/opennode). |
 | paymentsProcessors.zebedee.baseURL          | Zebedee's API base URL. |
 | paymentsProcessors.zebedee.callbackBaseURL  | Public-facing nostream's Zebedee Callback URL (e.g. https://relay.your-domain.com/callbacks/zebedee) |
