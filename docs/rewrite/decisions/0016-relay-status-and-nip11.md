@@ -166,10 +166,12 @@ alternative is a document that promises a limit the relay does not keep.
 ### D5 — `supported_nips` is `SUPPORTED_NIPS` minus what does not run
 
 `SUPPORTED_NIPS` in its own order, minus `43` when `nip43.enabled` is not true, minus `50` when
-`nip50.enabled` is not true, and minus `77` always — its handler is a stub
-(`crates/nostream-relay/src/connection.rs`). This closes the audit's recorded inconsistency
-("50 is supported" and "search is off") from the other side: with NIP-50 off, neither the id nor
-`search_supported: true` is advertised.
+`nip50.enabled` is not true, and minus `77` unless `is_nip77_active(settings)` (`nip77.enabled`
+over PostgreSQL). **Amended by #1671:** the original text excluded `77` always because its
+handler was a stub (`crates/nostream-relay/src/connection.rs`); the NIP-77 handlers and session
+table are now ported, so its predicate follows the runtime switch as NIP-43 and NIP-50 do. This
+closes the audit's recorded inconsistency ("50 is supported" and "search is off") from the other
+side: with NIP-50 off, neither the id nor `search_supported: true` is advertised.
 
 **Cost:** the advertised list now depends on settings, so two relays on one binary can advertise
 different sets. That is what the switches mean.

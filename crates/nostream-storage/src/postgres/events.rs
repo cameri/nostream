@@ -405,7 +405,7 @@ where
     let pubkey_slot = args.push(Arg::Bytes(pubkey.as_bytes().to_vec()));
     let kind_slot = args.push(Arg::BigInt(i64::try_from(kind.0).unwrap_or(i64::MAX)));
     let sql = format!(
-        "SELECT event_created_at, event_id FROM events \
+        "SELECT event_created_at, event_id, expires_at FROM events \
          WHERE event_pubkey = {pubkey_slot} AND event_kind = {kind_slot} \
          ORDER BY event_created_at DESC, event_id ASC LIMIT 1"
     );

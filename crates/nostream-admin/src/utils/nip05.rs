@@ -1,6 +1,7 @@
 //! The NIP-05 rows the ops panel lists and the re-verification `POST …/:pubkey/reverify`
 //! runs. Mirrors `src/utils/admin-ops-nip05.ts` and `src/utils/nip05-reverification.ts`.
 
+use chrono::DateTime;
 use nostream_config::Settings;
 use nostream_core::Pubkey;
 use nostream_core::nip05::{VerificationOutcome, verify};

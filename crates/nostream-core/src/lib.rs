@@ -41,15 +41,14 @@
 //! crate; see `negentropy.rs` for the seam and its divergences).
 //!
 //! What is still a stub is marked as such on the item and returns
-//! `CoreError::NotImplemented`: the NIP frames' own codec layer and the NIP-77 session
-//! state machine.
+//! `CoreError::NotImplemented`.
 //!
-//! Phase 2+ areas this crate deliberately does not own: the NIP-77 wire state machine and
-//! its `NEG-OPEN`/`NEG-MSG`/`NEG-CLOSE` frame encoder belong to `nostream-relay` once a real
-//! transport exists — the file those frames are described in, `src/utils/nip77.ts`, does
-//! not exist at the capture (it appears at the porting oracle `041fe34e`), and neither does
-//! `src/utils/negentropy-sessions.ts`; the stored-query path (Postgres full-text search and
-//! `EXISTS`-per-tag SQL) is `nostream-storage`'s. The event acceptance gate's *policy* is
+//! This crate also owns the NIP-77 wire shapes (`nip77.rs` and `messages.rs`), including the
+//! `NEG-OPEN`/`NEG-MSG`/`NEG-CLOSE`/`NEG-ERR` frames and the client `NEG-OPEN` encoder. The
+//! NIP-77 per-connection session state machine belongs to `nostream-relay`'s
+//! `negentropy_sessions` module; both the handlers and `src/utils/{nip77,negentropy-sessions}.ts`
+//! come from the porting oracle `041fe34e`. The stored-query path (Postgres full-text search
+//! and `EXISTS`-per-tag SQL) is `nostream-storage`'s. The event acceptance gate's *policy* is
 //! `nostream-relay`'s — the kind-specific tag rules, which `created_at` deltas apply, and
 //! where the check is called; the pure predicate those rules call,
 //! [`time::check_created_at`], is this crate's, and so is the `created_at` window arithmetic

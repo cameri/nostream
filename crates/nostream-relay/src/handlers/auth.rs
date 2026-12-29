@@ -27,6 +27,12 @@ pub fn handle(message: AuthMessage, context: &HandlerContext) {
                 return;
             }
 
+            // Peer identity is a verified AUTH from a configured pubkey, never a URL or a
+            // self-declared key. Unconfigured pubkeys stay ordinary clients.
+            context
+                .connection
+                .set_peer_pubkey(pubkey, &context.settings, now);
+
             context.send_auth_ok(event.id, true, "", None);
         }
         Err(failure) => {
