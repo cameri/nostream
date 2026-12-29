@@ -6,9 +6,9 @@ The following environment variables can be set:
 
 | Name                             | Description                    | Default                |
 |----------------------------------|--------------------------------|------------------------|
-| SECRET                           | Long random secret. When RELAY_PRIVATE_KEY is not set, the relay's private key is derived from it, so changing it changes the relay's pubkey. | changeme               |
+| SECRET                           | Long random secret. When RELAY_PRIVATE_KEY is not set, the relay's private key is derived from it and from info.relay_url, so changing either one changes the relay's pubkey. A running relay keeps the key it has already derived until it restarts. | changeme               |
 | RELAY_PORT                       | Relay's server port            | 8008                   |
-| RELAY_PRIVATE_KEY                | Relay's private key in hex (not an nsec). Optional: when it is not set, the key is derived from SECRET. Run `nostream info` to print the pubkey. | (derived from SECRET)  |
+| RELAY_PRIVATE_KEY                | Relay's private key in hex (not an nsec). Optional: when it is not set, the key is derived from SECRET and info.relay_url. Run `nostream info` and read the Signing pubkey line to see the pubkey. It does not read .env, so under Docker Compose run `docker compose exec nostream node src/cli/index.js info` instead. | (derived from SECRET)  |
 | WORKER_COUNT                     | Number of workers override     | No. of available CPUs  |
 | LOG_FORMAT                       | Set to `json` to replace the startup banner with one `relay starting` record, so every line the relay writes parses as JSON. | (banner) |
 | DB_URI                           | PostgreSQL URI (overrides DB_HOST, DB_PORT, etc.) | |
