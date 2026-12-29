@@ -82,7 +82,8 @@ pub(crate) struct AuthorLockGuard<'a> {
 
 impl Drop for AuthorLockGuard<'_> {
     fn drop(&mut self) {
-        debug_assert!(!self.claim.waiting, "a held guard has acquired the lock");
+        // Touch the claim before releasing the mutex; its own Drop removes the entry.
+        let _ = &self.claim;
         // Release the mutex before the claim decides whether the entry has no users left.
         self.held.take();
     }
@@ -260,6 +261,11 @@ mod tests {
         let locks = AuthorLocks::new();
         let pubkey = key(4);
         let holder = locks.acquire(pubkey).await;
+        assert_eq!(
+            locks.waiters(&pubkey),
+            0,
+            "an acquired guard is no longer a waiter"
+        );
 
         let (acquired_tx, mut acquired_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel::<()>();
