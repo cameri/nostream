@@ -132,3 +132,29 @@ fn the_default_page_rows_doc_cites_the_direction_decision() {
         "`branch` must hold the `descending` direction decision"
     );
 }
+
+/// The `MAX_PAGE_ROWS` comment names the refusal by symbol, not by a line of another crate's
+/// file: a line number drifts as soon as that file changes, and this one had (#1309).
+#[test]
+fn the_max_page_rows_doc_cites_the_refusal_by_symbol() {
+    let source = include_str!("../src/lib.rs");
+    let end = source
+        .find("pub const MAX_PAGE_ROWS")
+        .expect("lib.rs declares MAX_PAGE_ROWS");
+    let doc = source[..end]
+        .lines()
+        .rev()
+        .take_while(|line| line.trim_start().starts_with("///"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(!doc.is_empty(), "MAX_PAGE_ROWS has a doc comment");
+    assert!(
+        !doc.contains("subscribe.rs:"),
+        "the MAX_PAGE_ROWS doc cites subscribe.rs by line:\n{doc}"
+    );
+    assert!(
+        doc.contains("can_subscribe"),
+        "the MAX_PAGE_ROWS doc does not name the refusal:\n{doc}"
+    );
+}

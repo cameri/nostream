@@ -9,6 +9,17 @@ use super::{Arg, Args, EventQuery};
 use crate::error::StorageError;
 use crate::repositories::{FieldUpdate, User, UserPatch};
 
+pub(super) const USER_COLUMNS: &str = "pubkey, COALESCE(is_admitted, false) AS is_admitted, \
+COALESCE(is_vanished, false) AS is_vanished, COALESCE(balance, 0) AS balance, \
+created_at, updated_at";
+
+fn find_by_pubkey_statement(pubkey: &Pubkey) -> (String, Args) {
+    let mut args = Args::default();
+    let pubkey_slot = args.push(Arg::Bytes(pubkey.as_bytes().to_vec()));
+    let sql = format!("SELECT {USER_COLUMNS} FROM users WHERE pubkey = {pubkey_slot}");
+    (sql, args)
+}
+
 /// `findByPubkey`: the full row as the capture's `fromDBUser` maps it.
 pub(crate) async fn find_by_pubkey<'e, E>(
     executor: E,
@@ -17,13 +28,7 @@ pub(crate) async fn find_by_pubkey<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
-    let mut args = Args::default();
-    let pubkey_slot = args.push(Arg::Bytes(pubkey.as_bytes().to_vec()));
-    let sql = format!(
-        "SELECT pubkey, COALESCE(is_admitted, false) AS is_admitted, \
-         COALESCE(is_vanished, false) AS is_vanished, COALESCE(balance, 0) AS balance, \
-         created_at, updated_at FROM users WHERE pubkey = {pubkey_slot}"
-    );
+    let (sql, args) = find_by_pubkey_statement(pubkey);
     let row = EventQuery { sql, args }
         .into_query()
         .fetch_optional(executor)
@@ -263,6 +268,20 @@ mod tests {
 
     use super::*;
     use nostream_core::Pubkey;
+
+    #[test]
+    fn find_by_pubkey_selects_shared_user_columns() {
+        let pubkey = Pubkey::from_byte_array([7; 32]);
+        let (sql, args) = find_by_pubkey_statement(&pubkey);
+        let mut expected_args = Args::default();
+        expected_args.push(Arg::Bytes(vec![7; 32]));
+
+        assert_eq!(
+            sql,
+            format!("SELECT {USER_COLUMNS} FROM users WHERE pubkey = $1")
+        );
+        assert_eq!(args, expected_args);
+    }
 
     fn patch(is_admitted: FieldUpdate<bool>, is_vanished: FieldUpdate<bool>) -> UserPatch {
         UserPatch {
