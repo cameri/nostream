@@ -2,7 +2,7 @@
 //!
 //! Each failure class of [`CoreError`] carries a typed payload whose `Display` is the capture's
 //! message, byte for byte: the NIP-05 transport, the event schema, NIP-44/NIP-04, NIP-98,
-//! NIP-77 negentropy storage, and wire-message decoding.
+//! NIP-77 negentropy storage, NIP-03/OpenTimestamps, and wire-message decoding.
 
 use thiserror::Error;
 
@@ -57,6 +57,11 @@ pub enum CoreError {
     /// A wire frame could not be decoded into a known message.
     #[error("invalid message: {0}")]
     InvalidMessage(MessageError),
+
+    /// A NIP-03 OpenTimestamps proof was rejected. The message is the capture's reason,
+    /// verbatim (`src/utils/nip03.ts`).
+    #[error(transparent)]
+    Ots(#[from] OtsError),
 
     /// The relay's signing key configuration is missing or malformed.
     #[error("relay configuration: {0}")]
@@ -501,6 +506,84 @@ pub enum MessageError {
     NegOpenEncoding { message: String },
 }
 
+/// Why a NIP-03 OpenTimestamps proof was rejected. Each variant is one NIP-03 rejection class,
+/// and its `Display` is the capture's verbatim wire reason (`src/utils/nip03.ts`), because the
+/// kind-1040 strategy puts it in the event's `OK` frame after `invalid: `.
+#[derive(Debug, Error)]
+pub enum OtsError {
+    /// The proof was empty.
+    #[error("empty ots file")]
+    EmptyFile,
+
+    /// The proof exceeded the size ceiling.
+    #[error("ots file exceeds {max_bytes} bytes")]
+    FileTooLarge { max_bytes: usize },
+
+    /// The proof did not begin with the OpenTimestamps magic header.
+    #[error("invalid ots magic header")]
+    InvalidMagicHeader,
+
+    /// The proof named a file format version this relay does not support.
+    #[error("unsupported ots version {version}")]
+    UnsupportedVersion { version: u64 },
+
+    /// Bytes remained after the proof's root timestamp.
+    #[error("trailing bytes after ots proof ({remaining} left)")]
+    TrailingBytes { remaining: usize },
+
+    /// The proof ended before the reader had the bytes it needed.
+    #[error("unexpected end of input (need {count} bytes, have {remaining})")]
+    UnexpectedEndOfInput { count: usize, remaining: usize },
+
+    /// A varuint continued past the longest LEB128 encoding a `u64` can hold.
+    #[error("varint overflow")]
+    VarintOverflow,
+
+    /// A varuint decoded past the capture's safe integer range.
+    #[error("varint exceeds safe integer range")]
+    VarintExceedsSafeInteger,
+
+    /// A length-prefixed byte string declared more bytes than the ceiling allows.
+    #[error("varbytes length {length} exceeds maximum {max}")]
+    VarbytesTooLong { length: u64, max: usize },
+
+    /// The proof's header named an op tag that is not a file hash op.
+    #[error("unsupported file hash op 0x{op:02x}")]
+    UnsupportedFileHashOp { op: u8 },
+
+    /// A commitment-tree operation byte is not one of the defined ops.
+    #[error("unknown op tag 0x{op:02x}")]
+    UnknownOpTag { op: u8 },
+
+    /// The commitment tree nested deeper than the recursion cap.
+    #[error("timestamp tree too deep (>{max_depth})")]
+    TimestampTreeTooDeep { max_depth: usize },
+
+    /// The kind-1040 event had no content to validate.
+    #[error("content is empty; expected base64-encoded ots file")]
+    EmptyContent,
+
+    /// The kind-1040 content was not valid base64.
+    #[error("content is not valid base64")]
+    InvalidBase64,
+
+    /// The base64 content decoded to bytes that failed the `.ots` parser.
+    #[error("invalid ots proof: {reason}")]
+    InvalidProof { reason: Box<OtsError> },
+
+    /// The proof hashed the timestamped file with an op other than sha256.
+    #[error("ots proof must use sha256 file hash op (got {file_hash_op})")]
+    UnsupportedHashOp { file_hash_op: &'static str },
+
+    /// The proof's digest is not the attested event's id.
+    #[error("ots proof digest does not match the referenced event id")]
+    DigestMismatch,
+
+    /// The proof carries no Bitcoin block-header attestation.
+    #[error("ots proof must contain at least one bitcoin attestation")]
+    MissingBitcoinAttestation,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +616,25 @@ mod tests {
             })
             .to_string(),
             "invalid negentropy storage: bad timestamp for added item: -1"
+        );
+        assert_eq!(
+            CoreError::Ots(OtsError::InvalidMagicHeader).to_string(),
+            "invalid ots magic header"
+        );
+        assert_eq!(
+            CoreError::Ots(OtsError::EmptyFile).to_string(),
+            "empty ots file"
+        );
+        assert_eq!(
+            CoreError::Ots(OtsError::FileTooLarge { max_bytes: 16384 }).to_string(),
+            "ots file exceeds 16384 bytes"
+        );
+        assert_eq!(
+            CoreError::Ots(OtsError::InvalidProof {
+                reason: Box::new(OtsError::InvalidMagicHeader),
+            })
+            .to_string(),
+            "invalid ots proof: invalid ots magic header"
         );
     }
 }
