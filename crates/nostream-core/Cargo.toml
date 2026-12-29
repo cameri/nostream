@@ -18,6 +18,7 @@ hex.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 negentropy.workspace = true
+nostream-kinds.workspace = true
 secp256k1.workspace = true
 serde.workspace = true
 serde_json.workspace = true

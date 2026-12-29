@@ -55,8 +55,8 @@ eight `crates/*/src/lib.rs` files whose crates have a TypeScript ancestor; brace
 directory tokens were expanded to their files. 305 of the 357 head files are named by a `lib.rs`
 block; the others are named here from a call site, an ADR, or a recorded reason.
 
-**Totals over the 358 rows**, counted at `6a778364` (the #1671 branch head), by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 38, `nostream-relay` 43, `nostream-cli` 22, `nostream-storage` 23, `nostream-config` 9; 80 rows
-name no crate because nothing replaced them. By class: `moved` 218, `split` 30,
+**Totals over the 358 rows**, counted at `4a6ac813`, by the crate named first in column 2: `nostream-admin` 91, `nostreamd` 14, `nostream-services` 38, `nostream-core` 38, `nostream-relay` 43, `nostream-cli` 22, `nostream-storage` 23, `nostream-config` 9; 80 rows
+name no crate because nothing replaced them. By class: `moved` 216, `split` 32,
 `type-only` 30, and 80 rows that are `not moved`, naming `#865` 19, `#867` 41, `#868` 1, `#1036` 10, `#1336` 9.
 
 ## How to read a row
@@ -279,7 +279,7 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/payments-processors/zebedee-payments-processor.ts` | `crates/nostream-services/src/payments/processors/zebedee.rs` | `crates/nostream-services/src/lib.rs:12` | moved |
 | `src/relay-broadcast/redis-relay-broadcast-fanout.ts` | — | `crates/nostream-relay/src/lib.rs:32-35` | not moved (#865) — dropped: cross-worker Redis broadcast stub removed (#1313); in-process fan-out uses `Relay::hub` |
 | `src/repositories/dvm-job-repository.ts` | `crates/nostream-storage/src/repositories.rs` | `crates/nostream-storage/src/lib.rs:8` | moved |
-| `src/repositories/event-repository.ts` | `crates/nostream-storage/src/repositories.rs` | `crates/nostream-storage/src/lib.rs:8` | moved |
+| `src/repositories/event-repository.ts` | `crates/nostream-storage/src/repositories.rs` (`crates/nostream-kinds/src/lib.rs`) | `crates/nostream-storage/src/lib.rs:9`, `crates/nostream-kinds/src/lib.rs:2` | split — storage writes the event and nostream-kinds decides which event wins |
 | `src/repositories/invite-code-repository.ts` | `crates/nostream-storage/src/repositories.rs` | `crates/nostream-storage/src/lib.rs:8` | moved |
 | `src/repositories/invoice-repository.ts` | `crates/nostream-storage/src/repositories.rs` | `crates/nostream-storage/src/lib.rs:8` | moved |
 | `src/repositories/nip05-verification-repository.ts` | `crates/nostream-storage/src/repositories.rs` | `crates/nostream-storage/src/lib.rs:8` | moved |
@@ -326,7 +326,7 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/admin-session.ts` | `crates/nostream-admin/src/utils/session.rs` | `crates/nostream-admin/src/lib.rs:14` | moved |
 | `src/utils/compression.ts` | `crates/nostream-core/src/lib.rs` | `crates/nostream-core/src/lib.rs:12` | moved |
 | `src/utils/event-store.ts` | `crates/nostream-storage/src/event_store.rs` | `crates/nostream-storage/src/lib.rs:11` | moved |
-| `src/utils/event.ts` | `crates/nostream-core/src/event.rs` | `crates/nostream-core/src/lib.rs:12` | moved |
+| `src/utils/event.ts` | `crates/nostream-core/src/event.rs` (`crates/nostream-kinds/src/lib.rs`) | `crates/nostream-core/src/lib.rs:12`, `crates/nostream-kinds/src/lib.rs:1` | split — core owns the event type and nostream-kinds classifies its numeric kind |
 | `src/utils/ewma-rate-limiter.ts` | `crates/nostream-relay/src/limits.rs` | `crates/nostream-relay/src/lib.rs:13` | moved |
 | `src/utils/filter.ts` | `crates/nostream-core/src/filter.rs` | `crates/nostream-core/src/lib.rs:13` | moved |
 | `src/utils/geohash.ts` | `crates/nostream-core/src/filter.rs` | `crates/nostream-core/src/filter.rs:16` | moved — the alphabet and the #g prefix rule |

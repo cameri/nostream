@@ -5,7 +5,7 @@
 use std::ops::Bound;
 
 use chrono::{DateTime, Utc};
-use nostream_core::{EventId, Kind, Pubkey};
+use nostream_core::{EventId, Pubkey};
 
 use crate::error::StorageError;
 
@@ -404,11 +404,7 @@ pub(crate) fn tag_entries(record: &crate::repositories::EventRecord) -> Vec<(&st
 /// Whether the capture's conflict-target predicate covers a kind: its replaceable and its
 /// parameterized-replaceable kinds, which `records::replacement_key` gates the same way.
 pub(crate) fn replaceable_kind(kind: i32) -> bool {
-    let Ok(kind) = u64::try_from(kind) else {
-        return false;
-    };
-    let kind = Kind(kind);
-    kind.is_replaceable() || kind.is_parameterized_replaceable()
+    nostream_kinds::classify(kind).has_replacement_key()
 }
 
 /// Whether `bytes` starts with `prefix`, compared one nibble at a time with the same digit
