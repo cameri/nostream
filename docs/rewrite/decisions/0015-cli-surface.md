@@ -321,3 +321,5 @@ doc comment: migration needs a source *and* a target, so a missing source is ref
 defaulted, unlike every other store command which reads the `.env` layer.
 
 **Amended by #1207**: D7's `RelayKeySource` moved to `nostream_core::relay_key::RelayKeySource`, and `nostream-cli` no longer depends on `nostream-relay`.
+
+**Amended by #1649**: On `rewrite/main`, the captured `src/cli/commands/stop.ts` predates `#1590` (`d29a080c` on `main`), so it passes no `env` to `runDockerCompose` and fails when `docker-compose.nginx.yml` is loaded without `RELAY_DOMAIN` and `CERTBOT_EMAIL`. Extending D4, `nostream stop` in `nostream-cli` supplies placeholders (`RELAY_DOMAIN=unused.invalid`, `CERTBOT_EMAIL=unused@unused.invalid`) whenever `docker-compose.nginx.yml` is loaded and those variables are unset or empty in `Environment::get` (matching `main`'s `#1590` behaviour), while passing operator-set values through unchanged and omitting them for non-nginx stops (`--tor`, `--i2p`, `--local`).

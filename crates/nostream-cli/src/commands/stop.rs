@@ -68,6 +68,13 @@ pub fn compose_files(options: &StopOptions) -> Vec<String> {
 /// the nginx overlay, fill in placeholders for any that are unset or empty while passing
 /// operator-set values through unchanged.
 pub fn stop_env(options: &StopOptions, env: &Environment) -> Vec<(&'static str, String)> {
+    stop_env_with(options, |key| env.get(key))
+}
+
+fn stop_env_with(
+    options: &StopOptions,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
     if !(includes_all(options) || options.nginx) {
         return Vec::new();
     }
@@ -78,8 +85,7 @@ pub fn stop_env(options: &StopOptions, env: &Environment) -> Vec<(&'static str, 
     ]
     .into_iter()
     .map(|(key, placeholder)| {
-        let value = env
-            .get(key)
+        let value = lookup(key)
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| placeholder.to_owned());
         (key, value)
@@ -163,36 +169,40 @@ mod tests {
 
     #[test]
     fn nginx_stop_fills_placeholders_and_keeps_operator_values() {
-        let empty = Environment::empty();
+        let empty: BTreeMap<&str, &str> = BTreeMap::new();
         let expected_placeholders = vec![
             ("RELAY_DOMAIN", PLACEHOLDER_RELAY_DOMAIN.to_owned()),
             ("CERTBOT_EMAIL", PLACEHOLDER_CERTBOT_EMAIL.to_owned()),
         ];
         assert_eq!(
-            stop_env(&StopOptions::default(), &empty),
+            stop_env_with(&StopOptions::default(), |key| {
+                empty.get(key).map(|value| (*value).to_owned())
+            }),
             expected_placeholders
         );
         assert_eq!(
-            stop_env(&StopOptions::every_overlay(), &empty),
+            stop_env_with(&StopOptions::every_overlay(), |key| {
+                empty.get(key).map(|value| (*value).to_owned())
+            }),
             expected_placeholders
         );
         assert_eq!(
-            stop_env(
+            stop_env_with(
                 &StopOptions {
                     nginx: true,
                     ..StopOptions::default()
                 },
-                &empty,
+                |key| empty.get(key).map(|value| (*value).to_owned()),
             ),
             expected_placeholders
         );
 
-        let partial = Environment::from_values(BTreeMap::from([
-            ("RELAY_DOMAIN".to_owned(), "relay.example.com".to_owned()),
-            ("CERTBOT_EMAIL".to_owned(), String::new()),
-        ]));
+        let partial =
+            BTreeMap::from([("RELAY_DOMAIN", "relay.example.com"), ("CERTBOT_EMAIL", "")]);
         assert_eq!(
-            stop_env(&StopOptions::default(), &partial),
+            stop_env_with(&StopOptions::default(), |key| {
+                partial.get(key).map(|value| (*value).to_owned())
+            }),
             vec![
                 ("RELAY_DOMAIN", "relay.example.com".to_owned()),
                 ("CERTBOT_EMAIL", PLACEHOLDER_CERTBOT_EMAIL.to_owned()),
@@ -202,7 +212,7 @@ mod tests {
 
     #[test]
     fn non_nginx_overlays_do_not_inject_nginx_variables() {
-        let empty = Environment::empty();
+        let empty: BTreeMap<&str, &str> = BTreeMap::new();
         for options in [
             StopOptions {
                 tor: true,
@@ -217,7 +227,13 @@ mod tests {
                 ..StopOptions::default()
             },
         ] {
-            assert!(stop_env(&options, &empty).is_empty(), "{options:?}");
+            assert!(
+                stop_env_with(&options, |key| empty
+                    .get(key)
+                    .map(|value| (*value).to_owned()))
+                .is_empty(),
+                "{options:?}"
+            );
         }
     }
 }
