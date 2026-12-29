@@ -5,6 +5,8 @@
 //! serializes other values with `serde_json` before passing them as [`DedupPart::Json`].
 //! This keeps the codecs dependency-free so Kani checks the same code the relay uses.
 
+use std::fmt;
+
 #[cfg(kani)]
 mod proofs;
 
@@ -101,19 +103,39 @@ pub fn event_header(bytes: &[u8]) -> Option<EventHeader> {
     })
 }
 
-/// A NUL byte would end a text component early.
+/// Key encoding failures. Implement the error traits directly to keep the crate dependency-free.
 #[derive(Debug, PartialEq, Eq)]
-pub struct InteriorNul;
+pub enum KeysError {
+    InteriorNul,
+    ElementTooLong,
+    KeyTooLong(usize),
+}
 
-pub fn refuse_nul(value: &[u8]) -> Result<(), InteriorNul> {
+impl fmt::Display for KeysError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InteriorNul => f.write_str("a text key component contains a NUL byte"),
+            Self::ElementTooLong => f.write_str("a deduplication element is 65536 bytes or longer"),
+            Self::KeyTooLong(len) => write!(
+                f,
+                "the deduplication key is {len} bytes, more than the {MAX_KEY_LEN} a key may hold"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for KeysError {}
+
+/// A NUL byte would end a text component early.
+pub fn refuse_nul(value: &[u8]) -> Result<(), KeysError> {
     if value.contains(&0) {
-        return Err(InteriorNul);
+        return Err(KeysError::InteriorNul);
     }
     Ok(())
 }
 
 /// A text component of a composite key, including its separator.
-pub fn text_part(value: &[u8]) -> Result<Vec<u8>, InteriorNul> {
+pub fn text_part(value: &[u8]) -> Result<Vec<u8>, KeysError> {
     refuse_nul(value)?;
     let mut bytes = Vec::with_capacity(value.len() + 1);
     bytes.extend_from_slice(value);
@@ -128,19 +150,13 @@ pub enum DedupPart<'a> {
     Json(&'a [u8]),
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum DedupError {
-    ElementTooLong,
-    KeyTooLong(usize),
-}
-
 /// `pubkey ‖ kind ‖ (tag u8 ‖ len u16 ‖ bytes)*`. The tag distinguishes text from JSON,
 /// and the length preserves element boundaries even when the payload contains NULs.
 pub fn replaceable_key(
     pubkey: [u8; 32],
     kind: i32,
     parts: &[DedupPart<'_>],
-) -> Result<Vec<u8>, DedupError> {
+) -> Result<Vec<u8>, KeysError> {
     let mut key = Vec::with_capacity(32 + 4 + parts.len() * 3);
     key.extend_from_slice(&pubkey);
     key.extend_from_slice(&i32_key(kind));
@@ -149,13 +165,13 @@ pub fn replaceable_key(
             DedupPart::Text(text) => (0, text.as_bytes()),
             DedupPart::Json(json) => (1, json),
         };
-        let len = u16::try_from(bytes.len()).map_err(|_| DedupError::ElementTooLong)?;
+        let len = u16::try_from(bytes.len()).map_err(|_| KeysError::ElementTooLong)?;
         key.push(tag);
         key.extend_from_slice(&len.to_be_bytes());
         key.extend_from_slice(bytes);
     }
     if key.len() > MAX_KEY_LEN {
-        return Err(DedupError::KeyTooLong(key.len()));
+        return Err(KeysError::KeyTooLong(key.len()));
     }
     Ok(key)
 }
@@ -389,16 +405,16 @@ mod tests {
     }
 
     #[test]
-    fn trailing_space_distinguishes_addressable_events() -> Result<(), DedupError> {
+    fn trailing_space_distinguishes_addressable_events() -> Result<(), KeysError> {
         let key = |d: &str| replaceable_key([11; 32], 30_023, &[DedupPart::Text(d)]);
         assert_ne!(key("x")?, key("x ")?);
         Ok(())
     }
 
     #[test]
-    fn replacement_lengths_include_every_frame() -> Result<(), DedupError> {
-        use DedupError::{ElementTooLong, KeyTooLong};
+    fn replacement_lengths_include_every_frame() -> Result<(), KeysError> {
         use DedupPart::{Json, Text};
+        use KeysError::{ElementTooLong, KeyTooLong};
 
         let encode = |parts: &[DedupPart<'_>]| replaceable_key([0; 32], 0, parts);
         let text = "x".repeat(65_536);
@@ -462,7 +478,7 @@ mod tests {
     fn long_inputs_are_scanned_to_the_end() {
         let mut text = [b'x'; 468];
         text[466] = 0;
-        assert_eq!(text_part(&text), Err(InteriorNul));
+        assert_eq!(text_part(&text), Err(KeysError::InteriorNul));
         let odd = "aB".repeat(31) + "c";
         assert_eq!(hex_bytes(odd), [0xab; 31]);
     }

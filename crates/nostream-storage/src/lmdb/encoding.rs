@@ -6,7 +6,7 @@ use std::ops::Bound;
 
 use chrono::{DateTime, Utc};
 use nostream_core::{EventId, Pubkey};
-use nostream_keys::{DedupError, DedupPart, MAX_KEY_LEN};
+use nostream_keys::DedupPart;
 pub(crate) use nostream_keys::{
     EVENT_HEADER_LEN, EVENT_ID_LEN, EventHeader, HEX_FIELD_LEN, KeyRange, disjoint, header_bytes,
     hex_bytes, hex_matches, hex_ranges, i64_key, tag_ranges,
@@ -262,16 +262,7 @@ pub(crate) fn replaceable_key(
             encode(&parts)
         }
     }
-    .map_err(|error| {
-        invalid(match error {
-            DedupError::ElementTooLong => {
-                "a deduplication element is 65536 bytes or longer".to_owned()
-            }
-            DedupError::KeyTooLong(len) => format!(
-                "the deduplication key is {len} bytes, more than the {MAX_KEY_LEN} a key may hold"
-            ),
-        })
-    })
+    .map_err(|error| invalid(error.to_string()))
 }
 
 /// `tag_name ‖ 0x00 ‖ tag_value ‖ 0x00 ‖ created_at ‖ event_id`.
@@ -333,6 +324,8 @@ pub(crate) fn replaceable_kind(kind: i32) -> bool {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use nostream_keys::MAX_KEY_LEN;
 
     use super::*;
 
@@ -595,16 +588,24 @@ mod tests {
             replaceable_key(&pubkey, 30_023, &[serde_json::Value::String(longest)]).is_ok(),
             "the longest value a pointer key holds is stored"
         );
-        let too_long = "x".repeat(MAX_KEY_LEN - 39 + 1);
-        let error = replaceable_key(&pubkey, 30_023, &[serde_json::Value::String(too_long)])
-            .expect_err("one byte past the bound");
-        assert!(matches!(
-            error,
-            StorageError::InvalidRow {
-                column: "event_deduplication",
-                ..
-            }
-        ));
+        for (length, message) in [
+            (
+                MAX_KEY_LEN - 39 + 1,
+                "the deduplication key is 512 bytes, more than the 511 a key may hold",
+            ),
+            (65_536, "a deduplication element is 65536 bytes or longer"),
+        ] {
+            let value = serde_json::Value::String("x".repeat(length));
+            let error = replaceable_key(&pubkey, 30_023, &[value]).expect_err("over the bound");
+            assert!(matches!(
+                error,
+                StorageError::InvalidRow {
+                    table: "events",
+                    column: "event_deduplication",
+                    value,
+                } if value == message
+            ));
+        }
     }
 
     #[test]
