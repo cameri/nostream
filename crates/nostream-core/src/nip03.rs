@@ -6,22 +6,21 @@
 //! requirements of NIP-03 (a sha256 file hash, a digest equal to the attested event id, and at
 //! least one Bitcoin block-header attestation).
 //!
-//! Every rejection is a reason string, and they are the capture's verbatim, because the
-//! kind-1040 strategy puts them in the event's `OK` frame after `invalid: `.
+//! Every rejection is an [`OtsError`], whose `Display` is the capture's verbatim wire reason,
+//! because the kind-1040 strategy puts it in the event's `OK` frame after `invalid: `.
 
 use base64::Engine;
 use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 
 use crate::constants::MAX_SAFE_INTEGER;
+use crate::error::{CoreError, OtsError};
 use crate::event::EventId;
 
-/// The capture's verbatim wire reason for a rejected kind-1040 `.ots` proof.
-///
-/// Every rejection in this module is a reason string, and they are the capture's verbatim,
-/// because `crates/nostream-relay/src/strategies/timestamp.rs:34,107` sends them in the
-/// kind-1040 `OK` frame after `invalid: `.
-pub type OtsReason = String;
+/// Wraps one NIP-03 rejection in the crate error type.
+fn invalid(error: OtsError) -> CoreError {
+    CoreError::Ots(error)
+}
 
 /// The 31-byte magic header (`MAGIC_HEADER`, `src/utils/nip03.ts:27-30`).
 const MAGIC_HEADER: [u8; 31] = [
@@ -120,25 +119,27 @@ pub struct OtsSummary {
 ///
 /// The capture never throws — it returns a result union — so every malformed input is an
 /// `Err` carrying the capture's reason.
-pub fn parse_ots_file(bytes: &[u8]) -> Result<OtsSummary, OtsReason> {
+pub fn parse_ots_file(bytes: &[u8]) -> Result<OtsSummary, CoreError> {
     if bytes.is_empty() {
-        return Err("empty ots file".to_owned());
+        return Err(invalid(OtsError::EmptyFile));
     }
 
     if bytes.len() > MAX_OTS_BYTES {
-        return Err(format!("ots file exceeds {MAX_OTS_BYTES} bytes"));
+        return Err(invalid(OtsError::FileTooLarge {
+            max_bytes: MAX_OTS_BYTES,
+        }));
     }
 
     let mut reader = Reader::new(bytes);
 
     if reader.read_bytes(MAGIC_HEADER.len())? != MAGIC_HEADER.as_slice() {
-        return Err("invalid ots magic header".to_owned());
+        return Err(invalid(OtsError::InvalidMagicHeader));
     }
 
     let version = reader.read_varuint()?;
 
     if version != SUPPORTED_OTS_VERSION {
-        return Err(format!("unsupported ots version {version}"));
+        return Err(invalid(OtsError::UnsupportedVersion { version }));
     }
 
     let file_hash_op = parse_file_hash_op(reader.read_byte()?)?;
@@ -148,10 +149,9 @@ pub fn parse_ots_file(bytes: &[u8]) -> Result<OtsSummary, OtsReason> {
     read_timestamp(&mut reader, &mut attestations, 0)?;
 
     if reader.remaining() != 0 {
-        return Err(format!(
-            "trailing bytes after ots proof ({} left)",
-            reader.remaining()
-        ));
+        return Err(invalid(OtsError::TrailingBytes {
+            remaining: reader.remaining(),
+        }));
     }
 
     Ok(OtsSummary {
@@ -181,33 +181,36 @@ const LENIENT: GeneralPurpose = GeneralPurpose::new(
 pub fn validate_ots_proof(
     base64_content: &str,
     target_event_id: &EventId,
-) -> Result<(), OtsReason> {
+) -> Result<(), CoreError> {
     if base64_content.is_empty() {
-        return Err("content is empty; expected base64-encoded ots file".to_owned());
+        return Err(invalid(OtsError::EmptyContent));
     }
 
     // Node's permissive decoder silently drops bad characters; the capture fails loudly
     // instead, so a client gets a reason rather than a proof that "parsed".
     if !is_base64(base64_content) || !base64_content.len().is_multiple_of(4) {
-        return Err("content is not valid base64".to_owned());
+        return Err(invalid(OtsError::InvalidBase64));
     }
 
     let bytes = LENIENT
         .decode(base64_content)
-        .map_err(|_| "content is not valid base64".to_owned())?;
+        .map_err(|_| invalid(OtsError::InvalidBase64))?;
 
-    let summary =
-        parse_ots_file(&bytes).map_err(|reason| format!("invalid ots proof: {reason}"))?;
+    let summary = parse_ots_file(&bytes).map_err(|error| match error {
+        CoreError::Ots(reason) => invalid(OtsError::InvalidProof {
+            reason: Box::new(reason),
+        }),
+        other => other,
+    })?;
 
     if summary.file_hash_op != FileHashOp::Sha256 {
-        return Err(format!(
-            "ots proof must use sha256 file hash op (got {})",
-            summary.file_hash_op.as_str()
-        ));
+        return Err(invalid(OtsError::UnsupportedHashOp {
+            file_hash_op: summary.file_hash_op.as_str(),
+        }));
     }
 
     if summary.digest.as_slice() != target_event_id.as_bytes().as_slice() {
-        return Err("ots proof digest does not match the referenced event id".to_owned());
+        return Err(invalid(OtsError::DigestMismatch));
     }
 
     if !summary
@@ -215,7 +218,7 @@ pub fn validate_ots_proof(
         .iter()
         .any(|attestation| attestation.kind == OtsAttestationKind::Bitcoin)
     {
-        return Err("ots proof must contain at least one bitcoin attestation".to_owned());
+        return Err(invalid(OtsError::MissingBitcoinAttestation));
     }
 
     Ok(())
@@ -236,17 +239,17 @@ impl<'a> Reader<'a> {
         self.bytes.len() - self.offset
     }
 
-    fn read_bytes(&mut self, count: usize) -> Result<&'a [u8], OtsReason> {
+    fn read_bytes(&mut self, count: usize) -> Result<&'a [u8], CoreError> {
         let end = self
             .offset
             .checked_add(count)
             .filter(|end| *end <= self.bytes.len());
 
         let Some(end) = end else {
-            return Err(format!(
-                "unexpected end of input (need {count} bytes, have {})",
-                self.remaining()
-            ));
+            return Err(invalid(OtsError::UnexpectedEndOfInput {
+                count,
+                remaining: self.remaining(),
+            }));
         };
 
         let slice = &self.bytes[self.offset..end];
@@ -255,19 +258,19 @@ impl<'a> Reader<'a> {
         Ok(slice)
     }
 
-    fn read_byte(&mut self) -> Result<u8, OtsReason> {
+    fn read_byte(&mut self) -> Result<u8, CoreError> {
         Ok(self.read_bytes(1)?[0])
     }
 
     /// A LEB128 varuint, little-endian base-128 with an MSB continuation bit
     /// (`readVarUint`, `src/utils/nip03.ts:140-158`).
-    fn read_varuint(&mut self) -> Result<u64, OtsReason> {
+    fn read_varuint(&mut self) -> Result<u64, CoreError> {
         let mut value: u64 = 0;
         let mut shift = 0;
 
         loop {
             if shift > 56 {
-                return Err("varint overflow".to_owned());
+                return Err(invalid(OtsError::VarintOverflow));
             }
 
             let byte = self.read_byte()?;
@@ -281,39 +284,41 @@ impl<'a> Reader<'a> {
         }
 
         if value > MAX_SAFE_INTEGER {
-            return Err("varint exceeds safe integer range".to_owned());
+            return Err(invalid(OtsError::VarintExceedsSafeInteger));
         }
 
         Ok(value)
     }
 
-    fn read_varbytes(&mut self) -> Result<&'a [u8], OtsReason> {
+    fn read_varbytes(&mut self) -> Result<&'a [u8], CoreError> {
         let length = self.read_varuint()?;
 
-        let Ok(length) = usize::try_from(length) else {
-            return Err(format!(
-                "varbytes length {length} exceeds maximum {MAX_VARBYTES_LENGTH}"
-            ));
+        let Ok(length_usize) = usize::try_from(length) else {
+            return Err(invalid(OtsError::VarbytesTooLong {
+                length,
+                max: MAX_VARBYTES_LENGTH,
+            }));
         };
 
-        if length > MAX_VARBYTES_LENGTH {
-            return Err(format!(
-                "varbytes length {length} exceeds maximum {MAX_VARBYTES_LENGTH}"
-            ));
+        if length_usize > MAX_VARBYTES_LENGTH {
+            return Err(invalid(OtsError::VarbytesTooLong {
+                length,
+                max: MAX_VARBYTES_LENGTH,
+            }));
         }
 
-        self.read_bytes(length)
+        self.read_bytes(length_usize)
     }
 }
 
 /// `parseFileHashOp` (`src/utils/nip03.ts:279-292`).
-fn parse_file_hash_op(op: u8) -> Result<FileHashOp, OtsReason> {
+fn parse_file_hash_op(op: u8) -> Result<FileHashOp, CoreError> {
     match op {
         OP_SHA1 => Ok(FileHashOp::Sha1),
         OP_RIPEMD160 => Ok(FileHashOp::Ripemd160),
         OP_SHA256 => Ok(FileHashOp::Sha256),
         OP_KECCAK256 => Ok(FileHashOp::Keccak256),
-        _ => Err(format!("unsupported file hash op 0x{op:02x}")),
+        _ => Err(invalid(OtsError::UnsupportedFileHashOp { op })),
     }
 }
 
@@ -334,7 +339,7 @@ fn classify_attestation(tag: &[u8]) -> OtsAttestationKind {
 
 /// `readAttestation` (`src/utils/nip03.ts:185-210`): the type tag, then the length-prefixed
 /// payload, whose first varuint is the block height for the three block-header chains.
-fn read_attestation(reader: &mut Reader<'_>) -> Result<OtsAttestation, OtsReason> {
+fn read_attestation(reader: &mut Reader<'_>) -> Result<OtsAttestation, CoreError> {
     let tag = reader.read_bytes(8)?;
     let kind = classify_attestation(tag);
     let payload = reader.read_varbytes()?;
@@ -350,7 +355,7 @@ fn read_attestation(reader: &mut Reader<'_>) -> Result<OtsAttestation, OtsReason
 }
 
 /// `readOpArgIfAny` (`src/utils/nip03.ts:227-239`).
-fn skip_op_argument(reader: &mut Reader<'_>, op: u8) -> Result<(), OtsReason> {
+fn skip_op_argument(reader: &mut Reader<'_>, op: u8) -> Result<(), CoreError> {
     if op == OP_APPEND || op == OP_PREPEND {
         // A binary op carries one length-prefixed argument, which the validator skips over;
         // `read_varbytes` still enforces the length ceiling.
@@ -366,7 +371,7 @@ fn skip_op_argument(reader: &mut Reader<'_>, op: u8) -> Result<(), OtsReason> {
         return Ok(());
     }
 
-    Err(format!("unknown op tag 0x{op:02x}"))
+    Err(invalid(OtsError::UnknownOpTag { op }))
 }
 
 /// `readTimestamp` (`src/utils/nip03.ts:251-268`):
@@ -375,9 +380,11 @@ fn read_timestamp(
     reader: &mut Reader<'_>,
     attestations: &mut Vec<OtsAttestation>,
     depth: usize,
-) -> Result<(), OtsReason> {
+) -> Result<(), CoreError> {
     if depth > MAX_RECURSION_DEPTH {
-        return Err(format!("timestamp tree too deep (>{MAX_RECURSION_DEPTH})"));
+        return Err(invalid(OtsError::TimestampTreeTooDeep {
+            max_depth: MAX_RECURSION_DEPTH,
+        }));
     }
 
     loop {
@@ -400,7 +407,7 @@ fn read_sub_item(
     tag: u8,
     attestations: &mut Vec<OtsAttestation>,
     depth: usize,
-) -> Result<(), OtsReason> {
+) -> Result<(), CoreError> {
     if tag == TAG_ATTESTATION {
         attestations.push(read_attestation(reader)?);
 
@@ -485,6 +492,14 @@ mod tests {
         STANDARD.encode(bytes)
     }
 
+    fn parse_error(bytes: &[u8]) -> CoreError {
+        parse_ots_file(bytes).expect_err("a malformed proof is refused")
+    }
+
+    fn validate_error(content: &str) -> CoreError {
+        validate_ots_proof(content, &target_id()).expect_err("a malformed proof is refused")
+    }
+
     #[test]
     fn a_bitcoin_attestation_parses_with_its_height() {
         let summary = parse_ots_file(&proof_for(target_id().as_bytes())).unwrap();
@@ -536,10 +551,12 @@ mod tests {
         let mut bytes = proof_for(target_id().as_bytes());
         bytes[0] = 0xff;
 
-        assert_eq!(
-            parse_ots_file(&bytes),
-            Err("invalid ots magic header".to_owned())
-        );
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::InvalidMagicHeader)
+        ));
+        assert_eq!(error.to_string(), "invalid ots magic header");
     }
 
     #[test]
@@ -547,10 +564,12 @@ mod tests {
         let mut bytes = proof_for(target_id().as_bytes());
         bytes[MAGIC_HEADER.len()] = 2;
 
-        assert_eq!(
-            parse_ots_file(&bytes),
-            Err("unsupported ots version 2".to_owned())
-        );
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::UnsupportedVersion { version: 2 })
+        ));
+        assert_eq!(error.to_string(), "unsupported ots version 2");
     }
 
     #[test]
@@ -558,32 +577,76 @@ mod tests {
         let mut bytes = proof_for(target_id().as_bytes());
         bytes[MAGIC_HEADER.len() + 1] = 0x42;
 
-        assert_eq!(
-            parse_ots_file(&bytes),
-            Err("unsupported file hash op 0x42".to_owned())
-        );
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::UnsupportedFileHashOp { op: 0x42 })
+        ));
+        assert_eq!(error.to_string(), "unsupported file hash op 0x42");
+
+        bytes[MAGIC_HEADER.len() + 1] = 0x05;
+
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::UnsupportedFileHashOp { op: 0x05 })
+        ));
+        assert_eq!(error.to_string(), "unsupported file hash op 0x05");
     }
 
     #[test]
     fn an_empty_file_is_refused() {
-        assert_eq!(parse_ots_file(&[]), Err("empty ots file".to_owned()));
+        let result: Result<OtsSummary, CoreError> = parse_ots_file(&[]);
+        let error = result.expect_err("an empty file is refused");
+        assert!(matches!(error, CoreError::Ots(OtsError::EmptyFile)));
+        assert_eq!(error.to_string(), "empty ots file");
     }
 
     #[test]
     fn an_oversize_file_is_refused() {
-        assert_eq!(
-            parse_ots_file(&vec![0u8; MAX_OTS_BYTES + 1]),
-            Err(format!("ots file exceeds {MAX_OTS_BYTES} bytes"))
-        );
+        let error = parse_error(&vec![0u8; MAX_OTS_BYTES + 1]);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::FileTooLarge { max_bytes: 16384 })
+        ));
+        assert_eq!(error.to_string(), "ots file exceeds 16384 bytes");
+
+        let error = parse_error(&vec![0u8; MAX_OTS_BYTES]);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::InvalidMagicHeader)
+        ));
+        assert_eq!(error.to_string(), "invalid ots magic header");
     }
 
     #[test]
     fn a_truncated_file_is_refused() {
         let bytes = proof_for(target_id().as_bytes());
 
-        assert!(
-            parse_ots_file(&bytes[..MAGIC_HEADER.len()]).is_err(),
-            "a file that ends inside the header has no digest"
+        let error = parse_error(&bytes[..MAGIC_HEADER.len()]);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::UnexpectedEndOfInput {
+                count: 1,
+                remaining: 0,
+            })
+        ));
+        assert_eq!(
+            error.to_string(),
+            "unexpected end of input (need 1 bytes, have 0)"
+        );
+
+        let error = parse_error(&bytes[..10]);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::UnexpectedEndOfInput {
+                count: 31,
+                remaining: 10,
+            })
+        ));
+        assert_eq!(
+            error.to_string(),
+            "unexpected end of input (need 31 bytes, have 10)"
         );
     }
 
@@ -592,10 +655,12 @@ mod tests {
         let mut bytes = proof_for(target_id().as_bytes());
         bytes.push(0x00);
 
-        assert_eq!(
-            parse_ots_file(&bytes),
-            Err("trailing bytes after ots proof (1 left)".to_owned())
-        );
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::TrailingBytes { remaining: 1 })
+        ));
+        assert_eq!(error.to_string(), "trailing bytes after ots proof (1 left)");
     }
 
     #[test]
@@ -606,10 +671,22 @@ mod tests {
         bytes.extend(target_id().as_bytes());
         bytes.push(0x99);
 
-        assert_eq!(
-            parse_ots_file(&bytes),
-            Err("unknown op tag 0x99".to_owned())
-        );
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::UnknownOpTag { op: 0x99 })
+        ));
+        assert_eq!(error.to_string(), "unknown op tag 0x99");
+
+        let last = bytes.len() - 1;
+        bytes[last] = 0x05;
+
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::UnknownOpTag { op: 0x05 })
+        ));
+        assert_eq!(error.to_string(), "unknown op tag 0x05");
     }
 
     #[test]
@@ -617,7 +694,57 @@ mod tests {
         let mut bytes = MAGIC_HEADER.to_vec();
         bytes.extend(std::iter::repeat_n(0x80u8, 9));
 
-        assert_eq!(parse_ots_file(&bytes), Err("varint overflow".to_owned()));
+        let error = parse_error(&bytes);
+        assert!(matches!(error, CoreError::Ots(OtsError::VarintOverflow)));
+        assert_eq!(error.to_string(), "varint overflow");
+    }
+
+    #[test]
+    fn a_varint_beyond_the_safe_integer_is_refused() {
+        let mut bytes = MAGIC_HEADER.to_vec();
+        bytes.extend(write_varuint(MAX_SAFE_INTEGER + 1));
+
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::VarintExceedsSafeInteger)
+        ));
+        assert_eq!(error.to_string(), "varint exceeds safe integer range");
+    }
+
+    #[test]
+    fn a_varbytes_length_past_the_ceiling_is_refused() {
+        let mut bytes = MAGIC_HEADER.to_vec();
+        bytes.push(1);
+        bytes.push(OP_SHA256);
+        bytes.extend(target_id().as_bytes());
+        bytes.push(TAG_ATTESTATION);
+        bytes.extend(BITCOIN_TAG);
+        bytes.extend(write_varuint((MAX_VARBYTES_LENGTH + 1) as u64));
+
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::VarbytesTooLong {
+                length: 8193,
+                max: 8192,
+            })
+        ));
+        assert_eq!(
+            error.to_string(),
+            "varbytes length 8193 exceeds maximum 8192"
+        );
+
+        let mut bytes = MAGIC_HEADER.to_vec();
+        bytes.push(1);
+        bytes.push(OP_SHA256);
+        bytes.extend(target_id().as_bytes());
+        bytes.push(TAG_ATTESTATION);
+        bytes.extend(BITCOIN_TAG);
+        bytes.extend(write_varuint(MAX_VARBYTES_LENGTH as u64));
+        bytes.extend(vec![0u8; MAX_VARBYTES_LENGTH]);
+
+        assert!(parse_ots_file(&bytes).is_ok());
     }
 
     #[test]
@@ -629,9 +756,30 @@ mod tests {
         // Each `reverse` (a unary op) adds one level without an argument.
         bytes.extend(std::iter::repeat_n(OP_REVERSE, MAX_RECURSION_DEPTH + 2));
 
+        let error = parse_error(&bytes);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::TimestampTreeTooDeep { max_depth: 128 })
+        ));
+        assert_eq!(error.to_string(), "timestamp tree too deep (>128)");
+    }
+
+    #[test]
+    fn a_tree_at_the_depth_cap_is_accepted() {
+        let mut bytes = MAGIC_HEADER.to_vec();
+        bytes.push(1);
+        bytes.push(OP_SHA256);
+        bytes.extend(target_id().as_bytes());
+        bytes.extend(std::iter::repeat_n(OP_REVERSE, MAX_RECURSION_DEPTH));
+        bytes.extend(attestation(BITCOIN_TAG, 810_391));
+
+        let summary = parse_ots_file(&bytes).unwrap();
         assert_eq!(
-            parse_ots_file(&bytes),
-            Err(format!("timestamp tree too deep (>{MAX_RECURSION_DEPTH})"))
+            summary.attestations,
+            vec![OtsAttestation {
+                kind: OtsAttestationKind::Bitcoin,
+                height: Some(810_391),
+            }]
         );
     }
 
@@ -639,9 +787,11 @@ mod tests {
     fn a_proof_for_the_wrong_digest_is_refused() {
         let other = [0xd7u8; 32];
 
+        let error = validate_error(&base64(&proof_for(&other)));
+        assert!(matches!(error, CoreError::Ots(OtsError::DigestMismatch)));
         assert_eq!(
-            validate_ots_proof(&base64(&proof_for(&other)), &target_id()),
-            Err("ots proof digest does not match the referenced event id".to_owned())
+            error.to_string(),
+            "ots proof digest does not match the referenced event id"
         );
     }
 
@@ -653,9 +803,14 @@ mod tests {
         bytes.extend(target_id().as_bytes());
         bytes.extend(attestation(LITECOIN_TAG, 7));
 
+        let error = validate_error(&base64(&bytes));
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::MissingBitcoinAttestation)
+        ));
         assert_eq!(
-            validate_ots_proof(&base64(&bytes), &target_id()),
-            Err("ots proof must contain at least one bitcoin attestation".to_owned())
+            error.to_string(),
+            "ots proof must contain at least one bitcoin attestation"
         );
     }
 
@@ -667,30 +822,39 @@ mod tests {
         bytes.extend([0u8; 20]);
         bytes.extend(attestation(BITCOIN_TAG, 1));
 
+        let error = validate_error(&base64(&bytes));
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::UnsupportedHashOp {
+                file_hash_op: "sha1",
+            })
+        ));
         assert_eq!(
-            validate_ots_proof(&base64(&bytes), &target_id()),
-            Err("ots proof must use sha256 file hash op (got sha1)".to_owned())
+            error.to_string(),
+            "ots proof must use sha256 file hash op (got sha1)"
         );
     }
 
     #[test]
     fn empty_content_is_refused() {
+        let result: Result<(), CoreError> = validate_ots_proof("", &target_id());
+        let error = result.expect_err("empty content is refused");
+        assert!(matches!(error, CoreError::Ots(OtsError::EmptyContent)));
         assert_eq!(
-            validate_ots_proof("", &target_id()),
-            Err("content is empty; expected base64-encoded ots file".to_owned())
+            error.to_string(),
+            "content is empty; expected base64-encoded ots file"
         );
     }
 
     #[test]
     fn content_that_is_not_base64_is_refused() {
-        assert_eq!(
-            validate_ots_proof("not base64!", &target_id()),
-            Err("content is not valid base64".to_owned())
-        );
-        assert_eq!(
-            validate_ots_proof("AAAAA", &target_id()),
-            Err("content is not valid base64".to_owned())
-        );
+        let error = validate_error("not base64!");
+        assert!(matches!(error, CoreError::Ots(OtsError::InvalidBase64)));
+        assert_eq!(error.to_string(), "content is not valid base64");
+
+        let error = validate_error("AAAAA");
+        assert!(matches!(error, CoreError::Ots(OtsError::InvalidBase64)));
+        assert_eq!(error.to_string(), "content is not valid base64");
     }
 
     #[test]
@@ -698,17 +862,22 @@ mod tests {
         let content =
             base64(b"this is long enough to reach the header check, but it is not a proof");
 
+        let error = validate_error(&content);
+        assert!(matches!(
+            error,
+            CoreError::Ots(OtsError::InvalidProof { ref reason })
+                if matches!(reason.as_ref(), OtsError::InvalidMagicHeader)
+        ));
         assert_eq!(
-            validate_ots_proof(&content, &target_id()),
-            Err("invalid ots proof: invalid ots magic header".to_owned())
+            error.to_string(),
+            "invalid ots proof: invalid ots magic header"
         );
     }
 
     #[test]
     fn a_valid_proof_is_accepted() {
-        assert_eq!(
-            validate_ots_proof(&base64(&proof_for(target_id().as_bytes())), &target_id()),
-            Ok(())
+        assert!(
+            validate_ots_proof(&base64(&proof_for(target_id().as_bytes())), &target_id()).is_ok()
         );
     }
 
@@ -759,8 +928,8 @@ mod tests {
         let re_encoded = flip_unused_trailing_bits(&canonical);
 
         assert_ne!(re_encoded, canonical);
-        assert_eq!(validate_ots_proof(&canonical, &target_id()), Ok(()));
-        assert_eq!(validate_ots_proof(&re_encoded, &target_id()), Ok(()));
+        assert!(validate_ots_proof(&canonical, &target_id()).is_ok());
+        assert!(validate_ots_proof(&re_encoded, &target_id()).is_ok());
         assert!(
             STANDARD.decode(&re_encoded).is_err(),
             "the strict engine refuses the non-canonical encoding"
