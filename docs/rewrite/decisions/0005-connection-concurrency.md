@@ -291,11 +291,13 @@ immediately instead of waiting for the read deadline. A waiting request answers
 deadline answers `error: reconciliation read timed out`. The opening read holds its permit until
 the backend's connection cleanup settles: PostgreSQL acquires a pooled connection explicitly,
 applies the row cap in SQL, returns the connection to the pool on completion, and closes it on
-cancellation before the permit is released. A closed, replaced, drained, timed-out or
-socket-aborted read cancels its repository stream and hands the permit to a cleanup task that
-awaits that settlement without delaying the client's timeout frame. These are port-only
-protections and failure strings: the capture has no aggregate read budget, no opening-read
-deadline and no pending-reservation cancellation.
+cancellation before the permit is released. LMDB snapshot revalidation runs its candidate scan
+on the blocking pool and returns a settled future that awaits that task, so cancelling or
+timing out the round still holds the permit until the blocking transaction finishes (#1721). A
+closed, replaced, drained, timed-out or socket-aborted read cancels its repository stream and
+hands the permit to a cleanup task that awaits that settlement without delaying the client's
+timeout frame. These are port-only protections and failure strings: the capture has no
+aggregate read budget, no opening-read deadline and no pending-reservation cancellation.
 
 ## Amended by #1690 — NIP-77 snapshot visibility revalidation
 

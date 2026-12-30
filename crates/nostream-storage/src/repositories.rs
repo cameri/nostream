@@ -43,18 +43,19 @@ pub type StorageFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StorageErr
 pub type QueryStream<'a, T> = Pin<Box<dyn Stream<Item = Result<T, StorageError>> + Send + 'a>>;
 
 /// One bounded NIP-77 reconciliation read plus the handles that keep its repository
-/// connection accounted until cleanup finishes (#1689).
+/// connection or blocking scan accounted until cleanup finishes (#1689, #1721).
 ///
-/// A backend that holds a pooled connection (Postgres) overrides
-/// [`EventRepository::open_reconciliation_read`] so dropping/cancelling the stream cannot
-/// strand a query outside the relay's read budget. The default implementation has no
-/// connection to settle and wraps [`EventRepository::find_reconciliation_items`].
+/// A backend that holds a pooled connection (Postgres) or runs a blocking scan (LMDB
+/// revalidation) overrides the read method so dropping/cancelling the stream cannot release
+/// its budget slot while the database work is still running. The default implementation has no
+/// external resource to settle and wraps [`EventRepository::find_reconciliation_items`].
 pub struct ReconciliationRead<'a> {
     /// The matching items, bounded by the requested limit where the backend supports it.
     pub stream: QueryStream<'a, ReconciliationItem>,
     /// Signals the backend read to stop and discard its database work.
     pub cancel: Box<dyn FnOnce() + Send + 'static>,
-    /// Resolves only after the backend connection has finished cleanup and can be reused.
+    /// Resolves only after the backend connection or blocking scan has finished cleanup and
+    /// its budget slot may be released.
     pub settled: Pin<Box<dyn Future<Output = ()> + Send + 'static>>,
 }
 
