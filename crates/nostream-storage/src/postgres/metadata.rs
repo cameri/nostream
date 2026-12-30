@@ -509,7 +509,7 @@ where
         let kinds_slot = args.push(Arg::IntList(kinds));
         kinds_clause = format!(" AND kind = ANY({kinds_slot})");
     }
-    let limit_slot = args.push(Arg::BigInt(limit as i64));
+    let limit_slot = args.push(Arg::BigInt(i64::try_from(limit).unwrap_or(i64::MAX)));
     let sql = format!(
         "SELECT {DVM_COLUMNS} FROM dvm_jobs WHERE status = ANY({statuses}){kinds_clause} \
          ORDER BY created_at ASC LIMIT {limit_slot}"
@@ -542,7 +542,7 @@ where
         let kinds_slot = args.push(Arg::IntList(kinds));
         kinds_clause = format!(" AND kind = ANY({kinds_slot})");
     }
-    let limit_slot = args.push(Arg::BigInt(limit as i64));
+    let limit_slot = args.push(Arg::BigInt(i64::try_from(limit).unwrap_or(i64::MAX)));
     let sql = format!(
         "SELECT {DVM_COLUMNS} FROM dvm_jobs WHERE status = {status_slot}{kinds_clause} \
          ORDER BY created_at ASC LIMIT {limit_slot}"
