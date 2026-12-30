@@ -3,7 +3,8 @@
 //!
 //! A dispatch tick assigns a pending job, reads its source event and writes the request; a
 //! reply correlates by id; a timeout fails the job and kills the process; an exit fails
-//! every in-flight job; a shutdown fails them with `worker shutting down` before killing.
+//! every in-flight job; a shutdown requests the child kill before awaiting its
+//! `worker shutting down` failure writes, so a stalled store cannot keep the child alive.
 //!
 //! A dispatch tick reads one bounded `DISPATCH_BATCH_SIZE` page of `Submitted`-only claimable
 //! jobs through `DvmJobRepository::find_claimable_jobs` and returns to the run loop, so a
@@ -18,15 +19,16 @@
 //! tick or cleanup pass. Each configured worker has one shared lifecycle handoff: a factory
 //! invocation waits for the previous run's cleanup and child exit before spawning its child or
 //! dispatching, and drop cleanup is tracked on that handoff and awaited by the supervisor drain
-//! and abort. Every [`dvm_specs`] factory invocation builds a fresh orchestrator. A run that
-//! ends without the drain (its future is dropped, aborted or panics) kills the child it started
-//! and fails its in-flight jobs with `worker shutting down`; claimed jobs and pending jobs stay
-//! tracked until resolved or retained, so cleanup still reaches every one of them. When stdout
-//! closes before the child exits, a kill request still reaches the child (`#1102`).
+//! and abort within its cleanup budget. Every [`dvm_specs`] factory invocation builds a fresh
+//! orchestrator. A run that ends without the drain (its future is dropped, aborted or panics)
+//! kills the child it started and fails its in-flight jobs with `worker shutting down`; claimed
+//! jobs and pending jobs stay tracked until resolved or retained, so cleanup still reaches every
+//! one of them. When stdout closes before the child exits, a kill request still reaches the
+//! child (`#1102`).
 
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -127,7 +129,7 @@ struct WorkerHandoff {
     /// has exited; a replacement run waits on it before spawning or dispatching.
     run_gate: Arc<tokio::sync::Mutex<()>>,
     retained: Mutex<HashMap<EventId, DvmJobUpdate>>,
-    active_cleanup: AtomicUsize,
+    /// The one synchronized source of truth for the active cleanup count and idle waiters.
     cleanup_watch: watch::Sender<usize>,
 }
 
@@ -137,7 +139,6 @@ impl WorkerHandoff {
         Arc::new(Self {
             run_gate: Arc::new(tokio::sync::Mutex::new(())),
             retained: Mutex::new(HashMap::new()),
-            active_cleanup: AtomicUsize::new(0),
             cleanup_watch,
         })
     }
@@ -167,19 +168,15 @@ impl WorkerHandoff {
     }
 
     fn begin_cleanup(self: &Arc<Self>) -> CleanupRegistration {
-        let active = self.active_cleanup.fetch_add(1, Ordering::SeqCst) + 1;
-        self.cleanup_watch.send_replace(active);
+        self.cleanup_watch.send_modify(|active| *active += 1);
         CleanupRegistration {
             handoff: Arc::clone(self),
         }
     }
 
     fn finish_cleanup(&self) {
-        let active = self
-            .active_cleanup
-            .fetch_sub(1, Ordering::SeqCst)
-            .saturating_sub(1);
-        self.cleanup_watch.send_replace(active);
+        self.cleanup_watch
+            .send_modify(|active| *active = active.saturating_sub(1));
     }
 
     async fn wait_cleanup_idle(&self) {
@@ -743,13 +740,15 @@ impl DvmOrchestrator {
         let _ = exited.wait_for(|exited| *exited).await;
     }
 
-    /// Fails every in-flight job, then kills the child and waits for it to exit. The run loop
-    /// calls this on drain and [`RunGuard`] calls it on drop cleanup.
+    /// Kills the child, fails every in-flight job and waits for the child to exit. The kill is
+    /// requested before any awaited status write, so a stalled store cannot keep the child
+    /// alive; retained failures and in-flight updates still complete when the store answers.
+    /// The run loop calls this on drain and [`RunGuard`] calls it on drop cleanup.
     pub async fn shutdown_worker(&self) {
         self.closing.store(true, Ordering::SeqCst);
+        self.kill_worker().await;
         self.retry_retained().await;
         self.fail_all_in_flight("worker shutting down", false).await;
-        self.kill_worker().await;
         self.wait_child_exit().await;
     }
 
@@ -920,9 +919,10 @@ fn display_option(value: Option<i32>) -> String {
 /// tick and never scans the `PickedUp` backlog; cleanup failure writes are guarded against
 /// terminal rows, and a failed cleanup update is retained in the shared ledger and reconciled
 /// on the next factory run, dispatch tick or cleanup pass. A kill holds the worker's slot and
-/// dispatch until the old child's `Exit` is consumed, shutdown waits for the child to exit, and
-/// drop cleanup is tracked on the handoff so the supervisor drain/abort awaits it; a child
-/// whose stdout closes is still reachable by the kill request (`#1102`).
+/// dispatch until the old child's `Exit` is consumed, shutdown kills the child before awaiting
+/// failure writes and waits for the child to exit, and drop cleanup is tracked on the handoff
+/// so the supervisor drain/abort awaits it within the cleanup budget; a child whose stdout
+/// closes is still reachable by the kill request (`#1102`).
 pub fn dvm_specs(context: &ServiceContext) -> Result<Vec<WorkerSpec>, ServicesError> {
     let Some(workers) = context
         .settings
@@ -993,7 +993,9 @@ mod tests {
     };
     use tokio::sync::{Notify, Semaphore, broadcast};
 
-    use super::{DISPATCH_BATCH_SIZE, DvmOrchestrator, DvmWorkerConfig, WorkerHandle};
+    use super::{
+        DISPATCH_BATCH_SIZE, DvmOrchestrator, DvmWorkerConfig, WorkerHandle, WorkerHandoff,
+    };
     use crate::testing::{
         self, InMemoryDeliveryLogRepository, InMemoryDvmJobRepository, InMemoryEventRepository,
         InMemoryInvoiceRepository, InMemoryNip05Repository, InMemoryOutboxRepository,
@@ -2005,6 +2007,32 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), orchestrator.shutdown_worker())
             .await
             .expect("shutdown does not wait for a child that was never started");
+    }
+
+    /// Overlapping cleanups keep the waiter pending until the last registration drops.
+    #[tokio::test]
+    async fn cleanup_registrations_keep_the_waiter_pending_until_every_cleanup_finishes() {
+        let handoff = WorkerHandoff::new();
+        let first = handoff.begin_cleanup();
+        let second = handoff.begin_cleanup();
+
+        drop(first);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), handoff.wait_cleanup_idle())
+                .await
+                .is_err(),
+            "one cleanup registration is still active"
+        );
+
+        let waiting = tokio::spawn({
+            let handoff = Arc::clone(&handoff);
+            async move { handoff.wait_cleanup_idle().await }
+        });
+        drop(second);
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("the waiter resolves once every cleanup has dropped")
+            .expect("the waiter task joins");
     }
 
     #[tokio::test]

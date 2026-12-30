@@ -5,9 +5,10 @@
 //! that returns an error or panics after [`DEFAULT_RESTART_DELAY`] (unless a drain has begun),
 //! leaves a worker that returns `Ok` finished, and on drain waits at most its deadline before
 //! aborting what is left. A worker's error never fails the process. A spec may carry an
-//! optional cleanup waiter ([`WorkerSpec::with_cleanup_waiter`]); the drain awaits every
-//! registered waiter after the worker tasks have ended or been aborted, so tracked drop
-//! cleanup is always finished before the supervisor returns.
+//! optional cleanup waiter ([`WorkerSpec::with_cleanup_waiter`]); after the worker tasks have
+//! ended or been aborted the drain awaits every registered waiter up to
+//! [`SUPERVISOR_CLEANUP_BUDGET`], so tracked drop cleanup that completes in time is finished
+//! before the supervisor returns while a wedged cleanup cannot hold shutdown open.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -23,6 +24,11 @@ pub const DEFAULT_RESTART_DELAY: Duration = Duration::from_millis(10_000);
 
 /// How much longer than `WS_DRAIN_TIMEOUT_MS` the supervisor waits (`R5`).
 pub const SUPERVISOR_DRAIN_MARGIN: Duration = Duration::from_millis(5_000);
+
+/// How long the drain waits for tracked drop cleanup after the worker tasks have ended or
+/// been aborted. Cleanup that completes in time is awaited; a wedged cleanup (for example a
+/// stalled status write) cannot hold the supervisor past this budget.
+pub const SUPERVISOR_CLEANUP_BUDGET: Duration = Duration::from_secs(5);
 
 /// One worker run's future.
 pub type WorkerFuture = Pin<Box<dyn Future<Output = Result<(), ServicesError>> + Send>>;
@@ -55,7 +61,8 @@ impl WorkerSpec {
         }
     }
 
-    /// Attaches a waiter the drain awaits once the worker tasks have finished or been aborted.
+    /// Attaches a waiter the drain awaits (within its cleanup budget) once the worker tasks
+    /// have finished or been aborted.
     pub fn with_cleanup_waiter(mut self, cleanup: CleanupWaiter) -> Self {
         self.cleanup = Some(cleanup);
         self
@@ -67,6 +74,7 @@ pub struct Supervisor {
     shutdown: ShutdownState,
     restart_delay: Duration,
     drain_deadline: Duration,
+    cleanup_budget: Duration,
     specs: Vec<WorkerSpec>,
 }
 
@@ -91,6 +99,7 @@ impl Supervisor {
             shutdown,
             restart_delay: DEFAULT_RESTART_DELAY,
             drain_deadline: supervisor_drain_deadline(None),
+            cleanup_budget: SUPERVISOR_CLEANUP_BUDGET,
             specs: Vec::new(),
         }
     }
@@ -104,6 +113,12 @@ impl Supervisor {
     /// Overrides the drain deadline (tests inject a short one).
     pub fn with_drain_deadline(mut self, drain_deadline: Duration) -> Self {
         self.drain_deadline = drain_deadline;
+        self
+    }
+
+    /// Overrides the cleanup budget (tests inject a short one).
+    pub fn with_cleanup_budget(mut self, cleanup_budget: Duration) -> Self {
+        self.cleanup_budget = cleanup_budget;
         self
     }
 
@@ -201,9 +216,17 @@ impl Supervisor {
             }
         }
 
+        let cleanup_deadline = tokio::time::Instant::now() + self.cleanup_budget;
         for spec in &self.specs {
-            if let Some(cleanup) = &spec.cleanup {
-                cleanup().await;
+            if let Some(cleanup) = &spec.cleanup
+                && tokio::time::timeout_at(cleanup_deadline, cleanup())
+                    .await
+                    .is_err()
+            {
+                tracing::warn!(
+                    worker = spec.name,
+                    "cleanup did not finish within the cleanup budget"
+                );
             }
         }
 

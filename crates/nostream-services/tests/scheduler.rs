@@ -335,6 +335,43 @@ async fn the_drain_deadline_aborts_a_worker_that_ignores_it() {
     );
 }
 
+/// A stalled cleanup waiter cannot hold the supervisor open after its worker ends.
+#[tokio::test]
+async fn the_drain_bounds_a_stalled_cleanup_waiter() {
+    let shutdown = ShutdownState::new();
+    let mut supervisor = Supervisor::new(shutdown.clone())
+        .with_drain_deadline(Duration::from_secs(2))
+        .with_cleanup_budget(Duration::from_millis(150));
+    supervisor.register(
+        WorkerSpec::new(
+            "stalled-cleanup",
+            Box::new(|shutdown| {
+                Box::pin(async move {
+                    shutdown.wait_for_drain().await;
+                    Ok(())
+                })
+            }),
+        )
+        .with_cleanup_waiter(Box::new(|| Box::pin(std::future::pending()))),
+    );
+
+    let task = tokio::spawn(supervisor.run());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let started = Instant::now();
+    shutdown.begin_draining();
+    let result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("the cleanup budget ends the supervisor")
+        .expect("join");
+    assert!(result.is_ok(), "the supervisor returns Ok");
+    assert!(
+        started.elapsed() >= Duration::from_millis(100),
+        "the supervisor waited for its cleanup budget, took {:?}",
+        started.elapsed()
+    );
+}
+
 #[tokio::test]
 async fn the_drain_returns_as_soon_as_a_cooperating_worker_ends() {
     let shutdown = ShutdownState::new();

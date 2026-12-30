@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nostream_config::settings::{Dvm, DvmWorker};
 use nostream_core::PublishedEvent;
@@ -642,7 +642,7 @@ async fn a_worker_that_exits_fails_every_in_flight_job() {
 }
 
 #[tokio::test]
-async fn shutdown_fails_in_flight_jobs_before_the_child_goes() {
+async fn shutdown_fails_in_flight_jobs_with_worker_shutting_down() {
     let fixture = build(worker(vec!["-c", "sleep 60"], 5_000), true);
     let shutdown = ShutdownState::new();
     let running = tokio::spawn(Arc::clone(&fixture.orchestrator).run(shutdown.clone()));
@@ -1264,20 +1264,18 @@ async fn replacement_run_waits_for_the_previous_child_to_exit() {
         .into_iter()
         .next()
         .expect("the first child's pid");
-    assert!(
-        alive(&old_pid),
-        "the old child is alive while cleanup is paused"
-    );
+    await_until(
+        CHILD_WAIT,
+        "the old child is killed even while the cleanup write is paused",
+        || !alive(&old_pid),
+    )
+    .await;
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
         read_pids(&pid_log),
         vec![old_pid.clone()],
-        "no replacement child starts while the old cleanup and child are outstanding"
-    );
-    assert!(
-        alive(&old_pid),
-        "the old child is still alive during the pause"
+        "no replacement child starts while the old cleanup is outstanding"
     );
 
     let mut rows = inner.jobs();
@@ -1373,7 +1371,12 @@ async fn supervisor_drain_awaits_the_dropped_runs_cleanup() {
         .into_iter()
         .next()
         .expect("the child's pid");
-    assert!(alive(&pid), "the child is alive while cleanup is paused");
+    await_until(
+        CHILD_WAIT,
+        "the child is killed even while the cleanup write is paused",
+        || !alive(&pid),
+    )
+    .await;
 
     shutdown.begin_draining();
     let early = tokio::time::timeout(Duration::from_millis(200), &mut supervisor_task).await;
@@ -1399,6 +1402,92 @@ async fn supervisor_drain_awaits_the_dropped_runs_cleanup() {
         .expect("the job is stored");
     assert_eq!(stored.status, DvmJobStatus::Failed);
     assert_eq!(stored.error.as_deref(), Some("worker shutting down"));
+}
+
+/// A stalled status write keeps neither the child alive nor the supervisor open past its
+/// cleanup budget; releasing the write still records the failure.
+#[tokio::test]
+async fn supervisor_drain_bounds_a_stalled_cleanup_and_kills_the_child() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let pid_file = directory.path().join("pid");
+    let script = format!(
+        "echo $$ > '{0}.tmp' && mv '{0}.tmp' '{0}'; exec sleep 60",
+        pid_file.display()
+    );
+    let request = testing::signed_event(&SECRET, Kind(5100), Vec::new(), "request");
+    let job = job_for(&request);
+    let events = testing::InMemoryEventRepository::with_events(vec![request]);
+    let inner = testing::InMemoryDvmJobRepository::new();
+    inner.set_jobs(vec![job.clone()]);
+    let jobs = ScriptedDvmJobs::new(Arc::clone(&inner));
+    jobs.pause_first_cleanup();
+    jobs.panic_on_second_claim();
+    let context = factory_context_with_jobs(
+        factory_settings(vec!["-c".to_owned(), script]),
+        Arc::clone(&events),
+        Arc::clone(&jobs) as Arc<dyn DvmJobRepository>,
+    );
+    let spec = dvm_specs(&context)
+        .expect("the dvm spec")
+        .into_iter()
+        .next()
+        .expect("one configured worker");
+    let shutdown = ShutdownState::new();
+    let mut supervisor = Supervisor::new(shutdown.clone())
+        .with_restart_delay(Duration::from_secs(30))
+        .with_drain_deadline(Duration::from_millis(200))
+        .with_cleanup_budget(Duration::from_millis(200));
+    supervisor.register(spec);
+    let supervisor_task = tokio::spawn(supervisor.run());
+
+    tokio::time::timeout(DISPATCH_WAIT, jobs.cleanup_entered.notified())
+        .await
+        .expect("the aborted run pauses in its cleanup failure write");
+    await_until(CHILD_WAIT, "the first child records its pid", || {
+        read_pids(&pid_file).len() == 1
+    })
+    .await;
+    let pid = read_pids(&pid_file)
+        .into_iter()
+        .next()
+        .expect("the child's pid");
+    await_until(
+        CHILD_WAIT,
+        "the child is killed while the cleanup write is paused",
+        || !alive(&pid),
+    )
+    .await;
+
+    let started = Instant::now();
+    shutdown.begin_draining();
+    let result = tokio::time::timeout(CHILD_WAIT, supervisor_task)
+        .await
+        .expect("the cleanup budget ends the supervisor despite the stalled write")
+        .expect("the supervisor joins");
+    assert!(result.is_ok(), "the supervisor returns Ok");
+    assert!(
+        started.elapsed() >= Duration::from_millis(150),
+        "the supervisor waited for its drain and cleanup budgets, took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !alive(&pid),
+        "the child stays dead after the supervisor returns"
+    );
+
+    jobs.release_cleanup();
+    await_until(
+        CHILD_WAIT,
+        "releasing the stalled write records the failure",
+        || {
+            inner.jobs().into_iter().any(|stored| {
+                stored.id == job.id
+                    && stored.status == DvmJobStatus::Failed
+                    && stored.error.as_deref() == Some("worker shutting down")
+            })
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
