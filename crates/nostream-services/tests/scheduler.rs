@@ -372,6 +372,69 @@ async fn the_drain_bounds_a_stalled_cleanup_waiter() {
     );
 }
 
+/// One stalled cleanup waiter does not stop another worker's cleanup from running within the
+/// shared budget.
+#[tokio::test]
+async fn a_completing_cleanup_waiter_runs_beside_a_stalled_one() {
+    let shutdown = ShutdownState::new();
+    let mut supervisor = Supervisor::new(shutdown.clone())
+        .with_drain_deadline(Duration::from_secs(2))
+        .with_cleanup_budget(Duration::from_millis(200));
+    let completed = Arc::new(AtomicBool::new(false));
+    let completing = Arc::clone(&completed);
+
+    supervisor.register(
+        WorkerSpec::new(
+            "stalled-cleanup",
+            Box::new(|shutdown| {
+                Box::pin(async move {
+                    shutdown.wait_for_drain().await;
+                    Ok(())
+                })
+            }),
+        )
+        .with_cleanup_waiter(Box::new(|| Box::pin(std::future::pending()))),
+    );
+    supervisor.register(
+        WorkerSpec::new(
+            "completing-cleanup",
+            Box::new(|shutdown| {
+                Box::pin(async move {
+                    shutdown.wait_for_drain().await;
+                    Ok(())
+                })
+            }),
+        )
+        .with_cleanup_waiter(Box::new(move || {
+            let completed = Arc::clone(&completing);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                completed.store(true, Ordering::SeqCst);
+            })
+        })),
+    );
+
+    let task = tokio::spawn(supervisor.run());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let started = Instant::now();
+    shutdown.begin_draining();
+    let result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("the cleanup budget ends the supervisor")
+        .expect("join");
+    assert!(result.is_ok(), "the supervisor returns Ok");
+    assert!(
+        completed.load(Ordering::SeqCst),
+        "the completing cleanup waiter ran within the shared budget"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(150),
+        "the stalled waiter still held the supervisor to the budget, took {:?}",
+        started.elapsed()
+    );
+}
+
 #[tokio::test]
 async fn the_drain_returns_as_soon_as_a_cooperating_worker_ends() {
     let shutdown = ShutdownState::new();

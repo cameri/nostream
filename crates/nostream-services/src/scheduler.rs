@@ -6,14 +6,16 @@
 //! leaves a worker that returns `Ok` finished, and on drain waits at most its deadline before
 //! aborting what is left. A worker's error never fails the process. A spec may carry an
 //! optional cleanup waiter ([`WorkerSpec::with_cleanup_waiter`]); after the worker tasks have
-//! ended or been aborted the drain awaits every registered waiter up to
+//! ended or been aborted the drain awaits every registered waiter concurrently up to
 //! [`SUPERVISOR_CLEANUP_BUDGET`], so tracked drop cleanup that completes in time is finished
-//! before the supervisor returns while a wedged cleanup cannot hold shutdown open.
+//! before the supervisor returns while a wedged cleanup cannot hold shutdown open or starve
+//! another worker's cleanup.
 
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use nostream_core::lifecycle::{ShutdownState, resolve_drain_timeout};
 use tokio::task::{Id, JoinSet};
 
@@ -25,9 +27,10 @@ pub const DEFAULT_RESTART_DELAY: Duration = Duration::from_millis(10_000);
 /// How much longer than `WS_DRAIN_TIMEOUT_MS` the supervisor waits (`R5`).
 pub const SUPERVISOR_DRAIN_MARGIN: Duration = Duration::from_millis(5_000);
 
-/// How long the drain waits for tracked drop cleanup after the worker tasks have ended or
-/// been aborted. Cleanup that completes in time is awaited; a wedged cleanup (for example a
-/// stalled status write) cannot hold the supervisor past this budget.
+/// How long the drain waits concurrently for tracked drop cleanup after the worker tasks have
+/// ended or been aborted. Cleanup that completes in time is awaited; a wedged cleanup (for
+/// example a stalled status write) cannot hold the supervisor past this budget or starve
+/// another worker's cleanup.
 pub const SUPERVISOR_CLEANUP_BUDGET: Duration = Duration::from_secs(5);
 
 /// One worker run's future.
@@ -61,8 +64,8 @@ impl WorkerSpec {
         }
     }
 
-    /// Attaches a waiter the drain awaits (within its cleanup budget) once the worker tasks
-    /// have finished or been aborted.
+    /// Attaches a waiter the drain awaits concurrently (within its cleanup budget) once the
+    /// worker tasks have finished or been aborted.
     pub fn with_cleanup_waiter(mut self, cleanup: CleanupWaiter) -> Self {
         self.cleanup = Some(cleanup);
         self
@@ -217,18 +220,24 @@ impl Supervisor {
         }
 
         let cleanup_deadline = tokio::time::Instant::now() + self.cleanup_budget;
-        for spec in &self.specs {
-            if let Some(cleanup) = &spec.cleanup
-                && tokio::time::timeout_at(cleanup_deadline, cleanup())
-                    .await
-                    .is_err()
-            {
-                tracing::warn!(
-                    worker = spec.name,
-                    "cleanup did not finish within the cleanup budget"
-                );
-            }
-        }
+        let cleanups = self.specs.iter().filter_map(|spec| {
+            spec.cleanup.as_ref().map(|cleanup| {
+                let name = spec.name;
+                let cleanup = cleanup();
+                async move {
+                    if tokio::time::timeout_at(cleanup_deadline, cleanup)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!(
+                            worker = name,
+                            "cleanup did not finish within the cleanup budget"
+                        );
+                    }
+                }
+            })
+        });
+        join_all(cleanups).await;
 
         Ok(())
     }
