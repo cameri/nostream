@@ -76,7 +76,7 @@ red, in the same shape as a `build.md` row's `inversion:`.
 status reads `ported`, out of 25. Nothing else is aggregated — a percentage over `partial` rows
 would mix a missing branch with a missing feature.
 
-**Measured at `496c3a68` (the #1689 stacked branch head, based on `588e265b`): 17 of 25
+**Measured at `cbe12190` (the #1690 stacked branch head, based on `1d9ebae1`): 17 of 25
 `ported`, 7 `partial`, 1 `open`.** Every Rust citation above was checked to exist at that
 commit, including the NIP-77 read-budget and snapshot-revalidation tests added by #1689 and
 #1690; the one `open` row was read in the code rather than inferred from a missing file.
