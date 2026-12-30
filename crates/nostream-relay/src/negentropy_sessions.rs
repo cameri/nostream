@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use nostream_core::EventId;
 use nostream_core::filter::Filter;
 use nostream_core::messages::{NegErrMessage, RelayMessage};
 use nostream_core::negentropy::{Negentropy, NegentropyStorageVector, storage_from_items};
@@ -51,6 +52,31 @@ impl NegentropySession {
             negentropy,
             frame_size_limit,
         })
+    }
+
+    /// Whether the sealed snapshot has no candidate event ids.
+    pub(crate) fn snapshot_is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The candidate event ids in the sealed snapshot, for a visibility revalidation read.
+    pub(crate) fn snapshot_ids(&self) -> Vec<EventId> {
+        self.items.iter().map(|item| item.event_id).collect()
+    }
+
+    /// Keeps only snapshot items whose ids the store still reports as visible, rebuilding the
+    /// sealed set when deletion or moderation removed any (#1690).
+    pub(crate) fn retain_current_visibility(
+        &mut self,
+        live_ids: &HashSet<EventId>,
+    ) -> Result<(), RelayError> {
+        let before = self.items.len();
+        self.items.retain(|item| live_ids.contains(&item.event_id));
+        if self.items.len() != before {
+            self.negentropy = build_negentropy(&self.items, self.frame_size_limit)?;
+        }
+
+        Ok(())
     }
 
     /// Runs one reconciliation round, first dropping snapshot items whose expiry deadline is
@@ -108,6 +134,11 @@ impl NegentropyReservation {
         self.token
     }
 
+    /// The raw cancellation receiver for a shared bounded repository read.
+    pub(crate) fn cancellation(&mut self) -> &mut watch::Receiver<bool> {
+        &mut self.cancellation
+    }
+
     /// Resolves once a replacement, close, timeout or drain has cancelled this reservation.
     pub async fn cancelled(&mut self) {
         let _ = self.cancellation.wait_for(|cancelled| *cancelled).await;
@@ -135,8 +166,75 @@ struct Entry {
     /// Incremented on every activation/touch so a stale timer never closes a newer activity.
     activity: u64,
     timer: Option<AbortHandle>,
-    /// Signals an opening read that its reservation was closed, replaced or drained.
+    /// Signals an opening read or in-flight round that its session was closed, replaced or
+    /// drained.
     cancel: Option<watch::Sender<bool>>,
+    /// At most one `NEG-MSG` visibility refresh/reconciliation continuation may run per live
+    /// session at once (#1690 review).
+    round_active: bool,
+}
+
+/// Admission for one `NEG-MSG` round; dropping it releases the session's single round slot
+/// unless publication already released and disarmed it.
+#[derive(Debug)]
+pub struct NegentropyRound {
+    sessions: Arc<NegentropySessions>,
+    subscription_id: String,
+    token: NegentropySessionToken,
+    session: Arc<Mutex<NegentropySession>>,
+    cancellation: watch::Receiver<bool>,
+    /// Set while this guard still owns the session's `round_active` slot. Publication clears
+    /// the slot under the state lock and disarms the guard so a later drop cannot clear a newer
+    /// round's slot.
+    armed: bool,
+}
+
+impl NegentropyRound {
+    /// Ownership token of this session.
+    pub fn token(&self) -> NegentropySessionToken {
+        self.token
+    }
+
+    /// The live session to reconcile against.
+    pub fn session(&self) -> Arc<Mutex<NegentropySession>> {
+        Arc::clone(&self.session)
+    }
+
+    /// The cancellation receiver signalled when the session is closed, replaced or drained.
+    pub fn cancellation(&mut self) -> &mut watch::Receiver<bool> {
+        &mut self.cancellation
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for NegentropyRound {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+
+        let mut state = lock(&self.sessions.state);
+        if let Some(entry) = state.entries.get_mut(&self.subscription_id)
+            && entry.token == self.token
+            && entry.session.is_some()
+        {
+            entry.round_active = false;
+        }
+    }
+}
+
+/// Result of asking to start one `NEG-MSG` round on a session.
+#[derive(Debug)]
+pub enum RoundAdmission {
+    /// The caller owns the session's single in-flight round slot for this continuation.
+    Ready(NegentropyRound),
+    /// Another round is still refreshing/reconciling on this session.
+    Busy(NegentropySessionToken),
+    /// No live session exists for the id (or a pending reservation was closed).
+    Missing,
 }
 
 #[derive(Debug, Default)]
@@ -247,6 +345,7 @@ impl NegentropySessions {
                 activity: 0,
                 timer: None,
                 cancel: Some(cancel),
+                round_active: false,
             },
         );
         state.order.push(subscription_id.to_owned());
@@ -305,7 +404,6 @@ impl NegentropySessions {
         if let Some(timer) = entry.timer.take() {
             timer.abort();
         }
-        entry.cancel.take();
         entry.session = Some(Arc::new(Mutex::new(session)));
         entry.idle_timeout_ms = idle_timeout_ms;
         entry.activity = entry.activity.wrapping_add(1);
@@ -340,6 +438,42 @@ impl NegentropySessions {
         if !authorized() {
             return PublishOutcome::Unauthorized;
         }
+
+        if sink.send(reply) {
+            PublishOutcome::Published
+        } else {
+            PublishOutcome::Refused
+        }
+    }
+
+    /// Publishes a `NEG-MSG` reply and clears this round's admission slot atomically under the
+    /// session-state lock, before the reply can be observed by the connection loop. The round
+    /// guard is disarmed so its later drop cannot clear a newer round's slot.
+    pub fn publish_round_if_current(
+        &self,
+        round: &mut NegentropyRound,
+        sink: &FrameSink,
+        reply: &RelayMessage,
+        authorized: impl FnOnce() -> bool,
+    ) -> PublishOutcome {
+        let mut state = lock(&self.state);
+        let current = state
+            .entries
+            .get(&round.subscription_id)
+            .is_some_and(|entry| entry.token == round.token && entry.session.is_some());
+        if !current {
+            return PublishOutcome::NotCurrent;
+        }
+        if !authorized() {
+            return PublishOutcome::Unauthorized;
+        }
+        if let Some(entry) = state.entries.get_mut(&round.subscription_id)
+            && entry.token == round.token
+            && entry.session.is_some()
+        {
+            entry.round_active = false;
+        }
+        round.disarm();
 
         if sink.send(reply) {
             PublishOutcome::Published
@@ -390,15 +524,13 @@ impl NegentropySessions {
         sink.send(reply);
     }
 
-    /// The live session for `subscription_id`, restarting its idle timer.
+    /// Admits at most one `NEG-MSG` round per live session and restarts the idle timer.
     ///
     /// A pending reservation has no live session: `NEG-MSG` closes that reservation and
-    /// returns `None`, so the in-flight `NEG-OPEN` read cannot activate it afterwards.
-    pub fn touch(
-        self: &Arc<Self>,
-        subscription_id: &str,
-    ) -> Option<(Arc<Mutex<NegentropySession>>, NegentropySessionToken)> {
-        let (session, token, activity, timeout) = {
+    /// returns [`RoundAdmission::Missing`], so the in-flight `NEG-OPEN` read cannot activate it
+    /// afterwards. A live session with an in-flight round returns [`RoundAdmission::Busy`].
+    pub fn begin_round(self: &Arc<Self>, subscription_id: &str) -> RoundAdmission {
+        let (session, token, cancellation, activity, timeout) = {
             let mut state = lock(&self.state);
             let pending = state
                 .entries
@@ -410,24 +542,35 @@ impl NegentropySessions {
                 {
                     timer.abort();
                 }
-                return None;
+                return RoundAdmission::Missing;
             }
 
-            let session = Arc::clone(
-                state
-                    .entries
-                    .get(subscription_id)
-                    .and_then(|entry| entry.session.as_ref())?,
-            );
-            let entry = state.entries.get_mut(subscription_id)?;
+            let Some(entry) = state.entries.get(subscription_id) else {
+                return RoundAdmission::Missing;
+            };
             let token = entry.token;
+            if entry.round_active {
+                return RoundAdmission::Busy(token);
+            }
+            let session = match entry.session.as_ref() {
+                Some(session) => Arc::clone(session),
+                None => return RoundAdmission::Missing,
+            };
+            let cancellation = match entry.cancel.as_ref() {
+                Some(cancel) => cancel.subscribe(),
+                None => return RoundAdmission::Missing,
+            };
+            let Some(entry) = state.entries.get_mut(subscription_id) else {
+                return RoundAdmission::Missing;
+            };
+            entry.round_active = true;
             entry.activity = entry.activity.wrapping_add(1);
             let activity = entry.activity;
             let timeout = entry.idle_timeout_ms;
             if let Some(timer) = entry.timer.take() {
                 timer.abort();
             }
-            (session, token, activity, timeout)
+            (session, token, cancellation, activity, timeout)
         };
 
         if let Some(timer) = self.start_timer(subscription_id, token, activity, timeout) {
@@ -446,7 +589,14 @@ impl NegentropySessions {
             }
         }
 
-        Some((session, token))
+        RoundAdmission::Ready(NegentropyRound {
+            sessions: Arc::clone(self),
+            subscription_id: subscription_id.to_owned(),
+            token,
+            session,
+            cancellation,
+            armed: true,
+        })
     }
 
     /// Closes `subscription_id`, if present.
@@ -595,7 +745,10 @@ mod tests {
         let (sink, mut frames) = FrameSink::channel(4096, None);
         let token = sessions.reserve("sync1", 3).expect("reservation");
 
-        assert!(sessions.touch("sync1").is_none());
+        assert!(matches!(
+            sessions.begin_round("sync1"),
+            RoundAdmission::Missing
+        ));
         assert!(!sessions.is_current("sync1", token));
         assert_eq!(
             sessions.activate_and_publish(
@@ -616,6 +769,43 @@ mod tests {
     }
 
     #[test]
+    fn publishing_a_round_releases_its_slot_before_the_old_guard_drops() {
+        let sessions = Arc::new(NegentropySessions::new());
+        let (sink, mut frames) = FrameSink::channel(4096, None);
+        let token = sessions.reserve("sync1", 3).expect("reservation");
+        assert_eq!(
+            sessions.activate_and_publish(
+                "sync1",
+                token,
+                session(),
+                60_000,
+                &sink,
+                &neg_err("opened"),
+                || true,
+            ),
+            PublishOutcome::Published
+        );
+        assert!(frames.try_recv().is_ok(), "the opening reply was queued");
+
+        let RoundAdmission::Ready(mut first) = sessions.begin_round("sync1") else {
+            unreachable!("the idle session admits a round");
+        };
+        assert_eq!(
+            sessions.publish_round_if_current(&mut first, &sink, &neg_err("round"), || true),
+            PublishOutcome::Published
+        );
+        let RoundAdmission::Ready(second) = sessions.begin_round("sync1") else {
+            unreachable!("the published round freed its slot");
+        };
+        drop(first);
+        assert!(matches!(
+            sessions.begin_round("sync1"),
+            RoundAdmission::Busy(_)
+        ));
+        drop(second);
+    }
+
+    #[test]
     fn an_unauthorized_publication_callback_sends_nothing() {
         let sessions = Arc::new(NegentropySessions::new());
         let (sink, mut frames) = FrameSink::channel(4096, None);
@@ -627,7 +817,10 @@ mod tests {
                 .activate_and_publish("sync1", token, session(), 60_000, &sink, &reply, || false,),
             PublishOutcome::Unauthorized
         );
-        assert!(sessions.touch("sync1").is_none());
+        assert!(matches!(
+            sessions.begin_round("sync1"),
+            RoundAdmission::Missing
+        ));
         assert!(
             frames.try_recv().is_err(),
             "the refused reply was not queued"

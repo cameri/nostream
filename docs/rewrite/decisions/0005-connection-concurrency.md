@@ -256,8 +256,8 @@ parity deviations are recorded here for Gate 2:
   serialize them. The sink's refusal result is reported as `PublishOutcome::Refused` instead of
   `Published`, but handlers do not send a different frame for that case.
 
-Snapshot staleness after a later deletion or moderation action is tracked separately; this
-amendment covers the concurrency, pending-reservation and NIP-40 expiry differences above.
+Snapshot staleness after a later deletion or moderation action is addressed by #1690 below;
+this amendment covers the concurrency, pending-reservation and NIP-40 expiry differences above.
 
 ## Amended by #1689 — NIP-77 reconciliation read budget
 
@@ -269,13 +269,18 @@ sessions.
 
 The port adds a process-wide `ReconciliationBudget` to `Relay` and carries it on every
 `HandlerContext`. The relay's `RelayConfig` carries the port-only bounds — `2` concurrent
-opening reads by default, leaving one of PostgreSQL's default three reader connections for
-ordinary reads, and a `30_000 ms` deadline covering both the permit wait and the database read
-— and `nostreamd` reads optional `NIP77_MAX_CONCURRENT_READS` and
+reconciliation reads by default, leaving one of PostgreSQL's default three primary connections
+for writes, and a `30_000 ms` deadline covering both the permit wait and the database read —
+and `nostreamd` reads optional `NIP77_MAX_CONCURRENT_READS` and
 `NIP77_MAX_READ_DURATION_MS` environment overrides at its composition boundary. They are not
 keys in the shared settings document: a rollback to a binary whose schema predates them would
 otherwise reject the saved settings and substitute defaults, and the TypeScript settings writer
-does not validate them (#1689 review). A waiting request answers
+does not validate them (#1689 review). Because #1690 routes NIP-77 reads to PostgreSQL's
+primary pool, `Relay::new` also caps the effective read budget at one below the primary pool's
+configured connection count, leaving one connection for event and moderation writes; an
+override above that headroom is clamped with a warning, and a single-connection primary pool
+admits no concurrent reconciliation reads: NIP-11 then omits NIP-77, and `NEG-OPEN` is refused
+immediately instead of waiting for the read deadline. A waiting request answers
 `blocked: too many reconciliation reads in progress`; a request whose database work passes the
 deadline answers `error: reconciliation read timed out`. The opening read holds its permit until
 the backend's connection cleanup settles: PostgreSQL acquires a pooled connection explicitly,
@@ -285,3 +290,31 @@ socket-aborted read cancels its repository stream and hands the permit to a clea
 awaits that settlement without delaying the client's timeout frame. These are port-only
 protections and failure strings: the capture has no aggregate read budget, no opening-read
 deadline and no pending-reservation cancellation.
+
+## Amended by #1690 — NIP-77 snapshot visibility revalidation
+
+The capture's `NEG-MSG` handler uses the sealed snapshot opened at `NEG-OPEN` without
+rechecking soft deletion or NIP-56 moderation. Rust now performs a bounded, budgeted
+**candidate-membership check** for the sealed snapshot's IDs before every `NEG-MSG`: the storage
+layer applies the same filter, liveness and moderation predicates to those candidate IDs only
+(PostgreSQL binds the ID list in SQL; LMDB checks each candidate through its matcher). It does
+not reload the whole filter set, so new matching events arriving after opening — even with
+timestamps older than the snapshot — cannot displace or drop a still-visible snapshot ID. Both
+the NIP-77 opening read and the visibility check use PostgreSQL's primary/master pool on this
+port, never a configured read replica, because deletion and actionable-moderation commits land
+on the primary and replica lag must not preserve a stale ID in a reply. The session keeps the
+visible candidates and rebuilds its sealed set when deletion, moderation or expiry removed any
+item. This adds a second port-only deviation for Gate 2: the check is asynchronous, so
+`neg_msg` admits at most one in-flight round per session (an overlapping `NEG-MSG` is rejected
+with `blocked: a reconciliation round is already in progress` and closes the session), touches
+the session, restarts its idle timer and performs its synchronous authorization check in the
+connection-loop prefix, then runs the visibility refresh and reconciliation as a continuation.
+The candidate IDs are copied from the session only after that round acquires a read permit, so
+waiting rounds do not each retain a duplicate candidate vector while the shared budget is
+saturated. The round slot is released under the session-state lock before a successful reply is
+queued (and the old guard disarmed), or by the guard when the continuation exits or is
+cancelled, so a client that sends its next `NEG-MSG` as soon as it reads the reply cannot race
+the previous continuation's cleanup into a false overlap rejection. Session removal, close,
+replacement, timeout and drain cancel the read through the session's cancellation channel. If the refresh cannot complete (budget saturation, read timeout, storage
+error), the session fails closed with a terminal `NEG-ERR` instead of using the stale snapshot;
+new events added after opening do not join the existing snapshot.

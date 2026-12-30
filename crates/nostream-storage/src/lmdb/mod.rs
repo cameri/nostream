@@ -45,8 +45,9 @@ use crate::repositories::{
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
     OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
-    PeeringSettlementOutcome, QueryStream, ReconciliationItem, Report, ReportRepository,
-    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    PeeringSettlementOutcome, QueryStream, ReconciliationItem, ReconciliationRead, Report,
+    ReportRepository, ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch,
+    UserRepository,
 };
 
 /// The fixed map size every environment is opened with: `Env::resize` is `unsafe` and this
@@ -711,6 +712,45 @@ impl EventRepository for LmdbBackend {
                     now,
                 )?);
             Ok(stream)
+        })
+    }
+
+    fn open_reconciliation_revalidation<'a>(
+        &'a self,
+        filter: &'a Filter,
+        candidates: &'a [EventId],
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            if candidates.is_empty() {
+                return Ok(ReconciliationRead {
+                    stream: Box::pin(futures_util::stream::empty()),
+                    cancel: Box::new(|| {}),
+                    settled: Box::pin(std::future::ready(())),
+                });
+            }
+
+            let filter = filter.clone();
+            let candidates = candidates.to_vec();
+            let gates = self.gates();
+            let now = self.now_secs();
+            let items = self
+                .read(move |txn, databases| {
+                    events::revalidate_reconciliation_items(
+                        txn,
+                        databases,
+                        &filter,
+                        &gates,
+                        now,
+                        &candidates,
+                    )
+                })
+                .await?;
+
+            Ok(ReconciliationRead {
+                stream: Box::pin(futures_util::stream::iter(items.into_iter().map(Ok))),
+                cancel: Box::new(|| {}),
+                settled: Box::pin(std::future::ready(())),
+            })
         })
     }
 

@@ -55,6 +55,10 @@ impl EventRepository for PostgresBackend {
         })
     }
 
+    fn primary_pool_capacity(&self) -> Option<u32> {
+        Some(self.master.options().get_max_connections())
+    }
+
     fn find_reconciliation_items<'a>(
         &'a self,
         filter: &'a Filter,
@@ -72,12 +76,34 @@ impl EventRepository for PostgresBackend {
     ) -> StorageFuture<'a, ReconciliationRead<'a>> {
         Box::pin(async move {
             let gates = self.gates();
+            // NIP-77 exposes event ids, and deletion/moderation commits land on the primary.
+            // Replica lag must not let a stale read state or a stale snapshot survive (#1690).
             events::open_reconciliation_read(
-                &self.reader,
+                &self.master,
                 filter,
                 max_items,
                 &gates,
                 self.now_secs(),
+            )
+            .await
+        })
+    }
+
+    fn open_reconciliation_revalidation<'a>(
+        &'a self,
+        filter: &'a Filter,
+        candidates: &'a [EventId],
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            let gates = self.gates();
+            // Authoritative visibility check: use the primary that accepted the deletion or
+            // moderation write, never a potentially lagging read replica (#1690).
+            events::open_reconciliation_revalidation(
+                &self.master,
+                filter,
+                &gates,
+                self.now_secs(),
+                candidates,
             )
             .await
         })

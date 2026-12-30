@@ -161,6 +161,26 @@ pub fn document(
     version: &str,
     relay_pubkey: Option<Pubkey>,
 ) -> RelayInformationDocument {
+    document_with_nip77_available(
+        settings,
+        version,
+        relay_pubkey,
+        crate::nip77::is_nip77_active(settings),
+    )
+}
+
+/// The document with the runtime NIP-77 availability supplied by its caller.
+///
+/// NIP-77 is enabled by settings only when PostgreSQL is the event store, but the relay can
+/// also have no primary read capacity (for example `DB_MAX_POOL_SIZE=1`, where one connection
+/// is reserved for writes). The daemon passes that effective availability here so NIP-11 does
+/// not advertise sync support the handlers cannot serve.
+pub fn document_with_nip77_available(
+    settings: &Settings,
+    version: &str,
+    relay_pubkey: Option<Pubkey>,
+    nip77_available: bool,
+) -> RelayInformationDocument {
     let info = &settings.info;
 
     RelayInformationDocument {
@@ -171,7 +191,7 @@ pub fn document(
         pubkey: hex_or_written(&info.pubkey),
         self_: relay_pubkey.map(|pubkey| pubkey.to_string()),
         contact: info.contact.clone(),
-        supported_nips: supported_nips(settings),
+        supported_nips: supported_nips(settings, nip77_available),
         software: env!("CARGO_PKG_REPOSITORY").to_owned(),
         version: version.to_owned(),
         terms_of_service: info.terms_of_service.clone(),
@@ -350,20 +370,21 @@ fn hex_or_written(value: &str) -> String {
 }
 
 /// `SUPPORTED_NIPS` in its own order, minus what does not run: 43 without NIP-43 enabled,
-/// 50 without NIP-50 enabled, and 77 unless NIP-77 is active (enabled over PostgreSQL).
-fn supported_nips(settings: &Settings) -> Vec<u16> {
+/// 50 without NIP-50 enabled, and 77 unless NIP-77 is active and has primary read capacity.
+fn supported_nips(settings: &Settings, nip77_available: bool) -> Vec<u16> {
     let nip43 = settings.nip43.as_ref().is_some_and(|nip43| nip43.enabled);
     let nip50 = settings
         .nip50
         .as_ref()
         .and_then(|nip50| nip50.enabled)
         .unwrap_or(false);
-    let nip77 = crate::nip77::is_nip77_active(settings);
 
     SUPPORTED_NIPS
         .iter()
         .copied()
-        .filter(|nip| (*nip != 43 || nip43) && (*nip != 50 || nip50) && (*nip != 77 || nip77))
+        .filter(|nip| {
+            (*nip != 43 || nip43) && (*nip != 50 || nip50) && (*nip != 77 || nip77_available)
+        })
         .collect()
 }
 
