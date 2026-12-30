@@ -503,16 +503,20 @@ async fn a_client_that_never_pongs_is_closed_without_a_close_frame() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_client_that_answers_every_ping_survives() {
-    // The interval bounds behaviour, not the host: the relay closes only when a tick fires with
-    // `alive` false (`relay.rs`'s liveness arm), so a client that answers every ping survives at
-    // any cadence — the interval only sets the scheduling slack between the protocol layer's
-    // automatic pong and the next tick. 250 ms is 12.5× the 20 ms window this test measured
-    // failing 5/5 under load (#1382), and half the suite's generous envelope (500 ms at the
-    // never-pongs test below), so a runner that starves the client for two full intervals
-    // already fails the suite's other timing conventions rather than this one.
-    let interval = Duration::from_millis(250);
+    // A blocking task prevents Tokio from auto-advancing past pending loopback I/O.
+    // Its real-time deadline also bounds the test if a ping or pong never arrives.
+    let (_done, wait) = std::sync::mpsc::channel::<()>();
+    let watchdog = tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(5)));
+    tokio::select! {
+        () = check_ping_rounds() => {}
+        _ = watchdog => panic!("timed out waiting for the ping rounds to complete"),
+    }
+}
+
+async fn check_ping_rounds() {
+    let interval = Duration::from_millis(20);
     let server = Server::start_with(
         Fixture::new(settings()),
         relay_keys(),
@@ -521,20 +525,21 @@ async fn a_client_that_answers_every_ping_survives() {
     .await;
 
     let (mut client, _challenge) = server.connect().await;
-    let mut pings = 0;
+    let connection = server.connections().pop().expect("connected client");
 
-    // Each read answers the server's ping at the protocol layer, which is what keeps the
-    // connection alive; ten intervals must pass without a close.
-    for _ in 0..10 {
-        match client.next_message().await {
-            Some(Message::Ping(_)) => pings += 1,
-            Some(Message::Close(frame)) => panic!("closed early: {frame:?}"),
-            Some(Message::Text(text)) => assert!(text.contains("AUTH")),
-            other => panic!("unexpected frame: {other:?}"),
-        }
+    for round in 1..=10 {
+        tokio::time::advance(interval).await;
+        let message = client.next_message().await;
+        assert!(
+            matches!(message, Some(Message::Ping(_))),
+            "expected a ping in round {round}, got {message:?}"
+        );
+
+        // Tungstenite queues its automatic pong on read. Flushing it alone does not
+        // guarantee the relay has handled it before the next liveness tick (#1225).
+        client.stream().flush().await.expect("flush automatic pong");
+        connection.wait_for_pong().await;
     }
-
-    assert_eq!(pings, 10);
 
     client.send(r#"["REQ","still-here",{"kinds":[1]}]"#).await;
     assert_eq!(client.expect_frame().await, r#"["EOSE","still-here"]"#);

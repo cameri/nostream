@@ -39,6 +39,8 @@ pub struct Subscription {
 pub struct Connection {
     /// `<addr>` in every rate-limit bucket key (`A11`: the TCP peer).
     pub remote_address: String,
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) pong_received: tokio::sync::Notify,
     subscriptions: Mutex<HashMap<String, Subscription>>,
     session: Mutex<Nip42Session>,
     /// The configured peering peer proven by AUTH on this socket, if any.
@@ -135,6 +137,8 @@ impl Connection {
     pub fn new(remote_address: String, session: Nip42Session, metrics: Arc<RelayMetrics>) -> Self {
         Self {
             remote_address,
+            #[cfg(any(test, feature = "testing"))]
+            pong_received: tokio::sync::Notify::new(),
             subscriptions: Mutex::new(HashMap::new()),
             session: Mutex::new(session),
             peer_pubkey: Mutex::new(None),
@@ -142,6 +146,13 @@ impl Connection {
             in_flight: Mutex::new(InFlightReads::default()),
             metrics,
         }
+    }
+
+    /// Waits for this socket to process a pong. The test drives one ping at a time,
+    /// so a single stored notification covers a pong that arrived before the wait.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn wait_for_pong(&self) {
+        self.pong_received.notified().await;
     }
 
     /// Registers or replaces one subscription (`onSubscribed`).

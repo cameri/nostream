@@ -651,8 +651,11 @@ impl Relay {
                                     break;
                                 }
                             }
-                            transport::Inbound::Binary | transport::Inbound::Pong => {
+                            transport::Inbound::Binary => alive = true,
+                            transport::Inbound::Pong => {
                                 alive = true;
+                                #[cfg(any(test, feature = "testing"))]
+                                connection.pong_received.notify_one();
                             }
                             transport::Inbound::Close | transport::Inbound::Other => break,
                         },
