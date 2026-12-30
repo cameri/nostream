@@ -184,11 +184,36 @@ pub(crate) fn find_reconciliation_items(
     gates: &Gates,
     now: i64,
 ) -> Result<EventQuery, StorageError> {
+    find_reconciliation_items_with_limit(filter, gates, now, None)
+}
+
+/// Composes a reconciliation query with the NIP-77 opening read's row cap applied in SQL, so
+/// the server stops producing after `max_items` and the read can settle promptly (#1689).
+pub(crate) fn find_reconciliation_items_limited(
+    filter: &Filter,
+    gates: &Gates,
+    now: i64,
+    max_items: u64,
+) -> Result<EventQuery, StorageError> {
+    find_reconciliation_items_with_limit(filter, gates, now, Some(max_items))
+}
+
+fn find_reconciliation_items_with_limit(
+    filter: &Filter,
+    gates: &Gates,
+    now: i64,
+    max_items: Option<u64>,
+) -> Result<EventQuery, StorageError> {
     let mut builder = Builder::default();
     builder.push("SELECT events.event_created_at, events.event_id, events.expires_at FROM events WHERE 1 = 1");
     push_conditions(&mut builder, filter, gates)?;
     push_live_only(&mut builder, now);
     builder.push(" ORDER BY event_created_at ASC, event_id ASC");
+
+    if let Some(max_items) = max_items {
+        let slot = builder.arg(Arg::BigInt(i64::try_from(max_items).unwrap_or(i64::MAX)));
+        builder.push(&format!(" LIMIT {slot}"));
+    }
 
     Ok(builder.finish())
 }
@@ -856,6 +881,15 @@ plainto_tsquery('simple'::regconfig, $2)"
         assert!(!text.contains("LIMIT"));
         assert!(text.contains("events.deleted_at IS NULL"));
         assert!(text.contains("ORDER BY event_created_at ASC, event_id ASC"));
+    }
+
+    #[test]
+    fn a_bounded_reconciliation_applies_the_nip77_row_cap() {
+        let query =
+            find_reconciliation_items_limited(&filter(), &gates(false, false), 42, 101).unwrap();
+        let text = sql(&query);
+        assert!(text.ends_with(" LIMIT $2"), "{text}");
+        assert_eq!(query.args.items, vec![Arg::BigInt(42), Arg::BigInt(101)]);
     }
 
     #[test]

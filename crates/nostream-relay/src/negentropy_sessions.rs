@@ -20,6 +20,7 @@ use nostream_core::filter::Filter;
 use nostream_core::messages::{NegErrMessage, RelayMessage};
 use nostream_core::negentropy::{Negentropy, NegentropyStorageVector, storage_from_items};
 use nostream_storage::repositories::ReconciliationItem;
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 use crate::error::RelayError;
@@ -90,6 +91,29 @@ fn build_negentropy(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NegentropySessionToken(u64);
 
+/// A pending `NEG-OPEN` claim returned by [`NegentropySessions::reserve_with_cancellation`].
+///
+/// Every close, replacement, timeout or drain that removes the entry signals
+/// [`cancelled`](Self::cancelled), so the opening worker can drop its repository stream and
+/// release the shared read budget before the database read finishes on its own.
+#[derive(Debug)]
+pub struct NegentropyReservation {
+    token: NegentropySessionToken,
+    cancellation: watch::Receiver<bool>,
+}
+
+impl NegentropyReservation {
+    /// The ownership token to pass to `is_current` / `activate_and_publish` / `fail_if_current`.
+    pub fn token(&self) -> NegentropySessionToken {
+        self.token
+    }
+
+    /// Resolves once a replacement, close, timeout or drain has cancelled this reservation.
+    pub async fn cancelled(&mut self) {
+        let _ = self.cancellation.wait_for(|cancelled| *cancelled).await;
+    }
+}
+
 /// The result of attempting to publish a session reply under the ownership lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishOutcome {
@@ -111,6 +135,8 @@ struct Entry {
     /// Incremented on every activation/touch so a stale timer never closes a newer activity.
     activity: u64,
     timer: Option<AbortHandle>,
+    /// Signals an opening read that its reservation was closed, replaced or drained.
+    cancel: Option<watch::Sender<bool>>,
 }
 
 #[derive(Debug, Default)]
@@ -128,7 +154,11 @@ fn remove_entry(state: &mut State, subscription_id: &str) -> Option<Entry> {
         state.order.remove(position);
     }
 
-    state.entries.remove(subscription_id)
+    let entry = state.entries.remove(subscription_id)?;
+    if let Some(cancel) = &entry.cancel {
+        let _ = cancel.send(true);
+    }
+    Some(entry)
 }
 
 /// The NIP-77 sessions of one connection.
@@ -171,6 +201,28 @@ impl NegentropySessions {
     /// Opening an id that is already open closes the old session first. Returns `None` when
     /// the connection already holds `max_limit` entries or `max_limit` event reads in flight.
     pub fn reserve(&self, subscription_id: &str, max_limit: u64) -> Option<NegentropySessionToken> {
+        self.claim(subscription_id, max_limit)
+            .map(|(token, _)| token)
+    }
+
+    /// Claims `subscription_id` and returns the handle an opening read awaits for cancellation.
+    pub fn reserve_with_cancellation(
+        &self,
+        subscription_id: &str,
+        max_limit: u64,
+    ) -> Option<NegentropyReservation> {
+        self.claim(subscription_id, max_limit)
+            .map(|(token, cancellation)| NegentropyReservation {
+                token,
+                cancellation,
+            })
+    }
+
+    fn claim(
+        &self,
+        subscription_id: &str,
+        max_limit: u64,
+    ) -> Option<(NegentropySessionToken, watch::Receiver<bool>)> {
         let mut state = lock(&self.state);
 
         if let Some(entry) = remove_entry(&mut state, subscription_id)
@@ -185,6 +237,7 @@ impl NegentropySessions {
         }
 
         let token = NegentropySessionToken(self.next_token.fetch_add(1, Ordering::SeqCst));
+        let (cancel, cancellation) = watch::channel(false);
         state.entries.insert(
             subscription_id.to_owned(),
             Entry {
@@ -193,12 +246,13 @@ impl NegentropySessions {
                 idle_timeout_ms: 0,
                 activity: 0,
                 timer: None,
+                cancel: Some(cancel),
             },
         );
         state.order.push(subscription_id.to_owned());
         state.pending_reads.insert(token);
 
-        Some(token)
+        Some((token, cancellation))
     }
 
     /// Marks an event read as finished, freeing its reservation slot.
@@ -251,6 +305,7 @@ impl NegentropySessions {
         if let Some(timer) = entry.timer.take() {
             timer.abort();
         }
+        entry.cancel.take();
         entry.session = Some(Arc::new(Mutex::new(session)));
         entry.idle_timeout_ms = idle_timeout_ms;
         entry.activity = entry.activity.wrapping_add(1);
@@ -415,6 +470,9 @@ impl NegentropySessions {
             state.entries.drain().map(|(_, entry)| entry).collect()
         };
         for entry in entries {
+            if let Some(cancel) = entry.cancel {
+                let _ = cancel.send(true);
+            }
             if let Some(timer) = entry.timer {
                 timer.abort();
             }
@@ -655,6 +713,28 @@ mod tests {
             PublishOutcome::Published
         );
         assert_eq!(sessions.get_session_ids(), vec!["a", "m", "z", "b"]);
+    }
+
+    #[tokio::test]
+    async fn closing_or_replacing_a_pending_reservation_cancels_its_worker() {
+        let sessions = Arc::new(NegentropySessions::new());
+        let mut replaced = sessions
+            .reserve_with_cancellation("sync1", 3)
+            .expect("first reservation");
+        let _replacement = sessions
+            .reserve_with_cancellation("sync1", 3)
+            .expect("replacement reservation");
+        tokio::time::timeout(Duration::from_millis(50), replaced.cancelled())
+            .await
+            .expect("replacement cancels the old worker");
+
+        let mut closed = sessions
+            .reserve_with_cancellation("sync2", 3)
+            .expect("second reservation");
+        assert!(sessions.close("sync2"));
+        tokio::time::timeout(Duration::from_millis(50), closed.cancelled())
+            .await
+            .expect("close cancels the pending worker");
     }
 
     #[test]

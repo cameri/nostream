@@ -16,8 +16,9 @@ use crate::repositories::{
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
     OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
-    PeeringSettlementOutcome, QueryStream, ReconciliationItem, Report, ReportRepository,
-    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    PeeringSettlementOutcome, QueryStream, ReconciliationItem, ReconciliationRead, Report,
+    ReportRepository, ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch,
+    UserRepository,
 };
 
 impl EventRepository for PostgresBackend {
@@ -61,6 +62,24 @@ impl EventRepository for PostgresBackend {
         Box::pin(async move {
             let gates = self.gates();
             events::find_reconciliation_items(&self.reader, filter, &gates, self.now_secs())
+        })
+    }
+
+    fn open_reconciliation_read<'a>(
+        &'a self,
+        filter: &'a Filter,
+        max_items: u64,
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            let gates = self.gates();
+            events::open_reconciliation_read(
+                &self.reader,
+                filter,
+                max_items,
+                &gates,
+                self.now_secs(),
+            )
+            .await
         })
     }
 

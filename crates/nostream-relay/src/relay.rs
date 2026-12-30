@@ -42,6 +42,9 @@ use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
 use crate::limits::{MessageClass, RateLimits};
 use crate::metrics::RelayMetrics;
+use crate::reconciliation_budget::{
+    DEFAULT_MAX_CONCURRENT_READS, DEFAULT_MAX_READ_DURATION, ReconciliationBudget,
+};
 use crate::sink::{FrameBudget, FrameSink, Refusal};
 use crate::transport;
 
@@ -77,6 +80,12 @@ pub struct RelayConfig {
     /// either: its connection limits are rates, not counts (`src/@types/settings.ts:163-167`;
     /// ADR 0008).
     pub max_connections_per_ip: usize,
+    /// The relay-wide concurrent opening NIP-77 reconciliation reads (#1689). Defaults to 2,
+    /// leaving one of PostgreSQL's default three reader connections for `REQ` and `COUNT`.
+    pub nip77_max_concurrent_reads: usize,
+    /// The lifetime bound of one opening NIP-77 read, including waiting for a read permit
+    /// (#1689). Defaults to 30 seconds.
+    pub nip77_max_read_duration: Duration,
 }
 
 impl Default for RelayConfig {
@@ -110,6 +119,8 @@ impl Default for RelayConfig {
             // `min(budget, addresses × cap × frame_queue_bytes)` — the cap alone cannot be
             // read as the memory ceiling (ADR 0008).
             max_connections_per_ip: 64,
+            nip77_max_concurrent_reads: DEFAULT_MAX_CONCURRENT_READS,
+            nip77_max_read_duration: DEFAULT_MAX_READ_DURATION,
         }
     }
 }
@@ -163,6 +174,7 @@ pub struct Relay {
     hub: broadcast::Sender<Arc<PublishedEvent>>,
     pow: Arc<Mutex<AdaptivePowState>>,
     frame_budget: Arc<FrameBudget>,
+    reconciliation_budget: Arc<ReconciliationBudget>,
     connection_cap: Arc<ConnectionCap>,
     connections: Mutex<HashMap<usize, Arc<Connection>>>,
     metrics: Arc<RelayMetrics>,
@@ -232,6 +244,10 @@ impl Relay {
         let (hub, _receiver) = broadcast::channel(1024);
         let frame_budget = Arc::new(FrameBudget::new(config.frame_memory_budget_bytes));
         let connection_cap = Arc::new(ConnectionCap::new(config.max_connections_per_ip));
+        let reconciliation_budget = Arc::new(ReconciliationBudget::new(
+            config.nip77_max_concurrent_reads,
+            config.nip77_max_read_duration,
+        ));
 
         Arc::new(Self {
             limits: Arc::new(RateLimits::new(&settings, Arc::clone(&clock))),
@@ -247,6 +263,7 @@ impl Relay {
             hub,
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
             frame_budget,
+            reconciliation_budget,
             connection_cap,
             connections: Mutex::new(HashMap::new()),
             metrics: Arc::new(RelayMetrics::default()),
@@ -279,6 +296,11 @@ impl Relay {
     /// The live-connection cap per source address, and its refusal counter.
     pub fn connection_cap(&self) -> &Arc<ConnectionCap> {
         &self.connection_cap
+    }
+
+    /// The process-wide NIP-77 reconciliation read budget (#1689).
+    pub fn reconciliation_budget(&self) -> &Arc<ReconciliationBudget> {
+        &self.reconciliation_budget
     }
 
     /// The per-socket state of every live connection. The socket tests read it to observe a
@@ -328,6 +350,7 @@ impl Relay {
             Arc::clone(&self.wot),
             Arc::clone(&self.limits),
             Arc::clone(&self.hidden),
+            Arc::clone(&self.reconciliation_budget),
             Arc::clone(&self.keys),
             self.author_locks.clone(),
             self.membership_cache.clone(),

@@ -39,6 +39,22 @@ pub type StorageFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StorageErr
 /// would materialise a 10M-row NIP-77 reconciliation.
 pub type QueryStream<'a, T> = Pin<Box<dyn Stream<Item = Result<T, StorageError>> + Send + 'a>>;
 
+/// One bounded NIP-77 reconciliation read plus the handles that keep its repository
+/// connection accounted until cleanup finishes (#1689).
+///
+/// A backend that holds a pooled connection (Postgres) overrides
+/// [`EventRepository::open_reconciliation_read`] so dropping/cancelling the stream cannot
+/// strand a query outside the relay's read budget. The default implementation has no
+/// connection to settle and wraps [`EventRepository::find_reconciliation_items`].
+pub struct ReconciliationRead<'a> {
+    /// The matching items, bounded by the requested limit where the backend supports it.
+    pub stream: QueryStream<'a, ReconciliationItem>,
+    /// Signals the backend read to stop and discard its database work.
+    pub cancel: Box<dyn FnOnce() + Send + 'static>,
+    /// Resolves only after the backend connection has finished cleanup and can be reused.
+    pub settled: Pin<Box<dyn Future<Output = ()> + Send + 'static>>,
+}
+
 /// The rows a retention pass deleted, expired and kept (`src/@types/repositories.ts`
 /// `EventPurgeCounts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -755,6 +771,29 @@ pub trait EventRepository: Send + Sync {
         &'a self,
         filter: &'a nostream_core::Filter,
     ) -> StorageFuture<'a, QueryStream<'a, ReconciliationItem>>;
+
+    /// Opens a bounded NIP-77 reconciliation read whose database connection stays accounted
+    /// until [`ReconciliationRead::settled`] resolves (#1689).
+    ///
+    /// Backends that hold a pooled connection override this to cap the rows at the SQL layer
+    /// and to finish connection cleanup explicitly on completion or cancellation. The default
+    /// wraps [`find_reconciliation_items`](Self::find_reconciliation_items) for in-process
+    /// stores whose dropped stream has no external resource to settle.
+    fn open_reconciliation_read<'a>(
+        &'a self,
+        filter: &'a nostream_core::Filter,
+        _max_items: u64,
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            let stream = self.find_reconciliation_items(filter).await?;
+
+            Ok(ReconciliationRead {
+                stream,
+                cancel: Box::new(|| {}),
+                settled: Box::pin(std::future::ready(())),
+            })
+        })
+    }
 
     /// Loads one row by exact id **without the NIP-56 gate**, deleted or not, hidden or not.
     ///

@@ -258,3 +258,30 @@ parity deviations are recorded here for Gate 2:
 
 Snapshot staleness after a later deletion or moderation action is tracked separately; this
 amendment covers the concurrency, pending-reservation and NIP-40 expiry differences above.
+
+## Amended by #1689 — NIP-77 reconciliation read budget
+
+The capture caps NIP-77 reads per socket (`nip77.maxSessionsPerConnection`) and rows per
+session (`maxEventsPerSession`), but every socket's opening read still runs on the PostgreSQL
+reader pool shared with `REQ` and `COUNT`. It also starts its idle timer only after activation,
+so a pending read or a saturated reader pool can hold relay work independently of live
+sessions.
+
+The port adds a process-wide `ReconciliationBudget` to `Relay` and carries it on every
+`HandlerContext`. The relay's `RelayConfig` carries the port-only bounds — `2` concurrent
+opening reads by default, leaving one of PostgreSQL's default three reader connections for
+ordinary reads, and a `30_000 ms` deadline covering both the permit wait and the database read
+— and `nostreamd` reads optional `NIP77_MAX_CONCURRENT_READS` and
+`NIP77_MAX_READ_DURATION_MS` environment overrides at its composition boundary. They are not
+keys in the shared settings document: a rollback to a binary whose schema predates them would
+otherwise reject the saved settings and substitute defaults, and the TypeScript settings writer
+does not validate them (#1689 review). A waiting request answers
+`blocked: too many reconciliation reads in progress`; a request whose database work passes the
+deadline answers `error: reconciliation read timed out`. The opening read holds its permit until
+the backend's connection cleanup settles: PostgreSQL acquires a pooled connection explicitly,
+applies the row cap in SQL, returns the connection to the pool on completion, and closes it on
+cancellation before the permit is released. A closed, replaced, drained, timed-out or
+socket-aborted read cancels its repository stream and hands the permit to a cleanup task that
+awaits that settlement without delaying the client's timeout frame. These are port-only
+protections and failure strings: the capture has no aggregate read budget, no opening-read
+deadline and no pending-reservation cancellation.
