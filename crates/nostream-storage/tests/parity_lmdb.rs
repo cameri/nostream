@@ -29,9 +29,9 @@ use nostream_storage::LmdbBackend;
 use nostream_storage::StorageError;
 use nostream_storage::lmdb::{SEARCH_INDEX_DB, SEARCH_INDEX_MARKER, SEARCH_INDEX_VERSION};
 use nostream_storage::repositories::{
-    CreateInviteCodeOptions, DeliveryLogFilters, DvmJobStatus, EventRecord, EventRepository,
-    EventRetentionOptions, FieldUpdate, InviteCodeRepository, Invoice, InvoicePurpose,
-    InvoiceRepository, InvoiceStatus, InvoiceUnit, NewDeliveryLogEntry, NewReport,
+    CreateInviteCodeOptions, DeliveryLogFilters, DvmJobStatus, DvmJobUpdate, EventRecord,
+    EventRepository, EventRetentionOptions, FieldUpdate, InviteCodeRepository, Invoice,
+    InvoicePurpose, InvoiceRepository, InvoiceStatus, InvoiceUnit, NewDeliveryLogEntry, NewReport,
     Nip05Verification, NotificationDeliveryLogRepository, NotificationDeliveryStatus,
     NotificationOutboxRepository, NotificationTargetType, ReconciliationItem, ReportType,
     SearchRule, UserRepository, collect_records,
@@ -1502,6 +1502,183 @@ async fn creating_a_job_that_exists_is_refused() {
         Some(3),
         "the refused create changed nothing"
     );
+}
+
+/// A `PickedUp` backlog never consumes a claimable page: the claimable query walks only the
+/// `Submitted` status range, honours the optional kind filter, and stops at `limit`.
+#[tokio::test]
+async fn dvm_claimable_query_skips_the_picked_up_backlog() {
+    use nostream_storage::repositories::DvmJobRepository;
+
+    const DISPATCH_BATCH_SIZE: u64 = 10;
+
+    let (_directory, backend) = open_store().await;
+    let requester = Pubkey::from_byte_array([32; 32]);
+
+    for byte in 1..=12u8 {
+        let id = EventId::from_byte_array([byte; 32]);
+        DvmJobRepository::create(&backend, &id, &requester, Kind(5_100))
+            .await
+            .expect("the picked-up job");
+        assert!(backend.assign_worker(&id, 0).await.expect("the assignment"));
+    }
+
+    let submitted_id = EventId::from_byte_array([99; 32]);
+    DvmJobRepository::create(&backend, &submitted_id, &requester, Kind(5_100))
+        .await
+        .expect("the submitted job");
+
+    let claimable = backend
+        .find_claimable_jobs(DISPATCH_BATCH_SIZE, None)
+        .await
+        .expect("the claimable page");
+    assert_eq!(claimable.len(), 1, "only the submitted row is claimable");
+    assert_eq!(claimable[0].id, submitted_id);
+    assert_eq!(claimable[0].status, DvmJobStatus::Submitted);
+
+    let unbounded = backend
+        .find_claimable_jobs(u64::MAX, None)
+        .await
+        .expect("an unbounded limit does not allocate the caller's limit");
+    assert_eq!(unbounded.len(), 1);
+    assert_eq!(unbounded[0].id, submitted_id);
+
+    assert!(
+        backend
+            .find_claimable_jobs(0, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a zero limit returns no claimable row"
+    );
+
+    let other_id = EventId::from_byte_array([98; 32]);
+    DvmJobRepository::create(&backend, &other_id, &requester, Kind(6_000))
+        .await
+        .expect("the other-kind submitted job");
+
+    let matching = backend
+        .find_claimable_jobs(DISPATCH_BATCH_SIZE, Some(&[Kind(5_100)]))
+        .await
+        .unwrap();
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0].id, submitted_id);
+    assert_eq!(matching[0].kind, Kind(5_100));
+
+    let other = backend
+        .find_claimable_jobs(DISPATCH_BATCH_SIZE, Some(&[Kind(6_000)]))
+        .await
+        .unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].id, other_id);
+
+    let unfiltered = backend
+        .find_claimable_jobs(DISPATCH_BATCH_SIZE, Some(&[][..]))
+        .await
+        .unwrap();
+    assert_eq!(
+        unfiltered.len(),
+        2,
+        "an empty kind filter means no kind filter"
+    );
+    assert!(
+        unfiltered
+            .iter()
+            .all(|job| job.status == DvmJobStatus::Submitted),
+        "picked-up rows are never part of a claimable page"
+    );
+
+    let limited = backend
+        .find_claimable_jobs(1, None)
+        .await
+        .expect("the limited claimable page");
+    assert_eq!(limited.len(), 1, "the limit caps the claimable page");
+    assert_eq!(limited[0].status, DvmJobStatus::Submitted);
+}
+
+/// The guarded cleanup write applies only from a pending row: a terminal row and a missing row
+/// return `None` without changing anything, while a picked-up row accepts the failure update.
+#[tokio::test]
+async fn dvm_guarded_status_write_leaves_terminal_rows_alone() {
+    use nostream_storage::repositories::DvmJobRepository;
+
+    let (_directory, backend) = open_store().await;
+    let requester = Pubkey::from_byte_array([33; 32]);
+    let completed_id = EventId::from_byte_array([61; 32]);
+    DvmJobRepository::create(&backend, &completed_id, &requester, Kind(5_100))
+        .await
+        .expect("the job");
+    assert!(backend.assign_worker(&completed_id, 0).await.unwrap());
+    let result_id = EventId::from_byte_array([62; 32]);
+    let completed = DvmJobRepository::update_status(
+        &backend,
+        &DvmJobUpdate {
+            id: completed_id,
+            status: DvmJobStatus::Completed,
+            result_event_id: FieldUpdate::Set(result_id),
+            error: FieldUpdate::Absent,
+        },
+    )
+    .await
+    .expect("the completion")
+    .expect("the completed row");
+
+    let cleanup = DvmJobUpdate {
+        id: completed_id,
+        status: DvmJobStatus::Failed,
+        result_event_id: FieldUpdate::Absent,
+        error: FieldUpdate::Set("worker shutting down".to_owned()),
+    };
+    assert!(
+        DvmJobRepository::update_status_if_pending(&backend, &cleanup)
+            .await
+            .unwrap()
+            .is_none(),
+        "a completed row is not overwritten by cleanup"
+    );
+    let stored = DvmJobRepository::find_by_id(&backend, &completed_id)
+        .await
+        .unwrap()
+        .expect("the job");
+    assert_eq!(stored.status, DvmJobStatus::Completed);
+    assert_eq!(stored.result_event_id, Some(result_id));
+    assert_eq!(stored.error, None);
+    assert_eq!(stored.updated_at, completed.updated_at);
+
+    let missing_id = EventId::from_byte_array([63; 32]);
+    let missing = DvmJobUpdate {
+        id: missing_id,
+        ..cleanup.clone()
+    };
+    assert!(
+        DvmJobRepository::update_status_if_pending(&backend, &missing)
+            .await
+            .unwrap()
+            .is_none(),
+        "a missing row returns None"
+    );
+
+    let pending_id = EventId::from_byte_array([64; 32]);
+    DvmJobRepository::create(&backend, &pending_id, &requester, Kind(5_100))
+        .await
+        .expect("the pending job");
+    assert!(backend.assign_worker(&pending_id, 0).await.unwrap());
+    let guarded = DvmJobUpdate {
+        id: pending_id,
+        ..cleanup
+    };
+    let applied = DvmJobRepository::update_status_if_pending(&backend, &guarded)
+        .await
+        .unwrap()
+        .expect("a picked-up row accepts cleanup");
+    assert_eq!(applied.status, DvmJobStatus::Failed);
+    assert_eq!(applied.error.as_deref(), Some("worker shutting down"));
+    let stored = DvmJobRepository::find_by_id(&backend, &pending_id)
+        .await
+        .unwrap()
+        .expect("the job");
+    assert_eq!(stored.status, DvmJobStatus::Failed);
+    assert_eq!(stored.error.as_deref(), Some("worker shutting down"));
 }
 
 // ---------------------------------------------------------------------------------------

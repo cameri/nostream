@@ -1333,6 +1333,20 @@ impl DvmJobRepository for LmdbBackend {
         })
     }
 
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>> {
+        Box::pin(async move {
+            let update = update.clone();
+            let now = self.now();
+            self.write(move |txn, databases| {
+                metadata::dvm_update_status_if_pending(txn, databases, &update, now)
+            })
+            .await
+        })
+    }
+
     fn find_pending_jobs<'a>(
         &'a self,
         limit: u64,
@@ -1342,6 +1356,20 @@ impl DvmJobRepository for LmdbBackend {
             let kinds = kinds.map(<[Kind]>::to_vec);
             self.read(move |txn, databases| {
                 metadata::dvm_find_pending_jobs(txn, databases, limit, kinds.as_deref())
+            })
+            .await
+        })
+    }
+
+    fn find_claimable_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>> {
+        Box::pin(async move {
+            let kinds = kinds.map(<[Kind]>::to_vec);
+            self.read(move |txn, databases| {
+                metadata::dvm_find_claimable_jobs(txn, databases, limit, kinds.as_deref())
             })
             .await
         })

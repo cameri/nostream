@@ -350,7 +350,22 @@ impl DvmJobRepository for UnavailableDvmJobRepository {
         Box::pin(async { Err(unavailable()) })
     }
 
+    fn update_status_if_pending<'a>(
+        &'a self,
+        _update: &'a DvmJobUpdate,
+    ) -> StoreFuture<'a, Option<DvmJob>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
     fn find_pending_jobs<'a>(
+        &'a self,
+        _limit: u64,
+        _kinds: Option<&'a [nostream_core::Kind]>,
+    ) -> StoreFuture<'a, Vec<DvmJob>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn find_claimable_jobs<'a>(
         &'a self,
         _limit: u64,
         _kinds: Option<&'a [nostream_core::Kind]>,
