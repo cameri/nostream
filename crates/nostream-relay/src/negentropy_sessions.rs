@@ -614,11 +614,39 @@ impl NegentropySessions {
     /// Closes every session on this connection. Reservations and their pending reads stay
     /// counted until their handlers end them.
     pub fn close_all(&self) {
-        let entries: Vec<Entry> = {
+        let _ = self.clear_entries();
+    }
+
+    /// Stops every NIP-77 producer for this connection and returns the live session ids in
+    /// open order for the drain's direct `NEG-ERR` writes.
+    ///
+    /// Removing the entries under the state lock makes idle timers, late `NEG-OPEN`
+    /// activations and `NEG-MSG` publications observe a missing owner and stay silent instead
+    /// of queueing into a sink the draining connection loop no longer reads. Pending
+    /// reservations stay counted until their workers end their reads.
+    pub fn begin_drain(&self) -> Vec<String> {
+        self.clear_entries()
+    }
+
+    fn clear_entries(&self) -> Vec<String> {
+        let (live_ids, entries) = {
             let mut state = lock(&self.state);
+            let live_ids = state
+                .order
+                .iter()
+                .filter(|id| {
+                    state
+                        .entries
+                        .get(*id)
+                        .is_some_and(|entry| entry.session.is_some())
+                })
+                .cloned()
+                .collect();
             state.order.clear();
-            state.entries.drain().map(|(_, entry)| entry).collect()
+            let entries: Vec<Entry> = state.entries.drain().map(|(_, entry)| entry).collect();
+            (live_ids, entries)
         };
+
         for entry in entries {
             if let Some(cancel) = entry.cancel {
                 let _ = cancel.send(true);
@@ -627,6 +655,8 @@ impl NegentropySessions {
                 timer.abort();
             }
         }
+
+        live_ids
     }
 
     /// The ids of live sessions, in map insertion (open) order.
@@ -803,6 +833,49 @@ mod tests {
             RoundAdmission::Busy(_)
         ));
         drop(second);
+    }
+
+    #[tokio::test]
+    async fn beginning_drain_blocks_timer_and_pending_activation_publication() {
+        let sessions = Arc::new(NegentropySessions::new());
+        let (sink, mut frames) = FrameSink::channel(4096, None);
+        sessions.set_sink(sink.clone());
+
+        let live = sessions.reserve("live", 3).expect("live reservation");
+        assert_eq!(
+            sessions.activate_and_publish(
+                "live",
+                live,
+                session(),
+                20,
+                &sink,
+                &neg_err("opened"),
+                || true,
+            ),
+            PublishOutcome::Published
+        );
+        assert!(frames.try_recv().is_ok(), "the opening reply was queued");
+
+        let pending = sessions.reserve("pending", 3).expect("pending reservation");
+        assert_eq!(sessions.begin_drain(), vec!["live"]);
+        assert_eq!(
+            sessions.activate_and_publish(
+                "pending",
+                pending,
+                session(),
+                60_000,
+                &sink,
+                &neg_err("late opening"),
+                || true,
+            ),
+            PublishOutcome::NotCurrent
+        );
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            frames.try_recv().is_err(),
+            "no timer or late activation reply may enter the draining sink"
+        );
     }
 
     #[test]
