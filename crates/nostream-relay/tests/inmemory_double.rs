@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
@@ -335,6 +337,79 @@ async fn delete_by_pubkey_except_kinds_counts_soft_deleted_rows() {
         repository.delete_except_kinds_calls(),
         vec![(author(1), vec![Kind::CONTACT_LIST])]
     );
+}
+
+#[tokio::test]
+async fn event_create_gate_holds_the_create_until_a_permit() {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    let repository = InMemoryEventRepository::new();
+    let gate = repository.gate_creates();
+    let stored = event(1, 1, 100, Kind::TEXT_NOTE, Vec::new(), "held");
+    let record = record(&stored);
+
+    let task = {
+        let repository = Arc::clone(&repository);
+        let record = record.clone();
+        tokio::spawn(async move { repository.create(&record).await })
+    };
+
+    tokio::time::timeout(TIMEOUT, repository.create_started())
+        .await
+        .expect("the create starts");
+    assert_eq!(repository.creates_started(), 1);
+    assert!(repository.events().is_empty());
+    assert!(!task.is_finished(), "the gate holds the create");
+
+    gate.add_permits(1);
+
+    assert_eq!(task.await.unwrap().unwrap(), 1);
+    assert_eq!(repository.events(), vec![stored]);
+    assert_eq!(repository.creates(), vec![record]);
+}
+
+#[tokio::test]
+async fn event_create_gate_signals_and_counts_every_started_create() {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    let repository = InMemoryEventRepository::new();
+    let gate = repository.gate_creates();
+    let first = event(1, 1, 100, Kind::TEXT_NOTE, Vec::new(), "first");
+    let second = event(2, 1, 200, Kind::TEXT_NOTE, Vec::new(), "second");
+
+    let first_task = {
+        let repository = Arc::clone(&repository);
+        let record = record(&first);
+        tokio::spawn(async move { repository.create(&record).await })
+    };
+    tokio::time::timeout(TIMEOUT, repository.create_started())
+        .await
+        .expect("the first create starts");
+    assert_eq!(repository.creates_started(), 1);
+
+    let second_task = {
+        let repository = Arc::clone(&repository);
+        let record = record(&second);
+        tokio::spawn(async move { repository.create(&record).await })
+    };
+    tokio::time::timeout(TIMEOUT, repository.create_started())
+        .await
+        .expect("the second create starts");
+    assert_eq!(repository.creates_started(), 2);
+    assert!(repository.events().is_empty());
+
+    gate.add_permits(2);
+
+    assert_eq!(first_task.await.unwrap().unwrap(), 1);
+    assert_eq!(second_task.await.unwrap().unwrap(), 1);
+    assert_eq!(repository.events().len(), 2);
+
+    let ungated = InMemoryEventRepository::new();
+    let immediate = event(3, 1, 300, Kind::TEXT_NOTE, Vec::new(), "immediate");
+    assert_eq!(ungated.creates_started(), 0);
+    assert_eq!(ungated.create(&record(&immediate)).await.unwrap(), 1);
+    assert_eq!(ungated.creates_started(), 1);
+    assert_eq!(ungated.events(), vec![immediate]);
 }
 
 #[tokio::test]

@@ -103,6 +103,11 @@ pub struct InMemoryEventRepository {
     deletes: Mutex<Vec<(Pubkey, Vec<EventId>)>>,
     address_deletes: Mutex<Vec<(Pubkey, Kind, String, i64)>>,
     delete_except_kinds_calls: Mutex<Vec<(Pubkey, Vec<Kind>)>>,
+    /// When set, `create` holds until a permit is released, which is how a test keeps the
+    /// publish/vanish race window open.
+    create_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    creates_started_count: AtomicU64,
+    create_signal: Notify,
     /// When set, `find_by_filters` holds its stream until a permit is released, which is how
     /// a test gets a read in flight long enough to `CLOSE` it.
     read_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -146,6 +151,29 @@ impl InMemoryEventRepository {
     /// Makes every `create` fail, to exercise the handler's error path.
     pub fn fail_create(&self, fail: bool) {
         self.fail_count.store(fail, Ordering::SeqCst);
+    }
+
+    /// Makes every `create` wait for a permit. Grant one with `Semaphore::add_permits` to
+    /// let it through.
+    pub fn gate_creates(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+
+        *self
+            .create_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&gate));
+
+        gate
+    }
+
+    /// Resolves when a `create` call has started, including one a gate is holding.
+    pub fn create_started(&self) -> impl Future<Output = ()> + '_ {
+        self.create_signal.notified()
+    }
+
+    /// How many `create` calls have started, including one a gate is holding.
+    pub fn creates_started(&self) -> u64 {
+        self.creates_started_count.load(Ordering::SeqCst)
     }
 
     /// Makes every `count_by_filters` fail.
@@ -421,6 +449,18 @@ fn without_empty_tag_criteria(filter: &Filter) -> Option<Filter> {
 impl EventRepository for InMemoryEventRepository {
     fn create<'a>(&'a self, record: &'a EventRecord) -> StorageFuture<'a, u64> {
         Box::pin(async move {
+            self.creates_started_count.fetch_add(1, Ordering::SeqCst);
+            self.create_signal.notify_one();
+
+            let gate = self
+                .create_gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(gate) = gate {
+                let _ = gate.acquire().await;
+            }
+
             if self.fail_count.load(Ordering::SeqCst) {
                 return Err(StorageError::InvalidArgument {
                     message: "in-memory double: create failed",

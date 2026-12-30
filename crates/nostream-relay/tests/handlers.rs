@@ -33,7 +33,7 @@ use nostream_relay::sink::FrameSink;
 use nostream_relay::testing::{
     Fixture, nip42_settings, nip43_settings, nip45_settings, nip50_settings, settings,
 };
-use nostream_storage::repositories::{EventRepository, SearchRule, User};
+use nostream_storage::repositories::{EventRepository, SearchRule, User, UserRepository};
 
 /// How long the test waits for an observed server-side state change.
 const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -92,6 +92,20 @@ async fn send_event(server: &Server, event: &Event) -> String {
     client.send(&event_frame(event)).await;
 
     client.expect_frame().await
+}
+
+/// The live events a read returns right now, oldest first.
+async fn read_live_events(fixture: &Fixture) -> Vec<Event> {
+    use futures_util::StreamExt;
+
+    fixture
+        .events
+        .scan_live(None, 100)
+        .await
+        .expect("the live read starts")
+        .map(|item| item.expect("streamed row").event)
+        .collect()
+        .await
 }
 
 /// The text frames that arrive within `window`, read straight off the socket so a test can
@@ -670,6 +684,155 @@ async fn a_vanished_pubkey_is_blocked() {
             r#"["OK","{}",false,"blocked: request to vanish active for pubkey"]"#,
             event.id
         )
+    );
+}
+
+#[tokio::test]
+async fn vanish_publish_race_publish_first_is_deleted_by_vanish() {
+    let fixture = Fixture::new(settings());
+    let gate = fixture.events.gate_creates();
+    let author = nostream_core::crypto::public_key(&CLIENT_SECRET).expect("author pubkey");
+
+    let server = start(fixture).await;
+    let (mut publisher, _challenge) = server.connect().await;
+    let (mut vanisher, _challenge) = server.connect().await;
+
+    let publish = signed_event(&CLIENT_SECRET, 1, vec![], "hello", NOW_SECS);
+    let vanish = signed_event(
+        &CLIENT_SECRET,
+        62,
+        vec![vec!["r", "ALL_RELAYS"]],
+        "",
+        NOW_SECS,
+    );
+
+    publisher.send(&event_frame(&publish)).await;
+    tokio::time::timeout(OBSERVATION_TIMEOUT, server.fixture.events.create_started())
+        .await
+        .expect("the publish reaches create");
+    assert_eq!(server.fixture.events.creates_started(), 1);
+
+    vanisher.send(&event_frame(&vanish)).await;
+    tokio::time::timeout(
+        OBSERVATION_TIMEOUT,
+        server.relay.wait_for_author_lock_waiter(&author),
+    )
+    .await
+    .expect("the kind-62 waits on the author lock while the publish holds it");
+    assert_eq!(server.relay.author_lock_waiters(&author), 1);
+    assert_eq!(server.relay.author_lock_entries(), 1);
+    assert!(
+        server.fixture.events.delete_except_kinds_calls().is_empty(),
+        "the kind-62 cannot delete while the publish holds the author lock"
+    );
+
+    gate.add_permits(2);
+
+    let publish_ok = tokio::time::timeout(OBSERVATION_TIMEOUT, publisher.expect_frame())
+        .await
+        .expect("the publish answers");
+    assert_eq!(publish_ok, format!(r#"["OK","{}",true,""]"#, publish.id));
+    let vanish_ok = tokio::time::timeout(OBSERVATION_TIMEOUT, vanisher.expect_frame())
+        .await
+        .expect("the vanish answers");
+    assert_eq!(vanish_ok, format!(r#"["OK","{}",true,""]"#, vanish.id));
+
+    assert_eq!(server.fixture.events.live_events(), vec![vanish.clone()]);
+    let live = read_live_events(&server.fixture).await;
+    assert!(
+        live.iter().all(|event| event.id != publish.id),
+        "the soft-deleted publish is not returned by a read"
+    );
+    assert!(live.iter().any(|event| event.id == vanish.id));
+    assert!(
+        server
+            .fixture
+            .users
+            .is_vanished(&author)
+            .await
+            .expect("vanish flag")
+    );
+    assert_eq!(server.fixture.events.creates_started(), 2);
+}
+
+#[tokio::test]
+async fn vanish_publish_race_vanish_first_refuses_the_publish() {
+    let fixture = Fixture::new(settings());
+    let gate = fixture.events.gate_creates();
+    let author = nostream_core::crypto::public_key(&CLIENT_SECRET).expect("author pubkey");
+
+    let server = start(fixture).await;
+    let (mut vanisher, _challenge) = server.connect().await;
+    let (mut publisher, _challenge) = server.connect().await;
+
+    let vanish = signed_event(
+        &CLIENT_SECRET,
+        62,
+        vec![vec!["r", "ALL_RELAYS"]],
+        "",
+        NOW_SECS,
+    );
+    let publish = signed_event(&CLIENT_SECRET, 1, vec![], "hello", NOW_SECS);
+
+    vanisher.send(&event_frame(&vanish)).await;
+    tokio::time::timeout(OBSERVATION_TIMEOUT, server.fixture.events.create_started())
+        .await
+        .expect("the kind-62 reaches create");
+    assert_eq!(server.fixture.events.creates_started(), 1);
+
+    publisher.send(&event_frame(&publish)).await;
+    tokio::time::timeout(
+        OBSERVATION_TIMEOUT,
+        server.relay.wait_for_author_lock_waiter(&author),
+    )
+    .await
+    .expect("the publish waits on the author lock while the vanish holds it");
+    assert_eq!(server.relay.author_lock_waiters(&author), 1);
+    assert_eq!(server.relay.author_lock_entries(), 1);
+    assert_eq!(
+        server.fixture.events.creates_started(),
+        1,
+        "the publish has not reached create while waiting on the lock"
+    );
+
+    let before_release = frames_within(&mut publisher, SILENCE_WINDOW).await;
+    assert!(
+        before_release.is_empty(),
+        "the locked publish produces no frame before the vanish releases: {before_release:?}"
+    );
+
+    gate.add_permits(1);
+
+    let vanish_ok = tokio::time::timeout(OBSERVATION_TIMEOUT, vanisher.expect_frame())
+        .await
+        .expect("the vanish answers");
+    assert_eq!(vanish_ok, format!(r#"["OK","{}",true,""]"#, vanish.id));
+
+    let publish_refusal = tokio::time::timeout(OBSERVATION_TIMEOUT, publisher.expect_frame())
+        .await
+        .expect("the publish answers");
+    assert_eq!(
+        publish_refusal,
+        format!(
+            r#"["OK","{}",false,"blocked: request to vanish active for pubkey"]"#,
+            publish.id
+        )
+    );
+
+    assert_eq!(server.fixture.events.creates_started(), 1);
+    assert_eq!(server.fixture.events.creates().len(), 1);
+    assert_eq!(server.fixture.events.events(), vec![vanish.clone()]);
+    assert_eq!(server.fixture.events.live_events(), vec![vanish.clone()]);
+    let live = read_live_events(&server.fixture).await;
+    assert!(live.iter().all(|event| event.id != publish.id));
+    assert!(live.iter().any(|event| event.id == vanish.id));
+    assert!(
+        server
+            .fixture
+            .users
+            .is_vanished(&author)
+            .await
+            .expect("vanish flag")
     );
 }
 

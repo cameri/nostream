@@ -22,6 +22,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use nostream_config::settings::Settings;
+#[cfg(any(test, feature = "testing"))]
+use nostream_core::Pubkey;
 use nostream_core::PublishedEvent;
 use nostream_core::adaptive_pow::AdaptivePowState;
 use nostream_core::clock::Clock;
@@ -32,6 +34,7 @@ use nostream_core::relay_key::RelayKeySource;
 use nostream_core::wot::WotGraph;
 use nostream_storage::nip43_membership::MembershipCache;
 
+use crate::author_locks::AuthorLocks;
 use crate::connection::{AcceptedTransport, Connection, ConnectionContext};
 use crate::connection_cap::ConnectionCap;
 use crate::dispatch::{HttpFallback, Protocol, classify_socket};
@@ -155,6 +158,7 @@ pub struct Relay {
     limits: Arc<RateLimits>,
     random: Arc<dyn nostream_core::random::RandomSource>,
     hidden: Arc<HiddenContentCache>,
+    author_locks: AuthorLocks,
     membership_cache: MembershipCache,
     hub: broadcast::Sender<Arc<PublishedEvent>>,
     pow: Arc<Mutex<AdaptivePowState>>,
@@ -238,6 +242,7 @@ impl Relay {
             clock,
             keys: Arc::new(keys),
             hidden: HiddenContentCache::new(),
+            author_locks: AuthorLocks::new(),
             membership_cache: MembershipCache::default(),
             hub,
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
@@ -293,6 +298,24 @@ impl Relay {
         &self.metrics
     }
 
+    /// Test-only: how many authors this relay's handlers currently hold or wait on.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn author_lock_entries(&self) -> usize {
+        self.author_locks.entry_count()
+    }
+
+    /// Test-only: how many handlers are waiting on `pubkey`'s author lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn author_lock_waiters(&self, pubkey: &Pubkey) -> usize {
+        self.author_locks.waiters(pubkey)
+    }
+
+    /// Test-only: resolves once a handler waits on `pubkey`'s author lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn wait_for_author_lock_waiter(&self, pubkey: &Pubkey) {
+        self.author_locks.wait_for_waiter(pubkey).await;
+    }
+
     /// The context one socket's handlers run in.
     fn handler_context(&self, connection: Arc<Connection>, sink: FrameSink) -> HandlerContext {
         HandlerContext::new(
@@ -306,6 +329,7 @@ impl Relay {
             Arc::clone(&self.limits),
             Arc::clone(&self.hidden),
             Arc::clone(&self.keys),
+            self.author_locks.clone(),
             self.membership_cache.clone(),
             self.hub.clone(),
             Arc::clone(&self.pow),

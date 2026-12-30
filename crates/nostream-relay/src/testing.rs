@@ -22,6 +22,7 @@ use nostream_core::{CoreError, Event, EventId, Filter, Pubkey};
 use nostream_storage::nip43_membership::MembershipCache;
 use nostream_storage::repositories::{EventRecord, EventRepository};
 
+use crate::author_locks::AuthorLocks;
 use crate::connection::{Connection, Subscription};
 use crate::error::RelayError;
 use crate::handlers::{HandlerContext, Stores};
@@ -194,6 +195,7 @@ pub struct Fixture {
     pub dvm: Arc<InMemoryDvmJobRepository>,
     pub wot: Arc<RecordingWotGraph>,
     pub hidden: Arc<HiddenContentCache>,
+    author_locks: AuthorLocks,
     membership_cache: MembershipCache,
     pub hub: tokio::sync::broadcast::Sender<std::sync::Arc<PublishedEvent>>,
     /// The counters this fixture's contexts move, for a unit test to read back.
@@ -230,6 +232,7 @@ impl Fixture {
             dvm,
             wot,
             hidden: HiddenContentCache::new(),
+            author_locks: AuthorLocks::new(),
             membership_cache: MembershipCache::default(),
             hub,
             metrics: Arc::new(RelayMetrics::default()),
@@ -296,6 +299,7 @@ impl Fixture {
             limits,
             Arc::clone(&self.hidden),
             Arc::new(keys),
+            self.author_locks.clone(),
             self.membership_cache.clone(),
             self.hub.clone(),
             Arc::new(Mutex::new(
@@ -332,6 +336,18 @@ impl Fixture {
         );
 
         context
+    }
+
+    /// How many authors this fixture's contexts currently hold or wait on.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn author_lock_entries(&self) -> usize {
+        self.author_locks.entry_count()
+    }
+
+    /// How many handlers are waiting on `pubkey`'s author lock in this fixture's contexts.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn author_lock_waiters(&self, pubkey: &Pubkey) -> usize {
+        self.author_locks.waiters(pubkey)
     }
 
     /// Registers one subscription on the context's socket.
