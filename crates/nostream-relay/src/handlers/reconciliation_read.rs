@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt;
 use nostream_core::Filter;
 use nostream_storage::repositories::{QueryStream, ReconciliationItem, ReconciliationRead};
-use tokio::sync::{OwnedSemaphorePermit, watch};
+use tokio::sync::watch;
 
 use crate::error::RelayError;
 use crate::handlers::HandlerContext;
 use crate::negentropy_sessions::NegentropySession;
+use crate::reconciliation_budget::ReconciliationPermit;
 
 /// Which repository read the shared budget helper should perform.
 #[derive(Clone, Copy)]
@@ -50,14 +51,14 @@ struct ReadLease<'a> {
     stream: QueryStream<'a, ReconciliationItem>,
     cancel: Option<Box<dyn FnOnce() + Send>>,
     settled: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
-    permit: Option<OwnedSemaphorePermit>,
+    permit: Option<ReconciliationPermit>,
     /// True except for a naturally exhausted/limit-capped stream: cancel closes the
     /// connection instead of allowing it back into the pool.
     cancel_on_drop: bool,
 }
 
 impl<'a> ReadLease<'a> {
-    fn new(permit: OwnedSemaphorePermit, read: ReconciliationRead<'a>) -> Self {
+    fn new(permit: ReconciliationPermit, read: ReconciliationRead<'a>) -> Self {
         Self {
             stream: read.stream,
             cancel: Some(read.cancel),
