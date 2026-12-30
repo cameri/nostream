@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Reconciliation reads allowed across the whole relay at once (#1689). The capture bounds
 /// reads per socket only; leaving at least one of the Postgres reader pool's default three
@@ -24,6 +24,24 @@ pub const DEFAULT_MAX_READ_DURATION: Duration = Duration::from_secs(30);
 pub const MAX_CONCURRENT_READS: usize = Semaphore::MAX_PERMITS;
 /// The largest operator-configured opening-read lifetime the relay accepts: 24 hours.
 pub const MAX_READ_DURATION_MS: u64 = 86_400_000;
+
+/// One held slot in the relay's reconciliation read budget. Dropping it returns the slot.
+#[derive(Debug)]
+pub struct ReconciliationPermit {
+    _permit: OwnedSemaphorePermit,
+}
+
+/// The reconciliation read budget no longer admits reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReconciliationBudgetClosed;
+
+impl std::fmt::Display for ReconciliationBudgetClosed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the reconciliation read budget is closed")
+    }
+}
+
+impl std::error::Error for ReconciliationBudgetClosed {}
 
 /// The relay's shared allowance for in-flight reconciliation reads.
 #[derive(Debug)]
@@ -65,8 +83,12 @@ impl ReconciliationBudget {
     }
 
     /// Waits for one read permit. The caller owns it until it finishes or drops the stream.
-    pub async fn acquire(&self) -> Result<OwnedSemaphorePermit, AcquireError> {
-        Arc::clone(&self.permits).acquire_owned().await
+    pub async fn acquire(&self) -> Result<ReconciliationPermit, ReconciliationBudgetClosed> {
+        Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map(|permit| ReconciliationPermit { _permit: permit })
+            .map_err(|_| ReconciliationBudgetClosed)
     }
 }
 

@@ -10,7 +10,6 @@ use nostream_core::filter::count_filter_values;
 use nostream_core::messages::{NegMsgMessage, NegOpenMessage, RelayMessage};
 use nostream_core::nip42;
 use nostream_storage::repositories::{QueryStream, ReconciliationItem, ReconciliationRead};
-use tokio::sync::OwnedSemaphorePermit;
 
 use crate::error::RelayError;
 use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
@@ -22,6 +21,7 @@ use crate::nip77::{
     NEGENTROPY_FRAME_SIZE_LIMIT, Nip77Limits, get_nip77_limits, is_nip77_active,
     subscription_limits,
 };
+use crate::reconciliation_budget::ReconciliationPermit;
 
 /// The handler's ordering-sensitive prefix (`handleMessage`, `:30-130`): validate, claim the
 /// id, and keep the reservation while the event read runs.
@@ -328,14 +328,14 @@ struct ReadLease<'a> {
     stream: QueryStream<'a, ReconciliationItem>,
     cancel: Option<Box<dyn FnOnce() + Send>>,
     settled: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
-    permit: Option<OwnedSemaphorePermit>,
+    permit: Option<ReconciliationPermit>,
     /// True except for a naturally exhausted/limit-capped stream: cancel closes the
     /// connection instead of allowing it back into the pool.
     cancel_on_drop: bool,
 }
 
 impl<'a> ReadLease<'a> {
-    fn new(permit: OwnedSemaphorePermit, read: ReconciliationRead<'a>) -> Self {
+    fn new(permit: ReconciliationPermit, read: ReconciliationRead<'a>) -> Self {
         Self {
             stream: read.stream,
             cancel: Some(read.cancel),
