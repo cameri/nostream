@@ -35,4 +35,8 @@ pub enum RelayError {
     /// A NIP-77 negentropy round failed.
     #[error("negentropy: {0}")]
     Negentropy(String),
+
+    /// The reconciliation read budget was closed and cannot admit another read.
+    #[error("reconciliation read budget closed")]
+    ReconciliationBudgetClosed,
 }

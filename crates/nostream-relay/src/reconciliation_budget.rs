@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::error::RelayError;
+
 /// Reconciliation reads allowed across the whole relay at once (#1689). The capture bounds
 /// reads per socket only; leaving at least one of the Postgres reader pool's default three
 /// connections for `REQ` and `COUNT` is what this process-wide budget adds.
@@ -31,18 +33,6 @@ pub const MAX_READ_DURATION_MS: u64 = 86_400_000;
 pub struct ReconciliationPermit {
     _permit: OwnedSemaphorePermit,
 }
-
-/// The reconciliation read budget no longer admits reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReconciliationBudgetClosed;
-
-impl std::fmt::Display for ReconciliationBudgetClosed {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("the reconciliation read budget is closed")
-    }
-}
-
-impl std::error::Error for ReconciliationBudgetClosed {}
 
 /// Caps a configured reconciliation read count so a shared primary pool keeps one connection
 /// available for writes. A pool of one connection admits no concurrent reconciliation reads;
@@ -102,12 +92,12 @@ impl ReconciliationBudget {
     }
 
     /// Waits for one read permit. The caller owns it until it finishes or drops the stream.
-    pub async fn acquire(&self) -> Result<ReconciliationPermit, ReconciliationBudgetClosed> {
+    pub async fn acquire(&self) -> Result<ReconciliationPermit, RelayError> {
         Arc::clone(&self.permits)
             .acquire_owned()
             .await
             .map(|permit| ReconciliationPermit { _permit: permit })
-            .map_err(|_| ReconciliationBudgetClosed)
+            .map_err(|_| RelayError::ReconciliationBudgetClosed)
     }
 }
 
@@ -137,6 +127,13 @@ mod tests {
         assert_eq!(budget.available(), 1);
         drop(second);
         assert_eq!(budget.available(), 2);
+    }
+
+    #[test]
+    fn a_closed_budget_uses_the_relay_error_variant() {
+        let error = RelayError::ReconciliationBudgetClosed;
+        assert_eq!(error.to_string(), "reconciliation read budget closed");
+        assert!(matches!(error, RelayError::ReconciliationBudgetClosed));
     }
 
     #[test]
