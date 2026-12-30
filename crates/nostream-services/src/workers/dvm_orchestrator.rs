@@ -19,7 +19,7 @@
 //! tick or cleanup pass. Each configured worker has one shared lifecycle handoff: a factory
 //! invocation waits for the previous run's cleanup and child exit before spawning its child or
 //! dispatching, and drop cleanup is tracked on that handoff and awaited by the supervisor drain
-//! and abort within its cleanup budget. Every [`dvm_specs`] factory invocation builds a fresh
+//! and abort within the drain deadline. Every [`dvm_specs`] factory invocation builds a fresh
 //! orchestrator. A run that ends without the drain (its future is dropped, aborted or panics)
 //! kills the child it started and fails its in-flight jobs with `worker shutting down`; claimed
 //! jobs and pending jobs stay tracked until resolved or retained, so cleanup still reaches every
@@ -921,7 +921,7 @@ fn display_option(value: Option<i32>) -> String {
 /// on the next factory run, dispatch tick or cleanup pass. A kill holds the worker's slot and
 /// dispatch until the old child's `Exit` is consumed, shutdown kills the child before awaiting
 /// failure writes and waits for the child to exit, and drop cleanup is tracked on the handoff
-/// so the supervisor drain/abort awaits it within the cleanup budget; a child whose stdout
+/// so the supervisor drain/abort awaits it within the drain deadline; a child whose stdout
 /// closes is still reachable by the kill request (`#1102`).
 pub fn dvm_specs(context: &ServiceContext) -> Result<Vec<WorkerSpec>, ServicesError> {
     let Some(workers) = context

@@ -6,9 +6,9 @@
 //! leaves a worker that returns `Ok` finished, and on drain waits at most its deadline before
 //! aborting what is left. A worker's error never fails the process. A spec may carry an
 //! optional cleanup waiter ([`WorkerSpec::with_cleanup_waiter`]); after the worker tasks have
-//! ended or been aborted the drain awaits every registered waiter concurrently up to
-//! [`SUPERVISOR_CLEANUP_BUDGET`], so tracked drop cleanup that completes in time is finished
-//! before the supervisor returns while a wedged cleanup cannot hold shutdown open or starve
+//! ended or been aborted the drain awaits every registered waiter concurrently under the same
+//! drain deadline, so tracked drop cleanup that completes in time is finished before the
+//! supervisor returns while a wedged cleanup cannot hold shutdown past that deadline or starve
 //! another worker's cleanup.
 
 use std::collections::HashMap;
@@ -26,12 +26,6 @@ pub const DEFAULT_RESTART_DELAY: Duration = Duration::from_millis(10_000);
 
 /// How much longer than `WS_DRAIN_TIMEOUT_MS` the supervisor waits (`R5`).
 pub const SUPERVISOR_DRAIN_MARGIN: Duration = Duration::from_millis(5_000);
-
-/// How long the drain waits concurrently for tracked drop cleanup after the worker tasks have
-/// ended or been aborted. Cleanup that completes in time is awaited; a wedged cleanup (for
-/// example a stalled status write) cannot hold the supervisor past this budget or starve
-/// another worker's cleanup.
-pub const SUPERVISOR_CLEANUP_BUDGET: Duration = Duration::from_secs(5);
 
 /// One worker run's future.
 pub type WorkerFuture = Pin<Box<dyn Future<Output = Result<(), ServicesError>> + Send>>;
@@ -64,8 +58,8 @@ impl WorkerSpec {
         }
     }
 
-    /// Attaches a waiter the drain awaits concurrently (within its cleanup budget) once the
-    /// worker tasks have finished or been aborted.
+    /// Attaches a waiter the drain awaits concurrently under the remaining drain deadline once
+    /// the worker tasks have finished or been aborted.
     pub fn with_cleanup_waiter(mut self, cleanup: CleanupWaiter) -> Self {
         self.cleanup = Some(cleanup);
         self
@@ -77,7 +71,6 @@ pub struct Supervisor {
     shutdown: ShutdownState,
     restart_delay: Duration,
     drain_deadline: Duration,
-    cleanup_budget: Duration,
     specs: Vec<WorkerSpec>,
 }
 
@@ -102,7 +95,6 @@ impl Supervisor {
             shutdown,
             restart_delay: DEFAULT_RESTART_DELAY,
             drain_deadline: supervisor_drain_deadline(None),
-            cleanup_budget: SUPERVISOR_CLEANUP_BUDGET,
             specs: Vec::new(),
         }
     }
@@ -116,12 +108,6 @@ impl Supervisor {
     /// Overrides the drain deadline (tests inject a short one).
     pub fn with_drain_deadline(mut self, drain_deadline: Duration) -> Self {
         self.drain_deadline = drain_deadline;
-        self
-    }
-
-    /// Overrides the cleanup budget (tests inject a short one).
-    pub fn with_cleanup_budget(mut self, cleanup_budget: Duration) -> Self {
-        self.cleanup_budget = cleanup_budget;
         self
     }
 
@@ -199,7 +185,8 @@ impl Supervisor {
             }
         }
 
-        let deadline = tokio::time::sleep(self.drain_deadline);
+        let drain_deadline = tokio::time::Instant::now() + self.drain_deadline;
+        let deadline = tokio::time::sleep_until(drain_deadline);
         tokio::pin!(deadline);
 
         while !tasks.is_empty() {
@@ -219,19 +206,18 @@ impl Supervisor {
             }
         }
 
-        let cleanup_deadline = tokio::time::Instant::now() + self.cleanup_budget;
         let cleanups = self.specs.iter().filter_map(|spec| {
             spec.cleanup.as_ref().map(|cleanup| {
                 let name = spec.name;
                 let cleanup = cleanup();
                 async move {
-                    if tokio::time::timeout_at(cleanup_deadline, cleanup)
+                    if tokio::time::timeout_at(drain_deadline, cleanup)
                         .await
                         .is_err()
                     {
                         tracing::warn!(
                             worker = name,
-                            "cleanup did not finish within the cleanup budget"
+                            "cleanup did not finish within the drain deadline"
                         );
                     }
                 }

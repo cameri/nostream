@@ -335,24 +335,31 @@ async fn the_drain_deadline_aborts_a_worker_that_ignores_it() {
     );
 }
 
-/// A stalled cleanup waiter cannot hold the supervisor open after its worker ends.
+/// A worker that uses the full drain deadline leaves no fresh window for its cleanup.
 #[tokio::test]
 async fn the_drain_bounds_a_stalled_cleanup_waiter() {
     let shutdown = ShutdownState::new();
-    let mut supervisor = Supervisor::new(shutdown.clone())
-        .with_drain_deadline(Duration::from_secs(2))
-        .with_cleanup_budget(Duration::from_millis(150));
+    let mut supervisor =
+        Supervisor::new(shutdown.clone()).with_drain_deadline(Duration::from_millis(500));
+    let ran = Arc::new(AtomicBool::new(false));
+    let cleanup_ran = Arc::clone(&ran);
     supervisor.register(
         WorkerSpec::new(
             "stalled-cleanup",
-            Box::new(|shutdown| {
+            Box::new(|_shutdown| {
                 Box::pin(async move {
-                    shutdown.wait_for_drain().await;
+                    tokio::time::sleep(Duration::from_secs(30)).await;
                     Ok(())
                 })
             }),
         )
-        .with_cleanup_waiter(Box::new(|| Box::pin(std::future::pending()))),
+        .with_cleanup_waiter(Box::new(move || {
+            let cleanup_ran = Arc::clone(&cleanup_ran);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                cleanup_ran.store(true, Ordering::SeqCst);
+            })
+        })),
     );
 
     let task = tokio::spawn(supervisor.run());
@@ -360,26 +367,29 @@ async fn the_drain_bounds_a_stalled_cleanup_waiter() {
 
     let started = Instant::now();
     shutdown.begin_draining();
-    let result = tokio::time::timeout(Duration::from_secs(2), task)
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
         .await
-        .expect("the cleanup budget ends the supervisor")
+        .expect("the drain deadline ends the supervisor")
         .expect("join");
     assert!(result.is_ok(), "the supervisor returns Ok");
     assert!(
-        started.elapsed() >= Duration::from_millis(100),
-        "the supervisor waited for its cleanup budget, took {:?}",
+        !ran.load(Ordering::SeqCst),
+        "cleanup gets no fresh window after the drain deadline"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "shutdown stays within the drain deadline, took {:?}",
         started.elapsed()
     );
 }
 
 /// One stalled cleanup waiter does not stop another worker's cleanup from running within the
-/// shared budget.
+/// same drain deadline.
 #[tokio::test]
 async fn a_completing_cleanup_waiter_runs_beside_a_stalled_one() {
     let shutdown = ShutdownState::new();
-    let mut supervisor = Supervisor::new(shutdown.clone())
-        .with_drain_deadline(Duration::from_secs(2))
-        .with_cleanup_budget(Duration::from_millis(200));
+    let mut supervisor =
+        Supervisor::new(shutdown.clone()).with_drain_deadline(Duration::from_millis(300));
     let completed = Arc::new(AtomicBool::new(false));
     let completing = Arc::clone(&completed);
 
@@ -419,18 +429,18 @@ async fn a_completing_cleanup_waiter_runs_beside_a_stalled_one() {
 
     let started = Instant::now();
     shutdown.begin_draining();
-    let result = tokio::time::timeout(Duration::from_secs(2), task)
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
         .await
-        .expect("the cleanup budget ends the supervisor")
+        .expect("the drain deadline ends the supervisor")
         .expect("join");
     assert!(result.is_ok(), "the supervisor returns Ok");
     assert!(
         completed.load(Ordering::SeqCst),
-        "the completing cleanup waiter ran within the shared budget"
+        "the completing cleanup waiter ran within the drain deadline"
     );
     assert!(
-        started.elapsed() >= Duration::from_millis(150),
-        "the stalled waiter still held the supervisor to the budget, took {:?}",
+        started.elapsed() >= Duration::from_millis(200),
+        "the stalled waiter still held the supervisor to the deadline, took {:?}",
         started.elapsed()
     );
 }

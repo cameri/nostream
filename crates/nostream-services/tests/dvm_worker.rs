@@ -13,7 +13,7 @@ use nostream_core::PublishedEvent;
 use nostream_core::lifecycle::ShutdownState;
 use nostream_core::relay_key::RelayKeySource;
 use nostream_core::{EventId, Kind, Pubkey};
-use nostream_services::scheduler::Supervisor;
+use nostream_services::scheduler::{Supervisor, WorkerSpec};
 use nostream_services::testing;
 use nostream_services::unavailable::ServiceStores;
 use nostream_services::workers::dvm_orchestrator::{
@@ -1405,7 +1405,7 @@ async fn supervisor_drain_awaits_the_dropped_runs_cleanup() {
 }
 
 /// A stalled status write keeps neither the child alive nor the supervisor open past its
-/// cleanup budget; releasing the write still records the failure.
+/// drain deadline; releasing the write still records the failure.
 #[tokio::test]
 async fn supervisor_drain_bounds_a_stalled_cleanup_and_kills_the_child() {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -1435,9 +1435,17 @@ async fn supervisor_drain_bounds_a_stalled_cleanup_and_kills_the_child() {
     let shutdown = ShutdownState::new();
     let mut supervisor = Supervisor::new(shutdown.clone())
         .with_restart_delay(Duration::from_secs(30))
-        .with_drain_deadline(Duration::from_millis(200))
-        .with_cleanup_budget(Duration::from_millis(200));
+        .with_drain_deadline(Duration::from_millis(500));
     supervisor.register(spec);
+    supervisor.register(WorkerSpec::new(
+        "stubborn",
+        Box::new(|_shutdown| {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(())
+            })
+        }),
+    ));
     let supervisor_task = tokio::spawn(supervisor.run());
 
     tokio::time::timeout(DISPATCH_WAIT, jobs.cleanup_entered.notified())
@@ -1460,14 +1468,19 @@ async fn supervisor_drain_bounds_a_stalled_cleanup_and_kills_the_child() {
 
     let started = Instant::now();
     shutdown.begin_draining();
-    let result = tokio::time::timeout(CHILD_WAIT, supervisor_task)
+    let result = tokio::time::timeout(Duration::from_millis(800), supervisor_task)
         .await
-        .expect("the cleanup budget ends the supervisor despite the stalled write")
+        .expect("the drain deadline ends the supervisor despite the stalled write")
         .expect("the supervisor joins");
     assert!(result.is_ok(), "the supervisor returns Ok");
     assert!(
-        started.elapsed() >= Duration::from_millis(150),
-        "the supervisor waited for its drain and cleanup budgets, took {:?}",
+        started.elapsed() >= Duration::from_millis(400),
+        "the supervisor waited for its drain deadline, took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "shutdown stays within the drain deadline, took {:?}",
         started.elapsed()
     );
     assert!(
