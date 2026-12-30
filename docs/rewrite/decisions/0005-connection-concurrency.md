@@ -255,6 +255,12 @@ parity deviations are recorded here for Gate 2:
   under the session-state lock, since the multi-threaded runtime has no capture event loop to
   serialize them. The sink's refusal result is reported as `PublishOutcome::Refused` instead of
   `Published`, but handlers do not send a different frame for that case.
+- **Drain stops session producers first (#1691).** At the start of `drain_connection`, before
+  any direct socket write, `NegentropySessions::begin_drain` snapshots the live session ids in
+  open order and removes every entry under the state lock, aborting idle timers and cancelling
+  pending openings/rounds. A timeout, late `NEG-OPEN` activation or `NEG-MSG` reply therefore
+  cannot queue into the sink the draining loop has stopped reading; the captured ids receive
+  their terminal `NEG-ERR` frames directly in order before the 1001 close.
 
 Snapshot staleness after a later deletion or moderation action is addressed by #1690 below;
 this amendment covers the concurrency, pending-reservation and NIP-40 expiry differences above.
