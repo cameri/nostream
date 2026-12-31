@@ -55,7 +55,7 @@ paymentsProcessors:
     baseURL: https://nodeless.io
     storeId: your-nodeless-io-store-id
   opennode:
-    baseURL: api.opennode.com
+    baseURL: https://api.opennode.com
     callbackBaseURL: https://nostream.your-domain.com/callbacks/opennode
   nwc:
     invoiceExpirySeconds: 900
