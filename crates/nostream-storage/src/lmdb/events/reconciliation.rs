@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 
 use futures_core::Stream;
 use heed::{Env, RoTxn};
-use nostream_core::Filter;
+use nostream_core::{EventId, Filter};
 use tokio::task::JoinHandle;
 
 use super::{
@@ -301,5 +301,29 @@ fn scan_ids(
     });
     position.index = plan.ranges.len();
     position.after = None;
+    Ok(items)
+}
+
+/// Revalidates a NIP-77 snapshot's candidate ids against the current store (#1690).
+pub(super) fn revalidate_reconciliation_items(
+    txn: &RoTxn<'_>,
+    databases: &Databases,
+    filter: &Filter,
+    gates: &Gates,
+    now: i64,
+    candidates: &[EventId],
+) -> Result<Vec<ReconciliationItem>, StorageError> {
+    let matcher = Matcher::new(filter, gates, now, true, None)?;
+    let mut items = Vec::new();
+    for id in candidates {
+        if let Some(verdict) = matcher.matches(txn, databases, id)? {
+            items.push(ReconciliationItem {
+                created_at: verdict.header.created_at,
+                event_id: *id,
+                expires_at: verdict.header.expires_at,
+            });
+        }
+    }
+
     Ok(items)
 }

@@ -5,9 +5,12 @@ use std::task::{Context, Poll};
 
 use chrono::{DateTime, Utc};
 use futures_core::Stream;
+use futures_util::{StreamExt, stream};
 use nostream_core::{EventId, Filter, Kind, KindSelector, Pubkey};
+use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgRow, Postgres};
 use sqlx::{Executor, Row};
+use tokio::sync::{mpsc, watch};
 
 use super::rows::int_column;
 use super::sql::{self, hex_bytes};
@@ -16,7 +19,7 @@ use crate::error::StorageError;
 use crate::records::distinct_replacements;
 use crate::repositories::{
     EventCleanCriteria, EventPurgeCounts, EventRecord, EventRetentionOptions, QueryStream,
-    ReconciliationItem, ScanCursor, StreamedEvent,
+    ReconciliationItem, ReconciliationRead, ScanCursor, StreamedEvent,
 };
 
 /// The conflict target of every replaceable write, exactly as the capture spells it.
@@ -349,6 +352,109 @@ pub(crate) fn find_reconciliation_items<'a>(
     Ok(Box::pin(ReconciliationStream {
         inner: query.into_query().fetch(reader),
     }))
+}
+
+/// The budgeted NIP-77 opening read (#1689).
+///
+/// The connection is acquired explicitly and moved into a worker that owns the SQLx stream.
+/// When the request completes, is capped early, or is cancelled, the worker stops yielding
+/// rows and explicitly settles the connection (`return_to_pool` after completion, `close`
+/// after cancellation) before its sender drops, so the caller's `settled` signal resolves
+/// only once SQLx no longer occupies reader capacity.
+pub(crate) async fn open_reconciliation_read<'a>(
+    reader: &'a sqlx::PgPool,
+    filter: &Filter,
+    max_items: u64,
+    gates: &Gates,
+    now: i64,
+) -> Result<ReconciliationRead<'a>, StorageError> {
+    let query = sql::find_reconciliation_items_limited(filter, gates, now, max_items)?;
+    spawn_reconciliation_query(reader, query).await
+}
+
+/// Bounded revalidation of a NIP-77 snapshot's candidate ids (#1690).
+pub(crate) async fn open_reconciliation_revalidation<'a>(
+    reader: &'a sqlx::PgPool,
+    filter: &Filter,
+    gates: &Gates,
+    now: i64,
+    candidates: &[EventId],
+) -> Result<ReconciliationRead<'a>, StorageError> {
+    let query = sql::revalidate_reconciliation_items(filter, gates, now, candidates)?;
+    spawn_reconciliation_query(reader, query).await
+}
+
+async fn spawn_reconciliation_query<'a>(
+    reader: &'a sqlx::PgPool,
+    query: EventQuery,
+) -> Result<ReconciliationRead<'a>, StorageError> {
+    let connection = reader.acquire().await?;
+    let (sender, receiver) = mpsc::channel(32);
+    let (cancel_sender, cancel_receiver) = watch::channel(false);
+    let worker = tokio::spawn(run_reconciliation_read(
+        connection,
+        query,
+        sender,
+        cancel_receiver,
+    ));
+    let stream = Box::pin(stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|item| (item, receiver))
+    })) as QueryStream<'a, ReconciliationItem>;
+
+    Ok(ReconciliationRead {
+        stream,
+        cancel: Box::new(move || {
+            let _ = cancel_sender.send(true);
+        }),
+        settled: Box::pin(async move {
+            let _ = worker.await;
+        }),
+    })
+}
+
+async fn run_reconciliation_read(
+    mut connection: PoolConnection<Postgres>,
+    query: EventQuery,
+    sender: mpsc::Sender<Result<ReconciliationItem, StorageError>>,
+    mut cancel: watch::Receiver<bool>,
+) {
+    let mut cancelled = false;
+
+    {
+        let mut rows = (&mut *connection).fetch(query.into_query());
+
+        loop {
+            let next = tokio::select! {
+                biased;
+                _ = cancel.wait_for(|cancelled| *cancelled) => {
+                    cancelled = true;
+                    break;
+                }
+                next = rows.next() => next,
+            };
+
+            let Some(row) = next else {
+                break;
+            };
+
+            let item = match row {
+                Ok(row) => super::rows::reconciliation_item(&row),
+                Err(error) => Err(StorageError::Database(error)),
+            };
+            let failed = item.is_err();
+
+            if sender.send(item).await.is_err() || failed {
+                cancelled = true;
+                break;
+            }
+        }
+    }
+
+    if cancelled {
+        let _ = connection.close().await;
+    } else {
+        connection.return_to_pool().await;
+    }
 }
 
 /// `count_by_filters`: the count of the union of the filters' live ids.

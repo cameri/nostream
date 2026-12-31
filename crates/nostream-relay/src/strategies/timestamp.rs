@@ -104,7 +104,7 @@ fn validate(event: &Event) -> Option<String> {
         return Some("opentimestamps k tag must be a non-negative integer kind".to_owned());
     }
 
-    validate_ots_proof(&event.content, &target_event_id).err()
+    (validate_ots_proof(&event.content, &target_event_id).err()).map(|error| error.to_string())
 }
 
 /// The capture's `/^\d+$/` plus its `Number.isInteger` and `>= 0` tests: a run of ASCII digits

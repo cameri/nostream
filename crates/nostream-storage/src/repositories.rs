@@ -7,11 +7,14 @@
 //! a thenable with `.stream()`; here the two query methods return [`QueryStream`], which
 //! borrows the store for the stream's life.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use futures_core::Stream;
+use futures_util::StreamExt;
 use nostream_core::{EventId, Kind, KindSelector, Pubkey, SettingsPubkey};
 
 use crate::error::StorageError;
@@ -38,6 +41,22 @@ pub type StorageFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StorageErr
 /// channel would force a background task and a buffer policy LMDB does not need, and a `Vec`
 /// would materialise a 10M-row NIP-77 reconciliation.
 pub type QueryStream<'a, T> = Pin<Box<dyn Stream<Item = Result<T, StorageError>> + Send + 'a>>;
+
+/// One bounded NIP-77 reconciliation read plus the handles that keep its repository
+/// connection accounted until cleanup finishes (#1689).
+///
+/// A backend that holds a pooled connection (Postgres) overrides
+/// [`EventRepository::open_reconciliation_read`] so dropping/cancelling the stream cannot
+/// strand a query outside the relay's read budget. The default implementation has no
+/// connection to settle and wraps [`EventRepository::find_reconciliation_items`].
+pub struct ReconciliationRead<'a> {
+    /// The matching items, bounded by the requested limit where the backend supports it.
+    pub stream: QueryStream<'a, ReconciliationItem>,
+    /// Signals the backend read to stop and discard its database work.
+    pub cancel: Box<dyn FnOnce() + Send + 'static>,
+    /// Resolves only after the backend connection has finished cleanup and can be reused.
+    pub settled: Pin<Box<dyn Future<Output = ()> + Send + 'static>>,
+}
 
 /// The rows a retention pass deleted, expired and kept (`src/@types/repositories.ts`
 /// `EventPurgeCounts`).
@@ -750,11 +769,86 @@ pub trait EventRepository: Send + Sync {
         false
     }
 
+    /// The maximum number of connections in the shared primary pool that NIP-77 reconciliation
+    /// reads can occupy, when the backend has one.
+    ///
+    /// The relay caps its process-wide reconciliation read budget below this value so at least
+    /// one primary connection stays available for event and moderation writes. Backends with no
+    /// shared primary pool return `None` and impose no ceiling beyond the configured budget.
+    fn primary_pool_capacity(&self) -> Option<u32> {
+        None
+    }
+
     /// Streams the live `(created_at, event_id)` pairs a NIP-77 reconciliation compares.
     fn find_reconciliation_items<'a>(
         &'a self,
         filter: &'a nostream_core::Filter,
     ) -> StorageFuture<'a, QueryStream<'a, ReconciliationItem>>;
+
+    /// Opens a bounded NIP-77 reconciliation read whose database connection stays accounted
+    /// until [`ReconciliationRead::settled`] resolves (#1689).
+    ///
+    /// Backends that hold a pooled connection override this to cap the rows at the SQL layer
+    /// and to finish connection cleanup explicitly on completion or cancellation. The default
+    /// wraps [`find_reconciliation_items`](Self::find_reconciliation_items) for in-process
+    /// stores whose dropped stream has no external resource to settle.
+    fn open_reconciliation_read<'a>(
+        &'a self,
+        filter: &'a nostream_core::Filter,
+        _max_items: u64,
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            let stream = self.find_reconciliation_items(filter).await?;
+
+            Ok(ReconciliationRead {
+                stream,
+                cancel: Box::new(|| {}),
+                settled: Box::pin(std::future::ready(())),
+            })
+        })
+    }
+
+    /// Revalidates a known NIP-77 snapshot by returning the candidate ids still visible under
+    /// `filter` right now (#1690).
+    ///
+    /// Unlike [`find_reconciliation_items`](Self::find_reconciliation_items), new events that
+    /// match the filter do not displace snapshot candidates. The default implementation scans
+    /// the current matching stream and keeps only candidate ids; backends with indexed id lookup
+    /// override it.
+    fn open_reconciliation_revalidation<'a>(
+        &'a self,
+        filter: &'a nostream_core::Filter,
+        candidates: &'a [EventId],
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            if candidates.is_empty() {
+                return Ok(ReconciliationRead {
+                    stream: Box::pin(futures_util::stream::empty()),
+                    cancel: Box::new(|| {}),
+                    settled: Box::pin(std::future::ready(())),
+                });
+            }
+
+            let stream = self.find_reconciliation_items(filter).await?;
+            let wanted: Arc<HashSet<EventId>> = Arc::new(candidates.iter().copied().collect());
+            let filtered = stream.filter_map(move |item| {
+                let wanted = Arc::clone(&wanted);
+                async move {
+                    match item {
+                        Ok(item) if wanted.contains(&item.event_id) => Some(Ok(item)),
+                        Ok(_) => None,
+                        Err(error) => Some(Err(error)),
+                    }
+                }
+            });
+
+            Ok(ReconciliationRead {
+                stream: Box::pin(filtered),
+                cancel: Box::new(|| {}),
+                settled: Box::pin(std::future::ready(())),
+            })
+        })
+    }
 
     /// Loads one row by exact id **without the NIP-56 gate**, deleted or not, hidden or not.
     ///
@@ -1068,7 +1162,21 @@ pub trait Nip05VerificationRepository: Send + Sync {
     ) -> StorageFuture<'a, Option<Nip05Verification>>;
 
     /// Inserts or updates a verification record, returning the row count.
+    ///
+    /// Backends stamp `updated_at` from their own clock.
     fn upsert<'a>(&'a self, verification: &'a Nip05Verification) -> StorageFuture<'a, u64>;
+
+    /// Inserts or updates a verification record while preserving the record's own
+    /// `updated_at`, returning the row count.
+    ///
+    /// This is for an invalidation that has no representable clock instant and must keep the
+    /// stored timestamps rather than fabricate one.
+    fn upsert_preserving_updated_at<'a>(
+        &'a self,
+        verification: &'a Nip05Verification,
+    ) -> StorageFuture<'a, u64> {
+        self.upsert(verification)
+    }
 
     /// Loads the verifications that are due for a check, oldest check first.
     fn find_pending_verifications<'a>(
@@ -1130,8 +1238,25 @@ pub trait DvmJobRepository: Send + Sync {
     /// Applies a status update and returns the updated row.
     fn update_status<'a>(&'a self, update: &'a DvmJobUpdate) -> StorageFuture<'a, Option<DvmJob>>;
 
+    /// Applies a status update only while the row is still pending (`Submitted` or
+    /// `PickedUp`), returning the updated row, or `None` when the row is missing or already
+    /// terminal. The status check and the write are atomic in the backend, so cleanup cannot
+    /// overwrite a committed completion.
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>>;
+
     /// Loads the pending jobs, oldest first, optionally by kind.
     fn find_pending_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>>;
+
+    /// Loads the claimable (`Submitted`) jobs, oldest first, optionally by kind. A `PickedUp`
+    /// backlog is never walked, so it cannot consume the page.
+    fn find_claimable_jobs<'a>(
         &'a self,
         limit: u64,
         kinds: Option<&'a [Kind]>,

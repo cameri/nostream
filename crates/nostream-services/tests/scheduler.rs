@@ -6,7 +6,7 @@
 
 use std::io::Write;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use nostream_config::settings::{Dvm, DvmWorker};
@@ -259,20 +259,44 @@ async fn the_drain_deadline_aborts_a_worker_that_ignores_it() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
 
+    struct MarkDrop(Arc<AtomicBool>);
+
+    impl Drop for MarkDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
     let shutdown = ShutdownState::new();
     let mut supervisor = Supervisor::new(shutdown.clone())
         .with_restart_delay(Duration::from_millis(10))
         .with_drain_deadline(Duration::from_millis(150));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let waiter_saw_dropped = Arc::new(AtomicBool::new(false));
+    let worker_dropped = Arc::clone(&dropped);
+    let cleanup_dropped = Arc::clone(&dropped);
+    let cleanup_saw_dropped = Arc::clone(&waiter_saw_dropped);
 
-    supervisor.register(WorkerSpec::new(
-        "stubborn",
-        Box::new(move |_shutdown| {
+    supervisor.register(
+        WorkerSpec::new(
+            "stubborn",
+            Box::new(move |_shutdown| {
+                let dropped = Arc::clone(&worker_dropped);
+                Box::pin(async move {
+                    let _guard = MarkDrop(dropped);
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    Ok(())
+                })
+            }),
+        )
+        .with_cleanup_waiter(Box::new(move || {
+            let dropped = Arc::clone(&cleanup_dropped);
+            let saw_dropped = Arc::clone(&cleanup_saw_dropped);
             Box::pin(async move {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                Ok(())
+                saw_dropped.store(dropped.load(Ordering::SeqCst), Ordering::SeqCst);
             })
-        }),
-    ));
+        })),
+    );
 
     let task = tokio::spawn(supervisor.run());
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -304,6 +328,120 @@ async fn the_drain_deadline_aborts_a_worker_that_ignores_it() {
     assert!(
         logs.contains("terminating workers after the drain deadline"),
         "the deadline warning is logged, got: {logs}"
+    );
+    assert!(
+        waiter_saw_dropped.load(Ordering::SeqCst),
+        "the cleanup waiter runs after the aborted worker future has been dropped"
+    );
+}
+
+/// A worker that uses the full drain deadline leaves no fresh window for its cleanup.
+#[tokio::test]
+async fn the_drain_bounds_a_stalled_cleanup_waiter() {
+    let shutdown = ShutdownState::new();
+    let mut supervisor =
+        Supervisor::new(shutdown.clone()).with_drain_deadline(Duration::from_millis(500));
+    let ran = Arc::new(AtomicBool::new(false));
+    let cleanup_ran = Arc::clone(&ran);
+    supervisor.register(
+        WorkerSpec::new(
+            "stalled-cleanup",
+            Box::new(|_shutdown| {
+                Box::pin(async move {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    Ok(())
+                })
+            }),
+        )
+        .with_cleanup_waiter(Box::new(move || {
+            let cleanup_ran = Arc::clone(&cleanup_ran);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                cleanup_ran.store(true, Ordering::SeqCst);
+            })
+        })),
+    );
+
+    let task = tokio::spawn(supervisor.run());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let started = Instant::now();
+    shutdown.begin_draining();
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("the drain deadline ends the supervisor")
+        .expect("join");
+    assert!(result.is_ok(), "the supervisor returns Ok");
+    assert!(
+        !ran.load(Ordering::SeqCst),
+        "cleanup gets no fresh window after the drain deadline"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "shutdown stays within the drain deadline, took {:?}",
+        started.elapsed()
+    );
+}
+
+/// One stalled cleanup waiter does not stop another worker's cleanup from running within the
+/// same drain deadline.
+#[tokio::test]
+async fn a_completing_cleanup_waiter_runs_beside_a_stalled_one() {
+    let shutdown = ShutdownState::new();
+    let mut supervisor =
+        Supervisor::new(shutdown.clone()).with_drain_deadline(Duration::from_millis(300));
+    let completed = Arc::new(AtomicBool::new(false));
+    let completing = Arc::clone(&completed);
+
+    supervisor.register(
+        WorkerSpec::new(
+            "stalled-cleanup",
+            Box::new(|shutdown| {
+                Box::pin(async move {
+                    shutdown.wait_for_drain().await;
+                    Ok(())
+                })
+            }),
+        )
+        .with_cleanup_waiter(Box::new(|| Box::pin(std::future::pending()))),
+    );
+    supervisor.register(
+        WorkerSpec::new(
+            "completing-cleanup",
+            Box::new(|shutdown| {
+                Box::pin(async move {
+                    shutdown.wait_for_drain().await;
+                    Ok(())
+                })
+            }),
+        )
+        .with_cleanup_waiter(Box::new(move || {
+            let completed = Arc::clone(&completing);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                completed.store(true, Ordering::SeqCst);
+            })
+        })),
+    );
+
+    let task = tokio::spawn(supervisor.run());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let started = Instant::now();
+    shutdown.begin_draining();
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("the drain deadline ends the supervisor")
+        .expect("join");
+    assert!(result.is_ok(), "the supervisor returns Ok");
+    assert!(
+        completed.load(Ordering::SeqCst),
+        "the completing cleanup waiter ran within the drain deadline"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(200),
+        "the stalled waiter still held the supervisor to the deadline, took {:?}",
+        started.elapsed()
     );
 }
 

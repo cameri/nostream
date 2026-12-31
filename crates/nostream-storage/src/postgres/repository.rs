@@ -16,8 +16,9 @@ use crate::repositories::{
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
     OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
-    PeeringSettlementOutcome, QueryStream, ReconciliationItem, Report, ReportRepository,
-    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    PeeringSettlementOutcome, QueryStream, ReconciliationItem, ReconciliationRead, Report,
+    ReportRepository, ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch,
+    UserRepository,
 };
 
 impl EventRepository for PostgresBackend {
@@ -54,6 +55,10 @@ impl EventRepository for PostgresBackend {
         })
     }
 
+    fn primary_pool_capacity(&self) -> Option<u32> {
+        Some(self.master.options().get_max_connections())
+    }
+
     fn find_reconciliation_items<'a>(
         &'a self,
         filter: &'a Filter,
@@ -61,6 +66,46 @@ impl EventRepository for PostgresBackend {
         Box::pin(async move {
             let gates = self.gates();
             events::find_reconciliation_items(&self.reader, filter, &gates, self.now_secs())
+        })
+    }
+
+    fn open_reconciliation_read<'a>(
+        &'a self,
+        filter: &'a Filter,
+        max_items: u64,
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            let gates = self.gates();
+            // NIP-77 exposes event ids, and deletion/moderation commits land on the primary.
+            // Replica lag must not let a stale read state or a stale snapshot survive (#1690).
+            events::open_reconciliation_read(
+                &self.master,
+                filter,
+                max_items,
+                &gates,
+                self.now_secs(),
+            )
+            .await
+        })
+    }
+
+    fn open_reconciliation_revalidation<'a>(
+        &'a self,
+        filter: &'a Filter,
+        candidates: &'a [EventId],
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            let gates = self.gates();
+            // Authoritative visibility check: use the primary that accepted the deletion or
+            // moderation write, never a potentially lagging read replica (#1690).
+            events::open_reconciliation_revalidation(
+                &self.master,
+                filter,
+                &gates,
+                self.now_secs(),
+                candidates,
+            )
+            .await
         })
     }
 
@@ -398,9 +443,25 @@ impl Nip05VerificationRepository for PostgresBackend {
     }
 
     fn upsert<'a>(&'a self, verification: &'a Nip05Verification) -> StorageFuture<'a, u64> {
-        Box::pin(
-            async move { metadata::nip05_upsert(&self.master, verification, self.now()).await },
-        )
+        Box::pin(async move {
+            let now = self.now();
+            metadata::nip05_upsert(&self.master, verification, now, now).await
+        })
+    }
+
+    fn upsert_preserving_updated_at<'a>(
+        &'a self,
+        verification: &'a Nip05Verification,
+    ) -> StorageFuture<'a, u64> {
+        Box::pin(async move {
+            metadata::nip05_upsert(
+                &self.master,
+                verification,
+                self.now(),
+                verification.updated_at,
+            )
+            .await
+        })
     }
 
     fn find_pending_verifications<'a>(
@@ -488,12 +549,29 @@ impl DvmJobRepository for PostgresBackend {
         Box::pin(async move { metadata::dvm_update_status(&self.master, update, self.now()).await })
     }
 
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>> {
+        Box::pin(async move {
+            metadata::dvm_update_status_if_pending(&self.master, update, self.now()).await
+        })
+    }
+
     fn find_pending_jobs<'a>(
         &'a self,
         limit: u64,
         kinds: Option<&'a [Kind]>,
     ) -> StorageFuture<'a, Vec<DvmJob>> {
         Box::pin(async move { metadata::dvm_find_pending_jobs(&self.master, limit, kinds).await })
+    }
+
+    fn find_claimable_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>> {
+        Box::pin(async move { metadata::dvm_find_claimable_jobs(&self.master, limit, kinds).await })
     }
 }
 

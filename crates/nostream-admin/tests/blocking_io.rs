@@ -17,8 +17,8 @@
 //! | `a_moderation_limits_patch_writes_off_the_runtime` | `PATCH /admin/moderation/limits` does too |
 //!
 //! The file work leaving the request's future must not let that future split a write. The
-//! last two cases park a write on a pipe part way through and take its request away or
-//! break its last step.
+//! last two cases park a write part way through and take its request away or break its last
+//! step.
 //!
 //! | case | what it proves |
 //! |---|---|
@@ -30,13 +30,18 @@
 mod common;
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use common::{Fixture, TestServer};
 use nostream_admin::controllers::patch_settings::{self, SettingsWrite};
+use nostream_storage::lmdb::LmdbBackend;
+use nostream_storage::repositories::{
+    NotificationOutboxRepository, OutboxMessage, OutboxPayload, StorageFuture,
+};
 use serde_json::{Map, Value, json};
 
 /// How long a case lets the runtime run before it checks that it could.
@@ -288,47 +293,132 @@ async fn queued(server: &TestServer) -> Vec<Value> {
         .collect()
 }
 
+/// An outbox that stores the first row, reports its arrival, and parks until released.
+struct BlockingOutbox {
+    inner: Arc<dyn NotificationOutboxRepository>,
+    reached: tokio::sync::mpsc::UnboundedSender<()>,
+    release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    block_first: AtomicBool,
+}
+
+impl BlockingOutbox {
+    fn new(
+        inner: Arc<dyn NotificationOutboxRepository>,
+        reached: tokio::sync::mpsc::UnboundedSender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) -> Self {
+        Self {
+            inner,
+            reached,
+            release: Mutex::new(Some(release)),
+            block_first: AtomicBool::new(true),
+        }
+    }
+}
+
+impl NotificationOutboxRepository for BlockingOutbox {
+    fn enqueue<'a>(
+        &'a self,
+        event_type: &'a str,
+        payload: &'a OutboxPayload,
+    ) -> StorageFuture<'a, OutboxMessage> {
+        Box::pin(async move {
+            let message = self.inner.enqueue(event_type, payload).await?;
+            if self.block_first.swap(false, Ordering::SeqCst) {
+                let _ = self.reached.send(());
+                let release = self
+                    .release
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                if let Some(release) = release {
+                    let _ = release.await;
+                }
+            }
+            Ok(message)
+        })
+    }
+
+    fn claim_batch<'a>(&'a self, limit: u64) -> StorageFuture<'a, Vec<OutboxMessage>> {
+        self.inner.claim_batch(limit)
+    }
+
+    fn mark_delivered<'a>(&'a self, id: &'a str) -> StorageFuture<'a, ()> {
+        self.inner.mark_delivered(id)
+    }
+
+    fn mark_failed<'a>(
+        &'a self,
+        id: &'a str,
+        error: &'a str,
+        attempt_count: i32,
+        max_attempts: i32,
+        base_delay_ms: i64,
+    ) -> StorageFuture<'a, ()> {
+        self.inner
+            .mark_failed(id, error, attempt_count, max_attempts, base_delay_ms)
+    }
+
+    fn delete_terminal_older_than<'a>(&'a self, cutoff: DateTime<Utc>) -> StorageFuture<'a, u64> {
+        self.inner.delete_terminal_older_than(cutoff)
+    }
+}
+
 #[tokio::test]
 async fn a_dropped_settings_patch_finishes_before_the_next_write_starts() {
-    let server = TestServer::start().await;
-    // A save copies the stored file to a backup named from the clock before it replaces it.
-    // A pipe at that name parks the first write after its read and before its save.
-    let backups = server.config_dir.join("backups");
-    std::fs::create_dir_all(&backups).unwrap();
-    let far = FarEnd::new(
-        &backups.join(nostream_config::store::backup_filename(
-            server.state.now_utc(),
-        )),
-        None,
-    );
+    let outbox_directory = tempfile::tempdir().unwrap();
+    let outbox_backend = Arc::new(LmdbBackend::open(outbox_directory.path()).await.unwrap());
+    let (reached, mut reached_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = tokio::sync::oneshot::channel();
+    let outbox = Arc::new(BlockingOutbox::new(
+        Arc::clone(&outbox_backend) as Arc<dyn NotificationOutboxRepository>,
+        reached,
+        release_rx,
+    ));
+    let server = TestServer::start_with(Fixture {
+        notification_outbox: Some(outbox),
+        ..Fixture::default()
+    })
+    .await;
 
-    // Its request goes away while it is parked, as when the client hangs up.
+    // The first write holds the settings lock through its audit and outbox row. Park it at
+    // that row, then drop its request as when the client hangs up.
     let first = change("info.name", "first");
-    assert!(
-        tokio::time::timeout(SETTLE, patch_settings::apply(&server.state, &first, ""))
-            .await
-            .is_err(),
-        "the first write is parked on its backup"
-    );
+    let mut first_write = Box::pin(patch_settings::apply(&server.state, &first, ""));
+    tokio::time::timeout(FALLBACK, async {
+        tokio::select! {
+            reached = reached_rx.recv() => {
+                assert!(reached.is_some(), "the first write reached its outbox row");
+            }
+            result = &mut first_write => {
+                panic!("the first write ended before its outbox row blocked: {result:?}");
+            }
+        }
+    })
+    .await
+    .expect("the first write reaches the outbox");
+    drop(first_write);
 
-    // A later clock reading gives the second write a backup name of its own, a regular file,
-    // so nothing but the settings lock can hold it.
+    // A later clock reading gives the second write a different backup slot, so nothing but
+    // the settings lock can hold it.
     server.clock.advance(1_000);
     let second = change("info.description", "second");
     let second = patch_settings::apply(&server.state, &second, "");
     tokio::pin!(second);
     assert!(
         tokio::time::timeout(SETTLE, &mut second).await.is_err(),
-        "the second write ran while the first was still between its read and its save"
+        "the second write ran while the first was still holding the settings lock"
     );
 
-    assert!(
-        far.release().await,
-        "the pipe opened on its own before the test let the first write go on"
-    );
-    let second = second.await.unwrap();
+    let _ = release.send(());
+    let second = tokio::time::timeout(FALLBACK, &mut second)
+        .await
+        .expect("the second write finished after release")
+        .unwrap();
     assert!(matches!(second, SettingsWrite::Written(_)), "{second:?}");
-    far.finish();
+
+    let audit = std::fs::read_to_string(server.config_dir.join("settings-audit.jsonl")).unwrap();
+    assert_eq!(audit.lines().count(), 2, "both writes audited their save");
 
     let saved: Value = serde_yaml::from_str(
         &std::fs::read_to_string(server.config_dir.join("settings.yaml")).unwrap(),

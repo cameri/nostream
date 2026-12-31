@@ -120,6 +120,10 @@ pub async fn handle(event: Event, context: &HandlerContext) {
         return;
     }
 
+    // ADR 0039, D65: hold the author's lock from the vanish check through strategy execution,
+    // so a publish and a kind-62 request from one author never interleave.
+    let _author_lock = context.author_locks.acquire(event.pubkey).await;
+
     if let Some(gate) = is_blocked_by_request_to_vanish(&event, context, &relay_public_key).await {
         answer_gate(context, event.id, gate);
         return;
