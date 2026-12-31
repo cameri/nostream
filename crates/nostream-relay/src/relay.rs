@@ -22,6 +22,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use nostream_config::settings::Settings;
+#[cfg(any(test, feature = "testing"))]
+use nostream_core::Pubkey;
 use nostream_core::PublishedEvent;
 use nostream_core::adaptive_pow::AdaptivePowState;
 use nostream_core::clock::Clock;
@@ -32,6 +34,7 @@ use nostream_core::relay_key::RelayKeySource;
 use nostream_core::wot::WotGraph;
 use nostream_storage::nip43_membership::MembershipCache;
 
+use crate::author_locks::AuthorLocks;
 use crate::connection::{AcceptedTransport, Connection, ConnectionContext};
 use crate::connection_cap::ConnectionCap;
 use crate::dispatch::{HttpFallback, Protocol, classify_socket};
@@ -39,6 +42,10 @@ use crate::handlers::{self, HandlerContext, Stores};
 use crate::hidden_content::{DEFAULT_REFRESH_INTERVAL, HiddenContentCache};
 use crate::limits::{MessageClass, RateLimits};
 use crate::metrics::RelayMetrics;
+use crate::reconciliation_budget::{
+    DEFAULT_MAX_CONCURRENT_READS, DEFAULT_MAX_READ_DURATION, ReconciliationBudget,
+    effective_max_concurrent_reads,
+};
 use crate::sink::{FrameBudget, FrameSink, Refusal};
 use crate::transport;
 
@@ -74,6 +81,13 @@ pub struct RelayConfig {
     /// either: its connection limits are rates, not counts (`src/@types/settings.ts:163-167`;
     /// ADR 0008).
     pub max_connections_per_ip: usize,
+    /// The relay-wide concurrent NIP-77 reconciliation reads (#1689). Defaults to 2, leaving
+    /// one of PostgreSQL's default three primary connections for writes; the relay clamps it
+    /// below the primary pool size so an override cannot consume every write connection.
+    pub nip77_max_concurrent_reads: usize,
+    /// The lifetime bound of one opening NIP-77 read, including waiting for a read permit
+    /// (#1689). Defaults to 30 seconds.
+    pub nip77_max_read_duration: Duration,
 }
 
 impl Default for RelayConfig {
@@ -107,6 +121,8 @@ impl Default for RelayConfig {
             // `min(budget, addresses × cap × frame_queue_bytes)` — the cap alone cannot be
             // read as the memory ceiling (ADR 0008).
             max_connections_per_ip: 64,
+            nip77_max_concurrent_reads: DEFAULT_MAX_CONCURRENT_READS,
+            nip77_max_read_duration: DEFAULT_MAX_READ_DURATION,
         }
     }
 }
@@ -155,10 +171,12 @@ pub struct Relay {
     limits: Arc<RateLimits>,
     random: Arc<dyn nostream_core::random::RandomSource>,
     hidden: Arc<HiddenContentCache>,
+    author_locks: AuthorLocks,
     membership_cache: MembershipCache,
     hub: broadcast::Sender<Arc<PublishedEvent>>,
     pow: Arc<Mutex<AdaptivePowState>>,
     frame_budget: Arc<FrameBudget>,
+    reconciliation_budget: Arc<ReconciliationBudget>,
     connection_cap: Arc<ConnectionCap>,
     connections: Mutex<HashMap<usize, Arc<Connection>>>,
     metrics: Arc<RelayMetrics>,
@@ -228,6 +246,23 @@ impl Relay {
         let (hub, _receiver) = broadcast::channel(1024);
         let frame_budget = Arc::new(FrameBudget::new(config.frame_memory_budget_bytes));
         let connection_cap = Arc::new(ConnectionCap::new(config.max_connections_per_ip));
+        let mut config = config;
+        let read_cap = effective_max_concurrent_reads(
+            config.nip77_max_concurrent_reads,
+            stores.events.primary_pool_capacity(),
+        );
+        if read_cap != config.nip77_max_concurrent_reads {
+            tracing::warn!(
+                configured = config.nip77_max_concurrent_reads,
+                effective = read_cap,
+                "clamping NIP-77 concurrent reconciliation reads to leave a primary connection for writes"
+            );
+            config.nip77_max_concurrent_reads = read_cap;
+        }
+        let reconciliation_budget = Arc::new(ReconciliationBudget::new(
+            config.nip77_max_concurrent_reads,
+            config.nip77_max_read_duration,
+        ));
 
         Arc::new(Self {
             limits: Arc::new(RateLimits::new(&settings, Arc::clone(&clock))),
@@ -238,10 +273,12 @@ impl Relay {
             clock,
             keys: Arc::new(keys),
             hidden: HiddenContentCache::new(),
+            author_locks: AuthorLocks::new(),
             membership_cache: MembershipCache::default(),
             hub,
             pow: Arc::new(Mutex::new(AdaptivePowState::default())),
             frame_budget,
+            reconciliation_budget,
             connection_cap,
             connections: Mutex::new(HashMap::new()),
             metrics: Arc::new(RelayMetrics::default()),
@@ -276,6 +313,11 @@ impl Relay {
         &self.connection_cap
     }
 
+    /// The process-wide NIP-77 reconciliation read budget (#1689).
+    pub fn reconciliation_budget(&self) -> &Arc<ReconciliationBudget> {
+        &self.reconciliation_budget
+    }
+
     /// The per-socket state of every live connection. The socket tests read it to observe a
     /// connection from outside its task, like [`Relay::hidden_content`] and
     /// [`Relay::frame_budget`]; nothing else in the workspace calls this.
@@ -293,6 +335,24 @@ impl Relay {
         &self.metrics
     }
 
+    /// Test-only: how many authors this relay's handlers currently hold or wait on.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn author_lock_entries(&self) -> usize {
+        self.author_locks.entry_count()
+    }
+
+    /// Test-only: how many handlers are waiting on `pubkey`'s author lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn author_lock_waiters(&self, pubkey: &Pubkey) -> usize {
+        self.author_locks.waiters(pubkey)
+    }
+
+    /// Test-only: resolves once a handler waits on `pubkey`'s author lock.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn wait_for_author_lock_waiter(&self, pubkey: &Pubkey) {
+        self.author_locks.wait_for_waiter(pubkey).await;
+    }
+
     /// The context one socket's handlers run in.
     fn handler_context(&self, connection: Arc<Connection>, sink: FrameSink) -> HandlerContext {
         HandlerContext::new(
@@ -305,7 +365,9 @@ impl Relay {
             Arc::clone(&self.wot),
             Arc::clone(&self.limits),
             Arc::clone(&self.hidden),
+            Arc::clone(&self.reconciliation_budget),
             Arc::clone(&self.keys),
+            self.author_locks.clone(),
             self.membership_cache.clone(),
             self.hub.clone(),
             Arc::clone(&self.pow),
@@ -802,6 +864,12 @@ impl Relay {
     /// `drainAndClose`: one `CLOSED` per subscription and one `NEG-ERR` per open NIP-77
     /// session, then 1001 with the drain reason.
     async fn drain_connection(&self, context: &HandlerContext, transport: &mut AcceptedTransport) {
+        // Stop NIP-77 producers before the first direct write: timers, pending openings and
+        // in-flight rounds must not transition into the sink the loop is leaving. The live ids
+        // captured here receive their terminal NEG-ERR below in open order (#1691).
+        let sessions = context.connection.negentropy_sessions();
+        let session_ids = sessions.begin_drain();
+
         // The frames go straight to the socket: the loop that drains the sink is the one
         // being left, so a queued frame would be dropped with it.
         for subscription in context.connection.subscriptions() {
@@ -822,8 +890,7 @@ impl Relay {
             }
         }
 
-        let sessions = context.connection.negentropy_sessions();
-        for subscription_id in sessions.get_session_ids() {
+        for subscription_id in session_ids {
             let frame = RelayMessage::NegErr(messages::NegErrMessage {
                 subscription_id,
                 message: format!("closed: {}", transport::DRAIN_REASON),
@@ -840,7 +907,6 @@ impl Relay {
                 return;
             }
         }
-        sessions.close_all();
 
         let _ = tokio::time::timeout(
             self.config.write_timeout,

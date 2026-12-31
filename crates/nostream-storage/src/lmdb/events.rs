@@ -78,6 +78,18 @@ pub(crate) fn find_stored(
     rows::decode_event(value).map(Some)
 }
 
+/// Revalidates a NIP-77 snapshot's candidate ids against the current store (#1690).
+pub(crate) fn revalidate_reconciliation_items(
+    txn: &RoTxn<'_>,
+    databases: &Databases,
+    filter: &Filter,
+    gates: &Gates,
+    now: i64,
+    candidates: &[EventId],
+) -> Result<Vec<ReconciliationItem>, StorageError> {
+    reconciliation::revalidate_reconciliation_items(txn, databases, filter, gates, now, candidates)
+}
+
 /// `findStoredReplaceable`: the pointer the writer left for `(author, kind)`'s slot, then that
 /// row's header. Soft deletion, expiry and the NIP-56 gate are not predicates here: the slot
 /// is occupied whether or not a read would answer the row.

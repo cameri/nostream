@@ -56,6 +56,7 @@ pub(crate) fn nip05_upsert(
     databases: &Databases,
     verification: &Nip05Verification,
     now: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 ) -> Result<u64, StorageError> {
     let previous = nip05_find_by_pubkey(txn, databases, &verification.pubkey)?;
     let mut stored = verification.clone();
@@ -66,7 +67,7 @@ pub(crate) fn nip05_upsert(
     // truncated too, not only the ones this backend stamps.
     stored.last_checked_at = encoding::micros(stored.last_checked_at);
     stored.last_verified_at = stored.last_verified_at.map(encoding::micros);
-    stored.updated_at = encoding::micros(now);
+    stored.updated_at = encoding::micros(updated_at);
 
     let value = rows::encode("nip05_verifications", &stored)?;
     databases
@@ -85,8 +86,9 @@ pub(crate) fn nip05_upsert(
 
 /// Writes one verification row and its pending-check entry as the source carries them.
 ///
-/// [`nip05_upsert`] keeps a stored `created_at` and stamps `updated_at`; a migrated row arrives
-/// with both of its own, so this puts the row it is given and its own index entry.
+/// [`nip05_upsert`] keeps a stored `created_at` and takes `updated_at` from its caller; a
+/// migrated row arrives with both of its own, so this puts the row it is given and its own
+/// index entry.
 pub(super) fn nip05_write(
     txn: &mut RwTxn<'_>,
     databases: &Databases,
@@ -465,18 +467,8 @@ pub(crate) fn dvm_assign_worker(
     Ok(true)
 }
 
-/// `DvmJobRepository::update_status`: the `FieldUpdate` fields are applied by key presence.
-pub(crate) fn dvm_update_status(
-    txn: &mut RwTxn<'_>,
-    databases: &Databases,
-    update: &DvmJobUpdate,
-    now: DateTime<Utc>,
-) -> Result<Option<DvmJob>, StorageError> {
-    let Some(mut job) = dvm_find_by_id(txn, databases, &update.id)? else {
-        return Ok(None);
-    };
-    let previous = job.clone();
-    let now = encoding::micros(now);
+/// Applies one status update to a row; `FieldUpdate` fields are applied by key presence.
+fn dvm_apply_update(job: &mut DvmJob, update: &DvmJobUpdate, now: DateTime<Utc>) {
     job.status = update.status;
     job.updated_at = now;
     if update.status.is_terminal() {
@@ -492,6 +484,41 @@ pub(crate) fn dvm_update_status(
         FieldUpdate::Clear => job.error = None,
         FieldUpdate::Set(error) => job.error = Some(error.clone()),
     }
+}
+
+/// `DvmJobRepository::update_status`: the `FieldUpdate` fields are applied by key presence.
+pub(crate) fn dvm_update_status(
+    txn: &mut RwTxn<'_>,
+    databases: &Databases,
+    update: &DvmJobUpdate,
+    now: DateTime<Utc>,
+) -> Result<Option<DvmJob>, StorageError> {
+    let Some(mut job) = dvm_find_by_id(txn, databases, &update.id)? else {
+        return Ok(None);
+    };
+    let previous = job.clone();
+    let now = encoding::micros(now);
+    dvm_apply_update(&mut job, update, now);
+    dvm_write(txn, databases, &job, Some(&previous))?;
+    Ok(Some(job))
+}
+
+/// `DvmJobRepository::update_status_if_pending`: applies only while the row is still pending.
+pub(crate) fn dvm_update_status_if_pending(
+    txn: &mut RwTxn<'_>,
+    databases: &Databases,
+    update: &DvmJobUpdate,
+    now: DateTime<Utc>,
+) -> Result<Option<DvmJob>, StorageError> {
+    let Some(mut job) = dvm_find_by_id(txn, databases, &update.id)? else {
+        return Ok(None);
+    };
+    if !job.status.is_pending() {
+        return Ok(None);
+    }
+    let previous = job.clone();
+    let now = encoding::micros(now);
+    dvm_apply_update(&mut job, update, now);
     dvm_write(txn, databases, &job, Some(&previous))?;
     Ok(Some(job))
 }
@@ -538,6 +565,43 @@ pub(crate) fn dvm_find_pending_jobs(
             .then_with(|| left.id.cmp(&right.id))
     });
     jobs.truncate(take);
+    Ok(jobs)
+}
+
+/// `DvmJobRepository::find_claimable_jobs`: submitted jobs only, oldest first.
+pub(crate) fn dvm_find_claimable_jobs(
+    txn: &RoTxn<'_>,
+    databases: &Databases,
+    limit: u64,
+    kinds: Option<&[Kind]>,
+) -> Result<Vec<DvmJob>, StorageError> {
+    let take = usize::try_from(limit).unwrap_or(usize::MAX);
+    if take == 0 {
+        return Ok(Vec::new());
+    }
+    let prefix = text_part(
+        DvmJobStatus::Submitted.as_str(),
+        "dvm_jobs_by_status_created_at",
+        "status",
+    )?;
+    let mut jobs = Vec::new();
+    for entry in databases
+        .dvm_jobs_by_status_created_at
+        .prefix_iter(txn, &prefix)?
+    {
+        let (key, _) = entry?;
+        let id = encoding::event_id_from(&key[key.len() - 32..])?;
+        let Some(job) = dvm_find_by_id(txn, databases, &id)? else {
+            continue;
+        };
+        if kinds.is_some_and(|kinds| !kinds.is_empty() && !kinds.contains(&job.kind)) {
+            continue;
+        }
+        jobs.push(job);
+        if jobs.len() >= take {
+            break;
+        }
+    }
     Ok(jobs)
 }
 

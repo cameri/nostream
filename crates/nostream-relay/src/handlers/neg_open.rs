@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use nostream_core::Filter;
 use nostream_core::filter::count_filter_values;
 use nostream_core::messages::{NegMsgMessage, NegOpenMessage, RelayMessage};
 use nostream_core::nip42;
 use nostream_storage::repositories::ReconciliationItem;
 
-use crate::error::RelayError;
+use crate::handlers::reconciliation_read::{BudgetedRead, ReadPurpose, read_items_within_budget};
 use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
 use crate::negentropy_sessions::{
-    NegentropySession, NegentropySessionToken, NegentropySessions, PublishOutcome,
+    NegentropyReservation, NegentropySession, NegentropySessionToken, NegentropySessions,
+    PublishOutcome,
 };
 use crate::nip77::{
     NEGENTROPY_FRAME_SIZE_LIMIT, Nip77Limits, get_nip77_limits, is_nip77_active,
@@ -29,7 +29,7 @@ pub fn begin(message: NegOpenMessage, context: &Arc<HandlerContext>) -> Option<H
     } = message;
     let sessions = context.connection.negentropy_sessions();
 
-    if !is_nip77_active(&context.settings) {
+    if !is_nip77_active(&context.settings) || context.reconciliation_budget.max_concurrent() == 0 {
         reject(
             &sessions,
             context,
@@ -45,7 +45,9 @@ pub fn begin(message: NegOpenMessage, context: &Arc<HandlerContext>) -> Option<H
     }
 
     let limits = get_nip77_limits(&context.settings);
-    let Some(token) = sessions.reserve(&subscription_id, limits.max_sessions_per_connection) else {
+    let Some(reservation) =
+        sessions.reserve_with_cancellation(&subscription_id, limits.max_sessions_per_connection)
+    else {
         reject(
             &sessions,
             context,
@@ -57,7 +59,7 @@ pub fn begin(message: NegOpenMessage, context: &Arc<HandlerContext>) -> Option<H
         );
         return None;
     };
-
+    let token = reservation.token();
     let context = Arc::clone(context);
 
     Some(Box::pin(async move {
@@ -69,6 +71,7 @@ pub fn begin(message: NegOpenMessage, context: &Arc<HandlerContext>) -> Option<H
             limits,
             sessions,
             context,
+            reservation,
         )
         .await;
     }))
@@ -83,18 +86,82 @@ async fn process(
     limits: Nip77Limits,
     sessions: Arc<NegentropySessions>,
     context: Arc<HandlerContext>,
+    mut reservation: NegentropyReservation,
 ) {
-    let items = match read_items(&context, &filter, limits.max_events_per_session).await {
-        Ok(items) => {
+    let items = match read_items_within_budget(
+        reservation.cancellation(),
+        &context,
+        &filter,
+        ReadPurpose::Opening {
+            max_events: limits.max_events_per_session,
+        },
+    )
+    .await
+    {
+        BudgetedRead::Finished(Ok(items)) => {
             sessions.end_read(token);
             items
         }
-        Err(error) => {
+        BudgetedRead::Finished(Err(error)) => {
             tracing::debug!(
                 error = %error,
                 subscription_id = %subscription_id,
                 "NEG-OPEN failed to read reconciliation items"
             );
+            sessions.end_read(token);
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: unable to process negentropy request",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::Cancelled => {
+            // A close, replacement, timeout or drain no longer owns this id; the newer owner
+            // or close path replies (or deliberately stays silent), so this worker sends
+            // nothing.
+            sessions.end_read(token);
+            return;
+        }
+        BudgetedRead::BudgetTimedOut => {
+            sessions.end_read(token);
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "blocked: too many reconciliation reads in progress",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::ReadTimedOut => {
+            tracing::debug!(
+                subscription_id = %subscription_id,
+                max_read_duration = ?context.reconciliation_budget.max_read_duration(),
+                "NEG-OPEN reconciliation read timed out"
+            );
+            sessions.end_read(token);
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: reconciliation read timed out",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::BudgetUnavailable => {
             sessions.end_read(token);
             sessions.fail_if_current(
                 &subscription_id,
@@ -234,31 +301,6 @@ async fn process(
             );
         }
     }
-}
-
-async fn read_items(
-    context: &HandlerContext,
-    filter: &Filter,
-    max_events: u64,
-) -> Result<Vec<ReconciliationItem>, RelayError> {
-    let mut stream = context
-        .stores
-        .events
-        .find_reconciliation_items(filter)
-        .await?;
-    let cap = usize::try_from(max_events)
-        .unwrap_or(usize::MAX)
-        .saturating_add(1);
-    let mut items = Vec::new();
-
-    while let Some(item) = stream.next().await {
-        items.push(item?);
-        if items.len() >= cap {
-            break;
-        }
-    }
-
-    Ok(items)
 }
 
 fn rejection(

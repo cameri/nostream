@@ -1,19 +1,29 @@
 //! The `neg-msg-message-handler.ts` handler (NIP-77).
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use nostream_core::EventId;
+use nostream_core::Filter;
 use nostream_core::messages::{NegMsgMessage, RelayMessage};
 use nostream_core::nip42;
 
-use crate::handlers::{HandlerContext, neg_err_message};
-use crate::negentropy_sessions::PublishOutcome;
+use crate::error::RelayError;
+use crate::handlers::reconciliation_read::{BudgetedRead, ReadPurpose, read_items_within_budget};
+use crate::handlers::{HandlerContext, HandlerFuture, neg_err_message};
+use crate::negentropy_sessions::{NegentropyRound, PublishOutcome, RoundAdmission};
 use crate::nip77::is_nip77_active;
 
-/// `handleMessage` (`:22-68`): answer one round of an open negentropy session.
-pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
-    let subscription_id = message.subscription_id;
+/// The handler's ordering-sensitive prefix: take the session, restart its idle timer, and
+/// check current authorization on the connection loop before spawning the visibility refresh
+/// and reconciliation continuation.
+pub fn begin(message: NegMsgMessage, context: &Arc<HandlerContext>) -> Option<HandlerFuture> {
+    let subscription_id = message.subscription_id.clone();
     let sessions = context.connection.negentropy_sessions();
 
-    if !is_nip77_active(&context.settings) {
-        // Turned off while a session was open: end it instead of leaving it half-served.
+    if !is_nip77_active(&context.settings) || context.reconciliation_budget.max_concurrent() == 0 {
+        // Turned off while a session was open, or no primary read capacity exists: end it
+        // instead of leaving it half-served.
         sessions.close_and_publish(
             &subscription_id,
             &context.sink,
@@ -23,23 +33,41 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
                 None,
             ),
         );
-        return;
+        return None;
     }
 
-    let Some((session, token)) = sessions.touch(&subscription_id) else {
-        context.send_neg_err(
-            &subscription_id,
-            "closed: unknown negentropy subscription",
-            None,
-        );
-        return;
+    let round = match sessions.begin_round(&subscription_id) {
+        RoundAdmission::Ready(round) => round,
+        RoundAdmission::Missing => {
+            context.send_neg_err(
+                &subscription_id,
+                "closed: unknown negentropy subscription",
+                None,
+            );
+            return None;
+        }
+        RoundAdmission::Busy(token) => {
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "blocked: a reconciliation round is already in progress",
+                    None,
+                ),
+            );
+            return None;
+        }
     };
-
-    let filter = session
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .filter
-        .clone();
+    let token = round.token();
+    let filter = {
+        let session = round.session();
+        let session = session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        session.filter.clone()
+    };
 
     // Access can lapse while a session is open (e.g. NIP-42 auth expiring), so check it on
     // every message.
@@ -58,14 +86,129 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
                 None,
             ),
         );
+        return None;
+    }
+
+    let context = Arc::clone(context);
+
+    Some(Box::pin(async move {
+        process(message, round, filter, context).await;
+    }))
+}
+
+enum RoundFailure {
+    Visibility(RelayError),
+    Reconcile(RelayError),
+}
+
+async fn process(
+    message: NegMsgMessage,
+    mut round: NegentropyRound,
+    filter: Filter,
+    context: Arc<HandlerContext>,
+) {
+    let subscription_id = message.subscription_id.clone();
+    let sessions = context.connection.negentropy_sessions();
+    let token = round.token();
+    let session = round.session();
+
+    // Revalidate the session's snapshot against the store's current visibility before every
+    // round, so events soft-deleted or hidden by NIP-56 moderation after NEG-OPEN cannot be
+    // disclosed by a later NEG-MSG (#1690). The check is restricted to the sealed snapshot's
+    // candidates, so newly arrived events cannot displace an older snapshot id.
+    let live_items = match read_items_within_budget(
+        round.cancellation(),
+        &context,
+        &filter,
+        ReadPurpose::Visibility { session: &session },
+    )
+    .await
+    {
+        BudgetedRead::Finished(Ok(items)) => items,
+        BudgetedRead::Finished(Err(error)) => {
+            tracing::debug!(
+                error = %error,
+                subscription_id = %subscription_id,
+                "NEG-MSG could not refresh reconciliation snapshot"
+            );
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: unable to process negentropy request",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::Cancelled => {
+            // A close, replacement, timeout or drain already removed this session; the close
+            // path or its timer replies, so this stale round stays silent.
+            return;
+        }
+        BudgetedRead::BudgetTimedOut => {
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "blocked: too many reconciliation reads in progress",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::ReadTimedOut => {
+            tracing::debug!(
+                subscription_id = %subscription_id,
+                max_read_duration = ?context.reconciliation_budget.max_read_duration(),
+                "NEG-MSG snapshot refresh timed out"
+            );
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: reconciliation read timed out",
+                    None,
+                ),
+            );
+            return;
+        }
+        BudgetedRead::BudgetUnavailable => {
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: unable to process negentropy request",
+                    None,
+                ),
+            );
+            return;
+        }
+    };
+
+    if !sessions.is_current(&subscription_id, token) {
         return;
     }
 
+    let live_ids: HashSet<EventId> = live_items.into_iter().map(|item| item.event_id).collect();
     let result = {
         let mut session = session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        session.reconcile(&message.message, context.now_secs())
+        match session.retain_current_visibility(&live_ids) {
+            Ok(()) => session
+                .reconcile(&message.message, context.now_secs())
+                .map_err(RoundFailure::Reconcile),
+            Err(error) => Err(RoundFailure::Visibility(error)),
+        }
     };
 
     match result {
@@ -73,9 +216,8 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
             // The session-state lock makes this publication atomic with replacement, close,
             // idle-timeout and live-auth transitions; a stale or unauthorized round is
             // dropped rather than sent.
-            let outcome = sessions.publish_if_current(
-                &subscription_id,
-                token,
+            let outcome = sessions.publish_round_if_current(
+                &mut round,
                 &context.sink,
                 &RelayMessage::NegMsg(NegMsgMessage {
                     subscription_id: subscription_id.clone(),
@@ -102,7 +244,24 @@ pub fn handle(message: NegMsgMessage, context: &HandlerContext) {
                 );
             }
         }
-        Err(error) => {
+        Err(RoundFailure::Visibility(error)) => {
+            tracing::debug!(
+                error = %error,
+                subscription_id = %subscription_id,
+                "NEG-MSG could not rebuild reconciliation snapshot"
+            );
+            sessions.fail_if_current(
+                &subscription_id,
+                token,
+                &context.sink,
+                &neg_err_message(
+                    &subscription_id,
+                    "error: unable to process negentropy request",
+                    None,
+                ),
+            );
+        }
+        Err(RoundFailure::Reconcile(error)) => {
             // NIP-77: after a NEG-ERR the subscription is closed.
             tracing::debug!(
                 error = %error,

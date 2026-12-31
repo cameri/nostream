@@ -784,3 +784,17 @@ fn the_version_and_software_are_the_callers() {
         "an npub1… info.pubkey is advertised as hex"
     );
 }
+
+#[test]
+fn runtime_zero_nip77_capacity_removes_77_from_supported_nips() {
+    let mut settings = shipped();
+    settings.nip77.as_mut().expect("the shipped nip77").enabled = true;
+    let available = value(&settings, "0.1.0", None);
+    assert!(advertised(&available).contains(&77));
+
+    let unavailable = serde_json::to_value(nip11::document_with_nip77_available(
+        &settings, "0.1.0", None, false,
+    ))
+    .expect("a document");
+    assert!(!advertised(&unavailable).contains(&77));
+}

@@ -103,6 +103,11 @@ pub struct InMemoryEventRepository {
     deletes: Mutex<Vec<(Pubkey, Vec<EventId>)>>,
     address_deletes: Mutex<Vec<(Pubkey, Kind, String, i64)>>,
     delete_except_kinds_calls: Mutex<Vec<(Pubkey, Vec<Kind>)>>,
+    /// When set, `create` holds until a permit is released, which is how a test keeps the
+    /// publish/vanish race window open.
+    create_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    creates_started_count: AtomicU64,
+    create_signal: Notify,
     /// When set, `find_by_filters` holds its stream until a permit is released, which is how
     /// a test gets a read in flight long enough to `CLOSE` it.
     read_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -146,6 +151,29 @@ impl InMemoryEventRepository {
     /// Makes every `create` fail, to exercise the handler's error path.
     pub fn fail_create(&self, fail: bool) {
         self.fail_count.store(fail, Ordering::SeqCst);
+    }
+
+    /// Makes every `create` wait for a permit. Grant one with `Semaphore::add_permits` to
+    /// let it through.
+    pub fn gate_creates(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+
+        *self
+            .create_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&gate));
+
+        gate
+    }
+
+    /// Resolves when a `create` call has started, including one a gate is holding.
+    pub fn create_started(&self) -> impl Future<Output = ()> + '_ {
+        self.create_signal.notified()
+    }
+
+    /// How many `create` calls have started, including one a gate is holding.
+    pub fn creates_started(&self) -> u64 {
+        self.creates_started_count.load(Ordering::SeqCst)
     }
 
     /// Makes every `count_by_filters` fail.
@@ -421,6 +449,18 @@ fn without_empty_tag_criteria(filter: &Filter) -> Option<Filter> {
 impl EventRepository for InMemoryEventRepository {
     fn create<'a>(&'a self, record: &'a EventRecord) -> StorageFuture<'a, u64> {
         Box::pin(async move {
+            self.creates_started_count.fetch_add(1, Ordering::SeqCst);
+            self.create_signal.notify_one();
+
+            let gate = self
+                .create_gate
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(gate) = gate {
+                let _ = gate.acquire().await;
+            }
+
             if self.fail_count.load(Ordering::SeqCst) {
                 return Err(StorageError::InvalidArgument {
                     message: "in-memory double: create failed",
@@ -1795,11 +1835,24 @@ impl InviteCodeRepository for InMemoryInviteCodeRepository {
     }
 }
 
+/// Applies one status update to a job row, leaving fields an `Absent` update does not name.
+fn apply_dvm_update(job: &mut DvmJob, update: &DvmJobUpdate) {
+    job.status = update.status;
+    if let FieldUpdate::Set(result) = &update.result_event_id {
+        job.result_event_id = Some(*result);
+    }
+    if let FieldUpdate::Set(error) = &update.error {
+        job.error = Some(error.clone());
+    }
+    job.updated_at = chrono::Utc::now();
+}
+
 /// A DVM job repository holding its rows in memory.
 #[derive(Debug, Default)]
 pub struct InMemoryDvmJobRepository {
     jobs: Mutex<Vec<DvmJob>>,
     pending_calls: Mutex<Vec<(u64, Option<Vec<Kind>>)>>,
+    claimable_calls: Mutex<Vec<(u64, Option<Vec<Kind>>)>>,
     assigned: Mutex<Vec<(EventId, i32)>>,
     updates: Mutex<Vec<DvmJobUpdate>>,
     fail_writes: AtomicBool,
@@ -1835,6 +1888,14 @@ impl InMemoryDvmJobRepository {
     /// The `(limit, kinds)` of every `find_pending_jobs`.
     pub fn pending_calls(&self) -> Vec<(u64, Option<Vec<Kind>>)> {
         self.pending_calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// The `(limit, kinds)` of every `find_claimable_jobs`.
+    pub fn claimable_calls(&self) -> Vec<(u64, Option<Vec<Kind>>)> {
+        self.claimable_calls
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -1959,16 +2020,44 @@ impl DvmJobRepository for InMemoryDvmJobRepository {
                 return Ok::<Option<DvmJob>, StorageError>(None);
             };
 
-            job.status = update.status;
-            if let FieldUpdate::Set(result) = &update.result_event_id {
-                job.result_event_id = Some(*result);
-            }
-            if let FieldUpdate::Set(error) = &update.error {
-                job.error = Some(error.clone());
-            }
-            job.updated_at = chrono::Utc::now();
+            apply_dvm_update(job, update);
 
             Ok(Some(job.clone()))
+        })
+    }
+
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>> {
+        Box::pin(async move {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err(StorageError::InvalidArgument {
+                    message: "in-memory double: the dvm job write failed",
+                });
+            }
+
+            let updated = {
+                let mut jobs = self
+                    .jobs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let Some(job) = jobs.iter_mut().find(|job| job.id == update.id) else {
+                    return Ok::<Option<DvmJob>, StorageError>(None);
+                };
+                if !job.status.is_pending() {
+                    return Ok(None);
+                }
+                apply_dvm_update(job, update);
+                job.clone()
+            };
+
+            self.updates
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(update.clone());
+
+            Ok(Some(updated))
         })
     }
 
@@ -1994,6 +2083,34 @@ impl DvmJobRepository for InMemoryDvmJobRepository {
                     matches!(job.status, DvmJobStatus::Submitted | DvmJobStatus::PickedUp)
                 })
                 .filter(|job| kinds.is_none_or(|kinds| kinds.contains(&job.kind)))
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn find_claimable_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>> {
+        Box::pin(async move {
+            self.claimable_calls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((limit, kinds.map(<[Kind]>::to_vec)));
+
+            let jobs = self
+                .jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            Ok(jobs
+                .iter()
+                .filter(|job| job.status == DvmJobStatus::Submitted)
+                .filter(|job| {
+                    kinds.is_none_or(|kinds| kinds.is_empty() || kinds.contains(&job.kind))
+                })
                 .take(limit as usize)
                 .cloned()
                 .collect())

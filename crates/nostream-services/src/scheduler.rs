@@ -4,12 +4,18 @@
 //! One [`Supervisor`] runs every registered worker as its own tokio task, restarts a worker
 //! that returns an error or panics after [`DEFAULT_RESTART_DELAY`] (unless a drain has begun),
 //! leaves a worker that returns `Ok` finished, and on drain waits at most its deadline before
-//! aborting what is left. A worker's error never fails the process.
+//! aborting what is left. A worker's error never fails the process. A spec may carry an
+//! optional cleanup waiter ([`WorkerSpec::with_cleanup_waiter`]); after the worker tasks have
+//! ended or been aborted the drain awaits every registered waiter concurrently under the same
+//! drain deadline, so tracked drop cleanup that completes in time is finished before the
+//! supervisor returns while a wedged cleanup cannot hold shutdown past that deadline or starve
+//! another worker's cleanup.
 
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use nostream_core::lifecycle::{ShutdownState, resolve_drain_timeout};
 use tokio::task::{Id, JoinSet};
 
@@ -27,17 +33,36 @@ pub type WorkerFuture = Pin<Box<dyn Future<Output = Result<(), ServicesError>> +
 /// Builds a worker's body. Called again on every restart.
 pub type WorkerFactory = Box<dyn Fn(ShutdownState) -> WorkerFuture + Send + Sync>;
 
+/// Waits for one worker's tracked drop cleanup to become idle.
+pub type CleanupFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Reports a worker's tracked drop cleanup; the returned future resolves once it is idle.
+pub type CleanupWaiter = Box<dyn Fn() -> CleanupFuture + Send + Sync>;
+
 /// One registered worker.
 pub struct WorkerSpec {
     /// The name a restart and a drain log line carries.
     pub name: &'static str,
     pub run: WorkerFactory,
+    /// Optional waiter for the worker's tracked drop cleanup; `None` when it has none.
+    pub cleanup: Option<CleanupWaiter>,
 }
 
 impl WorkerSpec {
     /// A worker from its name and body.
     pub fn new(name: &'static str, run: WorkerFactory) -> Self {
-        Self { name, run }
+        Self {
+            name,
+            run,
+            cleanup: None,
+        }
+    }
+
+    /// Attaches a waiter the drain awaits concurrently under the remaining drain deadline once
+    /// the worker tasks have finished or been aborted.
+    pub fn with_cleanup_waiter(mut self, cleanup: CleanupWaiter) -> Self {
+        self.cleanup = Some(cleanup);
+        self
     }
 }
 
@@ -160,7 +185,8 @@ impl Supervisor {
             }
         }
 
-        let deadline = tokio::time::sleep(self.drain_deadline);
+        let drain_deadline = tokio::time::Instant::now() + self.drain_deadline;
+        let deadline = tokio::time::sleep_until(drain_deadline);
         tokio::pin!(deadline);
 
         while !tasks.is_empty() {
@@ -172,10 +198,32 @@ impl Supervisor {
                         "terminating workers after the drain deadline"
                     );
                     tasks.abort_all();
+                    // Dropping an aborted worker future runs its drop cleanup, so join the
+                    // cancelled tasks before waiting on the cleanup waiters below.
+                    while tasks.join_next().await.is_some() {}
                     break;
                 }
             }
         }
+
+        let cleanups = self.specs.iter().filter_map(|spec| {
+            spec.cleanup.as_ref().map(|cleanup| {
+                let name = spec.name;
+                let cleanup = cleanup();
+                async move {
+                    if tokio::time::timeout_at(drain_deadline, cleanup)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!(
+                            worker = name,
+                            "cleanup did not finish within the drain deadline"
+                        );
+                    }
+                }
+            })
+        });
+        join_all(cleanups).await;
 
         Ok(())
     }

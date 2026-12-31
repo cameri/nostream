@@ -45,8 +45,9 @@ use crate::repositories::{
     InvoiceRepository, InvoiceStatus, NewDeliveryLogEntry, NewReport, Nip05Verification,
     Nip05VerificationRepository, NotificationDeliveryLogRepository, NotificationOutboxRepository,
     OutboxMessage, OutboxPayload, PeeringPayment, PeeringPaymentCursor, PeeringPaymentRepository,
-    PeeringSettlementOutcome, QueryStream, ReconciliationItem, Report, ReportRepository,
-    ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch, UserRepository,
+    PeeringSettlementOutcome, QueryStream, ReconciliationItem, ReconciliationRead, Report,
+    ReportRepository, ScanCursor, SearchRule, StorageFuture, StreamedEvent, User, UserPatch,
+    UserRepository,
 };
 
 /// The fixed map size every environment is opened with: `Env::resize` is `unsafe` and this
@@ -714,6 +715,45 @@ impl EventRepository for LmdbBackend {
         })
     }
 
+    fn open_reconciliation_revalidation<'a>(
+        &'a self,
+        filter: &'a Filter,
+        candidates: &'a [EventId],
+    ) -> StorageFuture<'a, ReconciliationRead<'a>> {
+        Box::pin(async move {
+            if candidates.is_empty() {
+                return Ok(ReconciliationRead {
+                    stream: Box::pin(futures_util::stream::empty()),
+                    cancel: Box::new(|| {}),
+                    settled: Box::pin(std::future::ready(())),
+                });
+            }
+
+            let filter = filter.clone();
+            let candidates = candidates.to_vec();
+            let gates = self.gates();
+            let now = self.now_secs();
+            let items = self
+                .read(move |txn, databases| {
+                    events::revalidate_reconciliation_items(
+                        txn,
+                        databases,
+                        &filter,
+                        &gates,
+                        now,
+                        &candidates,
+                    )
+                })
+                .await?;
+
+            Ok(ReconciliationRead {
+                stream: Box::pin(futures_util::stream::iter(items.into_iter().map(Ok))),
+                cancel: Box::new(|| {}),
+                settled: Box::pin(std::future::ready(())),
+            })
+        })
+    }
+
     fn find_stored<'a>(&'a self, id: &'a EventId) -> StorageFuture<'a, Option<EventRecord>> {
         Box::pin(async move {
             let id = *id;
@@ -1168,7 +1208,22 @@ impl Nip05VerificationRepository for LmdbBackend {
             let verification = verification.clone();
             let now = self.now();
             self.write(move |txn, databases| {
-                metadata::nip05_upsert(txn, databases, &verification, now)
+                metadata::nip05_upsert(txn, databases, &verification, now, now)
+            })
+            .await
+        })
+    }
+
+    fn upsert_preserving_updated_at<'a>(
+        &'a self,
+        verification: &'a Nip05Verification,
+    ) -> StorageFuture<'a, u64> {
+        Box::pin(async move {
+            let verification = verification.clone();
+            let now = self.now();
+            let updated_at = verification.updated_at;
+            self.write(move |txn, databases| {
+                metadata::nip05_upsert(txn, databases, &verification, now, updated_at)
             })
             .await
         })
@@ -1318,6 +1373,20 @@ impl DvmJobRepository for LmdbBackend {
         })
     }
 
+    fn update_status_if_pending<'a>(
+        &'a self,
+        update: &'a DvmJobUpdate,
+    ) -> StorageFuture<'a, Option<DvmJob>> {
+        Box::pin(async move {
+            let update = update.clone();
+            let now = self.now();
+            self.write(move |txn, databases| {
+                metadata::dvm_update_status_if_pending(txn, databases, &update, now)
+            })
+            .await
+        })
+    }
+
     fn find_pending_jobs<'a>(
         &'a self,
         limit: u64,
@@ -1327,6 +1396,20 @@ impl DvmJobRepository for LmdbBackend {
             let kinds = kinds.map(<[Kind]>::to_vec);
             self.read(move |txn, databases| {
                 metadata::dvm_find_pending_jobs(txn, databases, limit, kinds.as_deref())
+            })
+            .await
+        })
+    }
+
+    fn find_claimable_jobs<'a>(
+        &'a self,
+        limit: u64,
+        kinds: Option<&'a [Kind]>,
+    ) -> StorageFuture<'a, Vec<DvmJob>> {
+        Box::pin(async move {
+            let kinds = kinds.map(<[Kind]>::to_vec);
+            self.read(move |txn, databases| {
+                metadata::dvm_find_claimable_jobs(txn, databases, limit, kinds.as_deref())
             })
             .await
         })
