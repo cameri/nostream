@@ -35,6 +35,8 @@ use heed::types::Bytes;
 use heed::{Database, Env, RoTxn, RwTxn};
 use nostream_config::Settings;
 use nostream_core::{Clock, EventId, Filter, Kind, Pubkey, SystemClock};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use crate::backend::LmdbEnv;
 use crate::error::StorageError;
@@ -599,6 +601,62 @@ fn partial_delete(deleted: u64, cause: StorageError) -> StorageError {
     }
 }
 
+/// Adapts one LMDB revalidation scan into a [`ReconciliationRead`] whose `settled` future
+/// resolves only after the blocking transaction worker has finished (#1721).
+///
+/// The stream is fed by a oneshot result channel; dropping it early does not stop the blocking
+/// scan, but the worker still finishes and releases the relay's read permit through `settled`.
+fn reconciliation_read_from_blocking(
+    task: JoinHandle<Result<Vec<ReconciliationItem>, StorageError>>,
+) -> ReconciliationRead<'static> {
+    let (sender, receiver) = oneshot::channel();
+    let worker = tokio::spawn(async move {
+        let result = match task.await {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::debug!(error = %error, "LMDB reconciliation scan task failed");
+                Err(StorageError::LmdbTaskCancelled)
+            }
+        };
+        let _ = sender.send(result);
+    });
+
+    enum State {
+        Waiting(oneshot::Receiver<Result<Vec<ReconciliationItem>, StorageError>>),
+        Yielding(std::vec::IntoIter<ReconciliationItem>),
+        Finished,
+    }
+
+    let stream = futures_util::stream::unfold(State::Waiting(receiver), |mut state| async move {
+        loop {
+            match state {
+                State::Waiting(receiver) => match receiver.await {
+                    Ok(Ok(items)) => state = State::Yielding(items.into_iter()),
+                    Ok(Err(error)) => {
+                        return Some((Err(error), State::Finished));
+                    }
+                    Err(_) => {
+                        return Some((Err(StorageError::LmdbTaskCancelled), State::Finished));
+                    }
+                },
+                State::Yielding(ref mut buffer) => match buffer.next() {
+                    Some(item) => return Some((Ok(item), state)),
+                    None => return None,
+                },
+                State::Finished => return None,
+            }
+        }
+    });
+
+    ReconciliationRead {
+        stream: Box::pin(stream),
+        cancel: Box::new(|| {}),
+        settled: Box::pin(async move {
+            let _ = worker.await;
+        }),
+    }
+}
+
 impl EventRepository for LmdbBackend {
     fn create<'a>(&'a self, record: &'a EventRecord) -> StorageFuture<'a, u64> {
         Box::pin(async move {
@@ -733,24 +791,21 @@ impl EventRepository for LmdbBackend {
             let candidates = candidates.to_vec();
             let gates = self.gates();
             let now = self.now_secs();
-            let items = self
-                .read(move |txn, databases| {
-                    events::revalidate_reconciliation_items(
-                        txn,
-                        databases,
-                        &filter,
-                        &gates,
-                        now,
-                        &candidates,
-                    )
-                })
-                .await?;
+            let env = self.env.clone();
+            let databases = self.databases;
+            let task = tokio::task::spawn_blocking(move || {
+                let transaction = env.read_txn()?;
+                events::revalidate_reconciliation_items(
+                    &transaction,
+                    &databases,
+                    &filter,
+                    &gates,
+                    now,
+                    &candidates,
+                )
+            });
 
-            Ok(ReconciliationRead {
-                stream: Box::pin(futures_util::stream::iter(items.into_iter().map(Ok))),
-                cancel: Box::new(|| {}),
-                settled: Box::pin(std::future::ready(())),
-            })
+            Ok(reconciliation_read_from_blocking(task))
         })
     }
 
@@ -1661,6 +1716,31 @@ mod tests {
 
     use super::testing::{clean_rows, database_keys};
     use super::*;
+
+    #[tokio::test]
+    async fn a_blocking_revalidation_read_settles_only_after_its_task_finishes() {
+        let (release, wait) = std::sync::mpsc::channel();
+        let task = tokio::task::spawn_blocking(
+            move || -> Result<Vec<ReconciliationItem>, StorageError> {
+                wait.recv().expect("released");
+                Ok(Vec::new())
+            },
+        );
+        let mut read = reconciliation_read_from_blocking(task);
+        drop(read.stream);
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), &mut read.settled)
+                .await
+                .is_err(),
+            "settled must not resolve while the blocking scan is still running"
+        );
+
+        release.send(()).expect("release the blocking task");
+        tokio::time::timeout(std::time::Duration::from_secs(2), &mut read.settled)
+            .await
+            .expect("settled resolves after the blocking task finishes");
+    }
 
     /// #1206 puts a second process on one store (the relay and its `--mcp-stdio` sidecar), so the
     /// marker check and rebuild are serialised by a file lock as well as the in-process mutex. A
