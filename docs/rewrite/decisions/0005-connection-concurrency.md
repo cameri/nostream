@@ -104,7 +104,7 @@ Three alternatives lost:
 
 The bound and the timeout are `RelayConfig` fields and not settings. The capture has no
 counterpart for either — it queues every frame without a limit
-(`src/adapters/web-socket-adapter.ts:150-155`; its pipeline never pushes back,
+(`src/adapters/web-socket-adapter.ts:191-196`; its pipeline never pushes back,
 `src/utils/stream.ts:11-18`) and its heartbeat is a process-wide interval — so a settings
 key would be an operator-facing surface mirroring nothing. `RelayConfig` is where this branch
 already keeps the knobs the capture fixes in code — with the tests setting the cadences they
@@ -119,7 +119,7 @@ constant wearing a config field's name — the state #989 was filed against. Bot
 place — `from_settings` is the only answer the relay runs with, so the compiled default and the
 document cannot disagree:
 "pub fn from_settings(settings: &Settings) -> Self {"
-(`crates/nostream-relay/src/relay.rs:212`), from leaves the document carries:
+(`crates/nostream-relay/src/relay.rs:144`), from leaves the document carries:
 "pub frame_memory_budget_bytes: Option<u64>," (`crates/nostream-config/src/settings.rs:71`). The
 write timeout and the per-socket queue bound stay
 `RelayConfig`-only, as this section decided; ADR 0008 carries what a zero means for the two that
