@@ -328,8 +328,8 @@ The disposition's first word is the class, from the list the spec fixes:
 | `src/utils/event-store.ts` | `crates/nostream-storage/src/event_store.rs` | `crates/nostream-storage/src/lib.rs:11` | moved |
 | `src/utils/event.ts` | `crates/nostream-core/src/event.rs` (`crates/nostream-kinds/src/lib.rs`, `crates/nostream-keys/src/filter.rs`) | `crates/nostream-core/src/lib.rs:12`, `crates/nostream-kinds/src/lib.rs:1`, `crates/nostream-keys/src/filter.rs:1` | split — core owns the event type, nostream-kinds classifies its kind and nostream-keys matches the indexed filter clauses |
 | `src/utils/ewma-rate-limiter.ts` | `crates/nostream-relay/src/limits.rs` | `crates/nostream-relay/src/lib.rs:13` | moved |
-| `src/utils/filter.ts` | `crates/nostream-core/src/filter.rs` | `crates/nostream-core/src/lib.rs:13` | moved |
-| `src/utils/geohash.ts` | `crates/nostream-core/src/filter.rs` | `crates/nostream-core/src/filter.rs:19` | moved — the alphabet and the #g prefix rule |
+| `src/utils/filter.ts` | `crates/nostream-core/src/filter.rs` (`crates/nostream-keys/src/filter.rs`) | `crates/nostream-core/src/lib.rs:13`, `crates/nostream-keys/src/filter.rs:2` | split — core counts filter values and identifies generic tag queries, and nostream-keys matches the #g wildcard |
+| `src/utils/geohash.ts` | `crates/nostream-core/src/filter.rs` | `crates/nostream-core/src/filter.rs:19`, `crates/nostream-core/src/filter.rs:550-552` | moved — the alphabet and validation of #g filter criteria |
 | `src/utils/hidden-content-cache.ts` | `crates/nostream-relay/src/hidden_content.rs` (`crates/nostream-storage/src/lib.rs`) | `crates/nostream-relay/src/lib.rs:13`, `crates/nostream-storage/src/lib.rs:11` | split — the mirror; storage owns the query |
 | `src/utils/html.ts` | `crates/nostream-admin/src/controllers/get_dashboard.rs` | `crates/nostream-admin/src/controllers/get_dashboard.rs:19-24` | moved — the only escape helper the tree needs, in the dashboard it renders |
 | `src/utils/http.ts` | `crates/nostream-core/src/lib.rs` (`crates/nostream-admin/src/lib.rs`) | `crates/nostream-core/src/lib.rs:14`, `crates/nostream-admin/src/lib.rs:15` | split — the request types; admin owns the response half |
@@ -468,7 +468,7 @@ so no row can name them.
 |---|---|
 | `crates/nostream-mcp/src` | the admin MCP server; the capture had no MCP surface (`crates/nostream-mcp/src/lib.rs:1-3`) |
 | `crates/nostream-scan/src` | extracted from the services' event-import reader so Kani can prove the element-end scanner (`crates/nostream-scan/src/lib.rs:1-9`) |
-| `crates/nostream-keys/src` | storage keys, index ranges, indexed filter predicates and fixed event headers checked by Kani (ADR 0011). `nostream-storage` owns Nostr type conversions and JSON serialization. |
+| `crates/nostream-keys/src/lib.rs` | storage key codecs, index ranges and fixed event headers for LMDB (ADR 0011). The filter predicates have TypeScript ancestors listed under `src/utils/event.ts` and `src/utils/filter.ts` above. |
 | `crates/nostream-storage/src/lmdb` | the LMDB backend, new work: the capture's store is Postgres only (ADR 0011) |
 | `crates/nostream-cli/src/commands/migrate.rs` | the PG→LMDB copy, new work: the capture has no migration tool (ADR 0013) |
 | `crates/nostream-relay/src/connection_cap.rs` | the per-address connection cap, a runtime concern the cluster model did not need (ADR 0005, ADR 0008) |

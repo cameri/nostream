@@ -1,4 +1,9 @@
-//! Storage keys, index ranges and fixed event headers shared by the relay and migration.
+//! Storage keys, index ranges, fixed event headers and indexed filter predicates.
+//!
+//! [`filter`] ports the indexed clauses of `isEventMatchingFilter` from `src/utils/event.ts`
+//! and the geohash wildcard helpers from `src/utils/filter.ts` at the TypeScript capture
+//! (`242a3001`). `nostream-core` handles wire types, validation, generic tag selection and
+//! in-memory NIP-50 search.
 //!
 //! `nostream-storage` converts Nostr public keys and kinds to `[u8; 32]` and `i32`.
 //! For replaceable keys it passes strings verbatim as [`DedupPart::Text`] and

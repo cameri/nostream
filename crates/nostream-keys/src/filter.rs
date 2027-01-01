@@ -1,4 +1,5 @@
-//! Indexed clauses of `isEventMatchingFilter` (`src/utils/event.ts:39-119`).
+//! Indexed clauses of `isEventMatchingFilter` (`src/utils/event.ts:39-107`) and the
+//! NIP-12 geohash prefix and wildcard rules (`src/utils/filter.ts:12-20`).
 //! Core handles the wire keys and search. The index only stores non-empty tag values.
 
 /// Borrow the filter without converting its kind list or allocating a second copy.

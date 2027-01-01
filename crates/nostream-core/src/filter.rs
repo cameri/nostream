@@ -548,7 +548,7 @@ fn validate_string_array(
 }
 
 /// `GEOHASH_FILTER_PATTERN`: base32 characters with at most one trailing `*`
-/// (`src/utils/geohash.ts:12`).
+/// (`src/utils/geohash.ts:7-9`).
 fn is_geohash_filter_value(value: &str) -> bool {
     let body = value.strip_suffix('*').unwrap_or(value);
 
