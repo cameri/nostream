@@ -10,6 +10,12 @@ export const getGrafanaBaseUrl = (): string => {
   return configured.replace(/\/+$/, '')
 }
 
+/**
+ * Whether GRAFANA_URL is set. Without it the dashboard shows no Grafana panels instead of framing
+ * the fallback URL, which has no Grafana behind it in the default deployment.
+ */
+export const isGrafanaConfigured = (): boolean => Boolean(process.env.GRAFANA_URL?.trim())
+
 export const getGrafanaDashboardUid = (): string => {
   const configured = process.env.GRAFANA_DASHBOARD_UID?.trim()
   return configured && configured.length > 0 ? configured : DEFAULT_DASHBOARD_UID

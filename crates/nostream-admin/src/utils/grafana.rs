@@ -31,6 +31,7 @@ pub fn dashboard_uid(configured: Option<&str>) -> String {
 /// Resolves the two settings from the environment's shape.
 pub fn settings(base_url: Option<&str>, dashboard_uid: Option<&str>) -> GrafanaSettings {
     GrafanaSettings {
+        configured: base_url.is_some_and(|value| !value.trim().is_empty()),
         base_url: self::base_url(base_url),
         dashboard_uid: self::dashboard_uid(dashboard_uid),
     }
@@ -85,5 +86,12 @@ mod tests {
         assert_eq!(resolved.dashboard_uid, "custom");
         assert_eq!(frame_origin(&resolved), "https://grafana.example");
         assert_eq!(settings(Some("   "), None).base_url, DEFAULT_GRAFANA_URL);
+    }
+
+    #[test]
+    fn only_a_set_grafana_url_counts_as_configured() {
+        assert!(!settings(None, None).configured);
+        assert!(!settings(Some("   "), Some("custom")).configured);
+        assert!(settings(Some("https://grafana.example"), None).configured);
     }
 }

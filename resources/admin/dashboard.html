@@ -175,7 +175,8 @@
 
           <section class="dashboard-section">
             <h2 class="section-title">Charts</h2>
-            <div class="row g-3">
+            <div id="grafana-empty" class="panel-card admin-muted small d-none">No Grafana is configured. Set GRAFANA_URL to show the charts here.</div>
+            <div id="grafana-charts" class="row g-3">
               <div class="col-12 col-xl-6">
                 <div class="panel-card chart-panel overflow-hidden">
                   <div class="panel-header"><span class="module-code">CHT</span> Events per second (15m)</div>
@@ -669,6 +670,7 @@
         grafanaUrl: '{{grafana_url}}',
         grafanaBaseUrl: '{{grafana_base_url}}',
         grafanaDashboardUid: '{{grafana_dashboard_uid}}',
+        grafanaConfigured: '{{grafana_configured}}' === 'true',
       }
     </script>
     <script src="{{path_prefix}}/admin/assets/spark-field.js" nonce="{{nonce}}"></script>

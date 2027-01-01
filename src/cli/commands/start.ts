@@ -6,11 +6,48 @@ import { StartOptions } from '../types'
 import { ensureConfigBootstrap, ensureI2PDataDir, ensureNotRoot, ensureTorDataDir } from '../utils/bootstrap'
 import { createPortOverrideComposeFile, runDockerCompose } from '../utils/docker'
 import { logStep } from '../utils/output'
-import { getProjectPath } from '../utils/paths'
+import { getEnvFilePath, getProjectPath } from '../utils/paths'
 import { runCommand } from '../utils/process'
 
 const FQDN_REGEX =
   /^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
+
+const envFileDefinesGrafanaUrl = (): boolean => {
+  const envPath = getEnvFilePath()
+  if (!fs.existsSync(envPath)) {
+    return false
+  }
+  return /^\s*(?:export\s+)?GRAFANA_URL\s*=/m.test(fs.readFileSync(envPath, 'utf-8'))
+}
+
+const COMPOSE_UP_VALUE_OPTIONS = new Set([
+  '--attach',
+  '--exit-code-from',
+  '--no-attach',
+  '--pull',
+  '--scale',
+  '-t',
+  '--timeout',
+  '--wait-timeout',
+])
+
+const startsBundledGrafana = (args: string[]): boolean => {
+  const services: string[] = []
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]
+    if (arg === '--') {
+      continue
+    }
+    if (arg.startsWith('-')) {
+      if (COMPOSE_UP_VALUE_OPTIONS.has(arg)) {
+        index += 1
+      }
+      continue
+    }
+    services.push(arg)
+  }
+  return services.length === 0 || services.includes('grafana')
+}
 
 const ensureNginxBootstrap = async (): Promise<void> => {
   const relayDomain = process.env.RELAY_DOMAIN?.trim()
@@ -110,13 +147,26 @@ export const runStart = async (options: StartOptions, passthrough: string[]): Pr
   }
 
   const env: NodeJS.ProcessEnv = {}
+  const composePassthrough = passthrough.filter((arg) => arg !== '--')
 
   if (options.debug) {
     env.DEBUG = process.env.DEBUG || 'primary:*,worker:*,knex:*'
   }
 
+  // `nostream start` brings up the bundled Grafana service, so point the relay at it when
+  // GRAFANA_URL is neither exported nor set in the project's `.env` (Compose reads `.env`
+  // itself; an explicit value, including an empty one, takes precedence), and when the
+  // Compose service selection includes Grafana. A bare `docker compose up nostream` (without
+  // Grafana) leaves it unset and shows the empty state.
+  if (
+    startsBundledGrafana(composePassthrough) &&
+    process.env.GRAFANA_URL === undefined &&
+    !envFileDefinesGrafanaUrl()
+  ) {
+    env.GRAFANA_URL = 'http://127.0.0.1:7777'
+  }
+
   const spinner = ora('Starting relay...').start()
-  const composePassthrough = passthrough.filter((arg) => arg !== '--')
   const upArgs = ['up', '--build', '--remove-orphans', ...(options.detach ? ['-d'] : []), ...composePassthrough]
 
   try {

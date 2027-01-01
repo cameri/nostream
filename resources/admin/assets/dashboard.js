@@ -339,6 +339,15 @@
   }
 
   const loadGrafanaFrames = () => {
+    // Without GRAFANA_URL there is no Grafana to frame: show the empty state, not four error pages.
+    const grafanaConfigured = config.grafanaConfigured === true
+    document.getElementById('grafana-charts')?.classList.toggle('d-none', !grafanaConfigured)
+    document.getElementById('grafana-empty')?.classList.toggle('d-none', grafanaConfigured)
+    document.getElementById('grafana-link')?.classList.toggle('d-none', !grafanaConfigured)
+    if (!grafanaConfigured) {
+      return
+    }
+
     document.querySelectorAll('.grafana-frame').forEach((frame) => {
       if (!frame.dataset.panelId || frame.src) {
         return

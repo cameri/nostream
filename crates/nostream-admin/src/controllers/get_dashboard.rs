@@ -54,6 +54,10 @@ pub fn render(
         )
         .replace("{{grafana_base_url}}", &escape_html(&settings.base_url))
         .replace(
+            "{{grafana_configured}}",
+            if settings.configured { "true" } else { "false" },
+        )
+        .replace(
             "{{grafana_dashboard_uid}}",
             &escape_html(&settings.dashboard_uid),
         )
@@ -103,5 +107,17 @@ mod tests {
         let rendered = render(template, "A & B <x>", "/nostr", "nonce-1", &settings);
         assert!(!rendered.contains("{{"));
         assert!(rendered.starts_with("A &amp; B &lt;x&gt;|/nostr|nonce-1|"));
+    }
+
+    #[test]
+    fn the_template_learns_whether_grafana_is_configured() {
+        let unset = crate::state::GrafanaSettings::default();
+        assert_eq!(
+            render("{{grafana_configured}}", "n", "", "", &unset),
+            "false"
+        );
+
+        let set = crate::utils::grafana::settings(Some("https://grafana.example"), None);
+        assert_eq!(render("{{grafana_configured}}", "n", "", "", &set), "true");
     }
 }

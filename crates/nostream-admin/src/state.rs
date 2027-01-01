@@ -275,6 +275,9 @@ impl std::fmt::Debug for PrometheusMetrics {
 pub struct GrafanaSettings {
     pub base_url: String,
     pub dashboard_uid: String,
+    /// Whether `GRAFANA_URL` was set. Without it the dashboard shows no Grafana panels instead
+    /// of framing the fallback URL, which has no Grafana behind it in the default deployment.
+    pub configured: bool,
 }
 
 impl Default for GrafanaSettings {
@@ -282,6 +285,7 @@ impl Default for GrafanaSettings {
         Self {
             base_url: "http://127.0.0.1:7777".to_owned(),
             dashboard_uid: "nostream-overview".to_owned(),
+            configured: false,
         }
     }
 }
