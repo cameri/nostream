@@ -326,6 +326,12 @@ $ curl -o /dev/null -w 'status=%{http_code} type=%{content_type} bytes=%{size_do
 status=200 type=text/html; charset=utf8 bytes=41028
 ```
 
+**The console is read from `--console-root`** (default `<cwd>/resources`): the page is
+`admin/dashboard.html` and the assets are in `admin/assets/`. With `admin.enabled: true` the
+daemon checks both before the listener binds and refuses to start, exit 1, naming the first one
+missing (#1330), instead of answering `500` for the page and `404` for each asset once a browser
+asks. With the surface disabled nothing is checked, because nothing is served.
+
 **Enabling the gate needs `SECRET`.** Without it the page is served and every login and session
 check answers 500; the daemon warns at startup
 (`WARN admin.enabled is true and SECRET is not set; every admin login and session check will answer 500`).
