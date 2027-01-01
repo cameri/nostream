@@ -982,6 +982,33 @@ async fn a_prefix_author_with_kinds_selects_the_event() {
 }
 
 #[tokio::test]
+async fn an_oversized_kind_does_not_match_the_largest_stored_kind() {
+    let (_directory, backend) = open_store().await;
+    let highest = event(14, i32::MAX as u64, 1_700_000_001);
+    backend
+        .create_many(std::slice::from_ref(&highest))
+        .await
+        .expect("the event stores");
+    let author = highest.event.pubkey.to_string();
+    let oversized = Kind(i32::MAX as u64 + 1);
+    for authors in [None, Some(vec![author[..5].to_owned()]), Some(vec![author])] {
+        for kinds in [vec![oversized], vec![Kind(1), oversized]] {
+            let filter = Filter {
+                authors: authors.clone(),
+                kinds: Some(kinds),
+                ..Filter::default()
+            };
+            assert!(!filter.matches(&highest.event));
+            assert_eq!(
+                page_and_count(&backend, &filter).await,
+                (0, 0),
+                "{filter:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_repeated_kind_counts_its_row_once() {
     let (_directory, backend) = open_store().await;
     let note = event(13, 1, 1_700_000_000);
@@ -991,8 +1018,7 @@ async fn a_repeated_kind_counts_its_row_once() {
         .await
         .expect("the events store");
 
-    // A duplicated criterion, and two kinds that the key codec maps to the same `i32`, name one
-    // index range; a count that visited it per criterion would count the row twice (V6, UNION).
+    // Neither a duplicate nor a kind outside the index domain adds another range.
     for (record, kinds) in [
         (&note, vec![Kind(1), Kind(1)]),
         (

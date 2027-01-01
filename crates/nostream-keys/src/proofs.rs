@@ -313,3 +313,137 @@ fn interval_union() {
         i32::from((a..=b).contains(&point) || (c..=d).contains(&point) || (e..=f).contains(&point))
     );
 }
+
+/// Both four and five independent lowercase digits. Removing the odd
+/// nibble admits keys with the wrong fifth digit. Unwind five plus exit.
+#[kani::proof]
+#[kani::unwind(6)]
+fn hex_agreement() {
+    let key: [u8; 32] = kani::any();
+    let prefix: [u8; 5] = kani::any();
+    for digit in prefix {
+        kani::assume(matches!(digit, b'0'..=b'9' | b'a'..=b'f'));
+    }
+    let digits = &prefix[..if kani::any() { 4 } else { 5 }];
+    let (low, high) = hex_range(digits, 0);
+    assert_eq!((low.len(), high.len()), (32, 32));
+    // Every byte after the third is unconstrained, even on a boundary tie.
+    let i: usize = kani::any();
+    kani::assume((3..32).contains(&i));
+    assert_eq!((low[i], high[i]), (0, 255));
+    assert_eq!(
+        low[..3] <= key[..3] && key[..3] <= high[..3],
+        filter::hex_prefix_matches(&key, digits)
+    );
+}
+
+fn geohash_in_range(criteria: &[String], value: &str) -> bool {
+    let mut key: [u8; 45] = kani::any();
+    key[..5].copy_from_slice(&[b'g', 0, value.as_bytes()[0], value.as_bytes()[1], 0]);
+    let ranges = tag_ranges("g", criteria);
+    let [range] = ranges.as_slice() else {
+        unreachable!()
+    };
+    range.low.as_slice() <= key.as_slice() && key.as_slice() <= range.high.as_slice()
+}
+
+/// Two geohash families (u4/u* or v5/v*) and any independent pair of
+/// non-NUL ASCII bytes. Unwind the five-byte head plus exit. Forgetting
+/// the wildcard drops "u5" for "u*".
+#[kani::proof]
+#[kani::unwind(6)]
+fn tag_agreement() {
+    let raw: [u8; 2] = kani::any();
+    kani::assume(raw.is_ascii() && !raw.contains(&0));
+    let Ok(value) = std::str::from_utf8(&raw) else {
+        unreachable!()
+    };
+    let (literal, wildcard) = if kani::any() {
+        ("u4", "u*")
+    } else {
+        ("v5", "v*")
+    };
+    let criteria = [literal.to_owned(), wildcard.to_owned()];
+    let ranges = tag_ranges("g", &criteria);
+    let [exact, prefix] = ranges.as_slice() else {
+        unreachable!()
+    };
+    let head = [b'g', 0, raw[0], raw[1], 0];
+    // Even on a tie, every timestamp and id fits under the upper bound.
+    let i: usize = kani::any();
+    kani::assume((5..45).contains(&i));
+    assert_eq!((exact.high[i], prefix.high[i]), (255, 255));
+    let exact_hit = exact.low.as_slice() <= head.as_slice() && head[..] <= exact.high[..5];
+    let prefix_hit = prefix.low.as_slice() <= head.as_slice() && head[..] <= prefix.high[..5];
+    assert_eq!(exact_hit, filter::tag_matches(true, &criteria[0], value));
+    assert_eq!(prefix_hit, filter::tag_matches(true, &criteria[1], value));
+}
+
+/// Both endpoints are optional, inclusive and independent, even when
+/// reversed. Unwind 40 bytes plus exit. Omitting the id suffix loses ties.
+#[kani::proof]
+#[kani::unwind(41)]
+fn time_agreement() {
+    let (since, until, time) = kani::any();
+    let mut key = i64_key(time).to_vec();
+    key.extend(kani::any::<[u8; 32]>());
+    let (low, high) = created_at_range(since, until);
+    assert_eq!(
+        low <= key && key <= high,
+        filter::time_matches(since, until, time)
+    );
+}
+
+/// A stored event has a nonnegative i32 kind. Unwind four bytes plus
+/// exit. Clamping a larger criterion to i32::MAX matches the wrong event.
+#[kani::proof]
+#[kani::unwind(5)]
+fn kind_agreement() {
+    let stored: i32 = kani::any();
+    kani::assume(stored >= 0);
+    let kinds = [kani::any::<u64>()];
+    let filter = filter::Criteria {
+        kinds: Some(&kinds),
+        ..Default::default()
+    };
+    let indexed = stored_kind(kinds[0]).is_some_and(|k| i32_key(k) == i32_key(stored));
+    assert_eq!(
+        indexed,
+        filter.matches(
+            &[0; 32],
+            stored as u64,
+            0,
+            &[0; 32],
+            &[],
+            std::iter::empty()
+        )
+    );
+}
+
+/// LMDB seeks one index and checks the remaining clauses on the row.
+/// Each extra conjunct intersects the previous result with another
+/// agreeing predicate, so the implication extends by induction. Using
+/// OR for the tag instead of AND fails even with these two families.
+/// Unwind the 45-byte tag key plus exit.
+#[kani::proof]
+#[kani::unwind(46)]
+fn hex_and_tag_agree() {
+    let id: [u8; 32] = kani::any();
+    let ids = ["abcde".to_owned()];
+    let filter = filter::Criteria {
+        ids: Some(&ids),
+        ..Default::default()
+    };
+    let values = ["u*".to_owned()];
+    let value = if kani::any() { "u4" } else { "v5" };
+    let tags = [vec!["g".to_owned(), value.to_owned()]];
+    let queries = std::iter::once(("g", values.as_slice()));
+    let (lo, hi) = hex_range(ids[0].as_bytes(), 0);
+    let indexed = lo.as_slice() <= id.as_slice()
+        && id.as_slice() <= hi.as_slice()
+        && geohash_in_range(&values, value);
+    assert_eq!(
+        indexed,
+        filter.matches(&id, 0u64, 0, &[0; 32], &tags, queries)
+    );
+}

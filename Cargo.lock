@@ -1513,6 +1513,7 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "negentropy",
+ "nostream-keys",
  "nostream-kinds",
  "secp256k1",
  "serde",

@@ -26,9 +26,10 @@
 //! Implemented here, against those files: the 32-byte `EventId`/`Pubkey` and 64-byte
 //! `Signature` with the schema's hex rules in the type, the canonical serialization and
 //! SHA-256 event id, BIP-340 Schnorr verification and signing, the NIP-01 filter matcher
-//! and the zod filter schema's rules with `count_filter_values`/`is_generic_tag_query`,
-//! subscription normalisation, NIP-13 difficulty, NIP-40 expiration, NIP-44 v2, the strict
-//! event schema ([`validation::validate_event`] with the kind 7/17/10002 and geohash
+//! (indexed clauses in `nostream-keys`) and the zod filter schema's rules with
+//! `count_filter_values`/`is_generic_tag_query`, subscription normalisation,
+//! NIP-13 difficulty, NIP-40 expiration, NIP-44 v2, the strict event schema
+//! ([`validation::validate_event`] with the kind 7/17/10002 and geohash
 //! refinements), the wire codec ([`messages::decode`], and
 //! [`messages::RelayMessage::to_text`] beside [`messages::EncodedEventBody`], which frames a
 //! live `EVENT` from a body shared by every subscription), NIP-42 ([`nip42::authenticate`],

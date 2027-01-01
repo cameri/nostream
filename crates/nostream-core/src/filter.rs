@@ -4,6 +4,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use nostream_keys::filter::Criteria;
+#[cfg(test)]
+use nostream_keys::filter::hex_prefix_matches;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -73,68 +76,27 @@ impl Filter {
     /// Whether an event matches every criterion this filter carries
     /// (`isEventMatchingFilter`, `src/utils/event.ts:39-119`), in the capture's order.
     pub fn matches(&self, event: &Event) -> bool {
-        if let Some(ids) = &self.ids
-            && !ids
-                .iter()
-                .any(|prefix| hex_prefix_matches(event.id.as_bytes(), prefix))
-        {
+        let criteria = Criteria {
+            ids: self.ids.as_deref(),
+            kinds: self.kinds.as_deref(),
+            since: self.since,
+            until: self.until,
+            authors: self.authors.as_deref(),
+        };
+        let queries = self
+            .tags
+            .iter()
+            .filter(|(key, _)| is_generic_tag_query(key))
+            .map(|(key, values)| (&key[1..], values.as_slice()));
+        if !criteria.matches(
+            event.id.as_bytes(),
+            event.kind,
+            event.created_at,
+            event.pubkey.as_bytes(),
+            &event.tags,
+            queries,
+        ) {
             return false;
-        }
-
-        if let Some(kinds) = &self.kinds
-            && !kinds.contains(&event.kind)
-        {
-            return false;
-        }
-
-        if let Some(since) = self.since
-            && event.created_at < since
-        {
-            return false;
-        }
-
-        if let Some(until) = self.until
-            && event.created_at > until
-        {
-            return false;
-        }
-
-        if let Some(authors) = &self.authors
-            && !authors
-                .iter()
-                .any(|prefix| hex_prefix_matches(event.pubkey.as_bytes(), prefix))
-        {
-            return false;
-        }
-
-        for (key, criteria) in &self.tags {
-            if !is_generic_tag_query(key) {
-                continue;
-            }
-
-            let name = &key[1..2];
-            let is_geohash = key == "#g";
-
-            let matched = event.tags.iter().any(|tag| {
-                if tag.first().map(String::as_str) != Some(name) {
-                    return false;
-                }
-
-                let Some(value) = tag.get(1) else {
-                    return false;
-                };
-
-                criteria
-                    .iter()
-                    .any(|criterion| match criterion.strip_suffix('*') {
-                        Some(prefix) if is_geohash => value.starts_with(prefix),
-                        _ => value == criterion,
-                    })
-            });
-
-            if !matched {
-                return false;
-            }
         }
 
         if let Some(search) = &self.search
@@ -193,34 +155,6 @@ pub fn has_empty_tag_criterion(filter: &Filter) -> bool {
         .tags
         .iter()
         .any(|(key, criteria)| is_generic_tag_query(key) && criteria.iter().any(String::is_empty))
-}
-
-/// Whether the lowercase hex rendering of `bytes` starts with `prefix`.
-///
-/// The comparison is on nibbles of the byte array, so no string is built. It is
-/// case-sensitive, as `String.prototype.startsWith` on the lowercase id and pubkey is: a
-/// criterion carrying any character outside `0-9a-f` cannot match.
-fn hex_prefix_matches(bytes: &[u8], prefix: &str) -> bool {
-    if prefix.len() > bytes.len() * 2 {
-        return false;
-    }
-
-    prefix.bytes().enumerate().all(|(index, character)| {
-        let byte = bytes[index / 2];
-        let nibble = if index % 2 == 0 {
-            byte >> 4
-        } else {
-            byte & 0x0f
-        };
-
-        let expected = match character {
-            b'0'..=b'9' => character - b'0',
-            b'a'..=b'f' => character - b'a' + 10,
-            _ => return false,
-        };
-
-        nibble == expected
-    })
 }
 
 /// One filter-validation finding, rendered `{path}: {message}` (`nostream_config::Issue`
@@ -614,7 +548,7 @@ fn validate_string_array(
 }
 
 /// `GEOHASH_FILTER_PATTERN`: base32 characters with at most one trailing `*`
-/// (`src/utils/geohash.ts:12`).
+/// (`src/utils/geohash.ts:7-9`).
 fn is_geohash_filter_value(value: &str) -> bool {
     let body = value.strip_suffix('*').unwrap_or(value);
 
