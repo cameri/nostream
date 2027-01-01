@@ -132,7 +132,7 @@ pub(crate) fn encode_event(record: &EventRecord) -> Result<Vec<u8>, StorageError
         created_at: record.event.created_at,
         kind,
         expires_at: record.expires_at,
-        pubkey: record.event.pubkey,
+        pubkey: *record.event.pubkey.as_bytes(),
     };
     let mut value = Vec::with_capacity(1 + EVENT_HEADER_LEN + 256);
     value.push(ROW_FORMAT_VERSION);
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(header.expires_at, Some(2_000_000_000));
         assert_eq!(header.created_at, 1_660_407_625);
         assert_eq!(header.kind, 3);
-        assert_eq!(header.pubkey, record.event.pubkey);
+        assert_eq!(&header.pubkey, record.event.pubkey.as_bytes());
     }
 
     #[test]

@@ -530,7 +530,7 @@ jobs:
       - name: Verify the dependency-free crates
         run: |
           set -eu
-          for package in nostream-scan nostream-kinds; do
+          for package in nostream-scan nostream-keys nostream-kinds; do
             cargo kani -p "$package"
           done
 

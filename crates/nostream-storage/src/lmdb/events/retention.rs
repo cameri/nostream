@@ -150,7 +150,7 @@ fn gather(
         return Ok(());
     };
     let header = rows::event_header(value)?;
-    if whitelisted(header.kind, kinds) || pubkeys.contains(header.pubkey.as_bytes()) {
+    if whitelisted(header.kind, kinds) || pubkeys.contains(&header.pubkey) {
         return Ok(());
     }
     let qualifies = header.deleted

@@ -91,6 +91,13 @@ validation command above.
   `[workspace.lints.rust] unsafe_code` from `deny` to `forbid` (it would reject that
   audited call).
 
+### Kani proofs
+
+Keep verified code in a zero-dependency crate and call it from production.
+Put the harnesses in `src/proofs.rs` behind `#[cfg(kani)]`. Each harness comment
+names a failing variant and explains the unwinding budget for any loops.
+Add the crate to the `kani-proofs` loop in `.github/workflows/checks.yml`.
+
 ### The toolchain
 
 `rust-toolchain.toml` pins it — channel `1.99.1`, `rustfmt` + `clippy`, `minimal` — and
@@ -107,6 +114,7 @@ resolver 3:
 |---|---|
 | `nostream-core` | domain vocabulary: events, filters, kinds, wire messages, NIP type surfaces, NIP-09 deletion targets, `ShutdownState`, `WotGraph`, `RelayKeySource`, `PublishedEvent`, drain timeout |
 | `nostream-config` | typed settings, loader, deep merge, validator, dot-path editor, redaction, guided catalogue |
+| `nostream-keys` | dependency-free storage key and event header codecs, index ranges and their Kani proofs |
 | `nostream-kinds` | dependency-free event kind classification, replacement precedence and their Kani proofs |
 | `nostream-storage` | event-store backends (LMDB via heed, Postgres), the shared membership-list publisher (`MembershipListPublisher`), and the shared in-memory test doubles; no cache adapter — the embedded decision is ADR 0010 |
 | `nostream-relay` | connections, wire protocol, handlers, rate limiters, live dispatch, NIP-77 engine (the acceptor lives in `nostreamd`) |
