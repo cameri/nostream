@@ -1,4 +1,4 @@
-//! `GET <prefix>/admin/assets/<file>`: the console's seven static files, byte-identically.
+//! `GET <prefix>/admin/assets/<file>`: the console's eight static files, byte-identically.
 //! Mirrors `express.static('./resources/admin/assets')` (`src/routes/admin/index.ts:48`).
 //!
 //! The name is resolved inside the assets directory and nowhere else: a `..` component, a path

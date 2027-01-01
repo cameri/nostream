@@ -4,7 +4,7 @@
 //! | case | what it proves |
 //! |---|---|
 //! | `every_console_route_is_served` | each derived API path answers the status R5's table names for it, each asset returns the file's bytes, both pages return HTML |
-//! | `the_derivation_finds_every_console_route` | the derivation is the set it claims: 26 `(method, path)` entries over 24 paths, 2 pages, 7 assets |
+//! | `the_derivation_finds_every_console_route` | the derivation is the set it claims: 26 `(method, path)` entries over 24 paths, 2 pages, 8 assets |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -15,11 +15,12 @@ use std::path::{Path, PathBuf};
 
 use common::TestServer;
 
-/// The console's six script files plus the stylesheet, from `dashboard.html`.
-const CONSOLE_ASSETS: [&str; 7] = [
+/// The console's six script files plus the two stylesheets, from `dashboard.html`.
+const CONSOLE_ASSETS: [&str; 8] = [
     "admin-moderation.js",
     "admin-ops.js",
     "admin-trust.js",
+    "bootstrap.min.css",
     "dashboard.css",
     "dashboard.js",
     "notifications.js",
@@ -351,7 +352,7 @@ async fn the_derivation_finds_every_console_route() {
     for name in CONSOLE_ASSETS {
         assert!(assets.contains(name), "asset {name} is derived");
     }
-    assert_eq!(assets.len(), 7, "the seven asset names: {assets:#?}");
+    assert_eq!(assets.len(), 8, "the eight asset names: {assets:#?}");
 
     // The names AC7 fixes: the interpolated path and three more.
     for path in [
