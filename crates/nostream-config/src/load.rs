@@ -111,6 +111,16 @@ fn trim_trailing_separators_lossy(path: &Path) -> PathBuf {
     }
 }
 
+/// Reads a user override file. Empty YAML and a top-level null mean no overrides.
+pub fn load_user_document(path: &Path) -> Result<Value, ConfigError> {
+    let document = load_document(path)?;
+    Ok(if document.is_null() {
+        crate::value::empty_mapping()
+    } else {
+        document
+    })
+}
+
 /// Reads the user's overrides: `settings.yaml` first, then the deprecated `settings.json`.
 ///
 /// Returns `None` when neither file exists. An empty YAML file is an empty override set.
@@ -171,22 +181,12 @@ pub fn load_user_settings(config_base_dir: &Path) -> Result<Option<Value>, Confi
 
     let settings_file = config_base_dir.join("settings.yaml");
     if probe_settings_file(&settings_file)? {
-        let document = load_document(&settings_file)?;
-        return Ok(Some(if document.is_null() {
-            Value::Mapping(serde_yaml::Mapping::new())
-        } else {
-            document
-        }));
+        return load_user_document(&settings_file).map(Some);
     }
 
     let legacy_file = config_base_dir.join("settings.json");
     if probe_settings_file(&legacy_file)? {
-        let document = load_document(&legacy_file)?;
-        return Ok(Some(if document.is_null() {
-            Value::Mapping(serde_yaml::Mapping::new())
-        } else {
-            document
-        }));
+        return load_user_document(&legacy_file).map(Some);
     }
 
     Ok(None)
