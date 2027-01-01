@@ -141,7 +141,7 @@ pub fn validate(
 ) -> Result<CommandOutput, CliError> {
     let defaults = load_defaults(&paths.default_settings_file).map_err(settings_failure)?;
     let user = match config_file {
-        Some(file) => Some(nostream_config::load_document(file).map_err(settings_failure)?),
+        Some(file) => Some(nostream_config::load_user_document(file).map_err(settings_failure)?),
         None => load_user_settings(&paths.config_base_dir).map_err(settings_failure)?,
     };
     let merged = match user {

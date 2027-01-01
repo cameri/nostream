@@ -47,6 +47,27 @@ fn config_validate_reports_the_clean_document() {
 }
 
 #[test]
+fn config_validate_accepts_empty_overrides_by_file_and_directory() {
+    let root = workspace_root();
+    for (name, contents) in [
+        ("settings.yaml", ""),
+        ("settings.yaml", "# Use the defaults\n"),
+        ("settings.yaml", "null"),
+        ("settings.yaml", "!tag\n"),
+        ("settings.json", "null"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join(name);
+        fs::write(&file, contents).expect("write");
+        let by_dir = config::validate(&root, Some(dir.path()), None, &no_env()).expect("directory");
+        let by_file = config::validate(&root, None, Some(&file), &no_env()).expect("file");
+        assert_eq!(by_file, by_dir, "{name} with {contents:?}");
+        assert_eq!(by_file.exit_code, 0);
+        assert_eq!(by_file.lines, ["settings valid: 0 issues"]);
+    }
+}
+
+#[test]
 fn config_validate_reports_issues_from_the_config_file() {
     let directory = tempfile::tempdir().expect("tempdir");
     fs::write(
