@@ -14,14 +14,15 @@
 //! server-side store.
 //!
 //! Both forms are checked the same way before the document is parsed: the target must be a
-//! regular file, it must carry **no group or other permission** (`mode & 0o077 == 0`, which a
-//! `0600` file satisfies and a read-only `0400` one does too), and it must be no larger than
+//! regular file, it must be owned by the user the daemon runs as (`uid` against the effective uid),
+//! it must carry **no group or other permission** (`mode & 0o077 == 0`, which a `0600` file
+//! satisfies and a read-only `0400` one does too), and it must be no larger than
 //! [`MAX_TOKEN_DOCUMENT_BYTES`]. The checks read the metadata of the object the location names,
 //! so a `0644` document is refused whichever way it is delivered, and the read itself is bounded
 //! too, so a metadata reading the read does not agree with cannot make that read larger (R27).
 
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use nostream_storage::error::EscapedPath;
@@ -200,7 +201,8 @@ impl Credential {
     }
 }
 
-/// One token file, checked and read: the mode's file rule, in one place (R27).
+/// One token file, checked and read: the file rule — type, owner, mode and size — in one place
+/// (R27).
 ///
 /// The file is opened once and its mode checked on the descriptor it was opened as, rather than by
 /// path and then again by path: a `metadata` that answered `0600` and a read that then opened
@@ -216,10 +218,10 @@ impl Credential {
 /// crate has neither of — upgrade when a stalled call has to be impossible rather than merely
 /// inside the boundary, which needs that flag`
 ///
-/// `shortcut: the mode is the only ownership check — the process's own euid is not readable
-/// through std without adding libc, and 0600 already decides who may read the file, group and
-/// other write bits included — upgrade when a root-run mode has to refuse a file owned by another
-/// user, which needs a dependency this crate was not given`
+/// The owner is checked in [`checked`] against the effective uid, because 0600 decides who may
+/// read the document and its owner decides who may rewrite it between two calls. `std` exposes no
+/// `geteuid` and the workspace denies `unsafe_code`, so [`effective_uid`] reads the fact from
+/// `/proc/self/status`, the same source the migration target's owner check uses.
 fn read_file(path: &Path) -> Result<Scopes, McpError> {
     // The path is operator-supplied (`--admin-token-file`), so it is escaped once here: a
     // newline in a file name must not forge a line in the refusal, and invalid UTF-8 renders
@@ -268,16 +270,31 @@ fn read_bounded(source: impl Read, location: &str) -> Result<String, McpError> {
     Ok(text)
 }
 
-/// The three checks both forms make, from the metadata already in hand: a regular file, no group
-/// or other permission, and a size the document's bound allows (R27).
+/// The four checks both forms make, from the metadata already in hand: a regular file, an owner the
+/// daemon runs as, no group or other permission, and a size the document's bound allows (R27).
 ///
 /// The metadata is the one the object the location names answers — the descriptor's own for the
 /// file form, and the target the `/proc` link resolves to for the descriptor form — so both forms
-/// are judged on the same three facts, and neither read is one a caller can grow or stall, because
+/// are judged on the same four facts, and neither read is one a caller can grow or stall, because
 /// [`read_bounded`] holds the read to the same size this check refuses on.
+///
+/// The owner matters as much as the mode: the file form re-reads the document on every call, so a
+/// document another user owns — even at `0600` — can be rewritten between a read call and a write
+/// call, which is a grant the daemon did not make. `None` means `/proc` could not say, and then the
+/// mode check is what stands, as it does for the migration target's owner check.
 fn checked(metadata: &std::fs::Metadata, location: &str) -> Result<(), McpError> {
     if !metadata.is_file() {
         return Err(not_regular(location));
+    }
+    if let Some(euid) = effective_uid()
+        && metadata.uid() != euid
+    {
+        return Err(McpError::Credential(format!(
+            "{location} is owned by uid {}, not by the user the daemon runs as ({euid}): its owner \
+             can rewrite the document between two calls, so the token document must belong to the \
+             daemon's own user",
+            metadata.uid()
+        )));
     }
     let mode = metadata.permissions().mode() & 0o777;
     if mode & GROUP_OR_OTHER != 0 {
@@ -295,6 +312,42 @@ fn checked(metadata: &std::fs::Metadata, location: &str) -> Result<(), McpError>
         )));
     }
     Ok(())
+}
+
+/// The effective uid of this process, from the `Uid:` line of `/proc/self/status`.
+///
+/// `std` exposes no `geteuid` and the workspace denies `unsafe_code`, so `/proc` is the std-only
+/// source of the fact — the descriptor form already reads `/proc/self/fd`. The fields are real,
+/// effective, saved and filesystem, so the second after stripping `Uid:` is the effective uid.
+/// The status is read as bytes because Linux's `Name:` field can carry non-UTF-8 bytes; reading
+/// it as a string would fail and skip the ownership check entirely. `None` means `/proc` could
+/// not answer or the `Uid:` line was malformed, and then the mode check is what stands, as it
+/// does for the migration target's owner check.
+fn effective_uid() -> Option<u32> {
+    let status = std::fs::read("/proc/self/status").ok()?;
+    parse_effective_uid(&status)
+}
+
+/// Parses the effective uid from the four-column `Uid:` line of `/proc/self/status`.
+fn parse_effective_uid(status: &[u8]) -> Option<u32> {
+    let line = status
+        .split(|&byte| byte == b'\n')
+        .find(|line| {
+            line.strip_prefix(b"Uid:")
+                .is_some_and(|rest| rest.first().is_some_and(u8::is_ascii_whitespace))
+        })?;
+    let rest = line.strip_prefix(b"Uid:")?;
+    let mut fields = rest
+        .split(u8::is_ascii_whitespace)
+        .filter(|part| !part.is_empty());
+    let mut parsed = [0u32; 4];
+    for slot in &mut parsed {
+        *slot = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+    }
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(parsed[1])
 }
 
 fn not_regular(location: &str) -> McpError {
@@ -382,6 +435,51 @@ mod tests {
         assert!(
             !rendered.contains("tok\\\\nen"),
             "the escape is not doubled: {rendered:?}"
+        );
+    }
+
+    /// A `0600` document this user owns is read: the ownership check refuses a foreign owner, not
+    /// the owner the daemon runs as.
+    #[test]
+    fn a_document_owned_by_this_user_is_read() {
+        let directory = tempfile::TempDir::new().expect("a temporary directory");
+        let path = directory.path().join("token.json");
+        std::fs::write(&path, br#"{"scopes":["write"]}"#).expect("the document");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        assert_eq!(
+            read_file(&path).expect("the owner's document"),
+            Scopes::writing()
+        );
+    }
+
+    /// Linux's `Name:` field is arbitrary bytes, so a status containing non-UTF-8 bytes must
+    /// still yield the effective uid; otherwise the ownership check would be skipped.
+    #[test]
+    fn the_effective_uid_parser_reads_status_with_a_non_utf8_name() {
+        let status = b"Name:\t\xff\xfeproc\nUid:\t1000\t1002\t1002\t1002\n";
+        assert_eq!(parse_effective_uid(status), Some(1002));
+    }
+
+    /// A document another user owns is refused before its text is read: the mode says who may read
+    /// it, and its owner says who may rewrite it between two calls, so `0600` alone is not the
+    /// daemon's (finding F19 of `docs/rewrite/reviews/2026-11-30-relay-storage.md`). The owner
+    /// change needs root, so the case skips where `chown` is refused — and the case above still
+    /// judges the same check from the accepting side.
+    #[test]
+    fn a_document_owned_by_another_user_is_refused() {
+        let directory = tempfile::TempDir::new().expect("a temporary directory");
+        let path = directory.path().join("token.json");
+        std::fs::write(&path, br#"{"scopes":["write"]}"#).expect("the document");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("0600");
+        if std::os::unix::fs::chown(&path, Some(1), Some(1)).is_err() {
+            return;
+        }
+        let refused = read_file(&path).expect_err("a document owned by another user");
+        let message = refused.to_string();
+        assert!(message.contains("owned by uid 1"), "{message}");
+        assert!(
+            message.contains("must belong to the daemon's own user"),
+            "{message}"
         );
     }
 }
