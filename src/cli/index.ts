@@ -34,12 +34,39 @@ import {
 import { runInviteCreate } from './commands/invite'
 import { runPeeringRequest } from './commands/peering'
 import { runTui } from './tui/main'
+import type { StartOptions, StopOptions } from './types'
 import { logError, logInfo } from './utils/output'
 
 class CliUsageError extends Error {}
 
 const printHandledError = (message: string): void => {
   logError(`Error: ${message}`)
+}
+
+const parseStartPort = (args: string[]): number | undefined => {
+  const separator = args.indexOf('--')
+  const optionArgs = separator === -1 ? args : args.slice(0, separator)
+  let port: number | undefined
+
+  for (let index = 0; index < optionArgs.length; index += 1) {
+    const arg = optionArgs[index]
+    if (arg === '--port') {
+      const raw = optionArgs[index + 1]
+      if (raw === undefined || raw.startsWith('-')) {
+        throw new Error('Port must be a safe integer between 1 and 65535')
+      }
+      port = Number(raw)
+      index += 1
+    } else if (arg.startsWith('--port=')) {
+      port = Number(arg.slice('--port='.length))
+    }
+  }
+
+  if (port === undefined) return undefined
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Port must be a safe integer between 1 and 65535')
+  }
+  return port
 }
 
 const isStructuredExportFormat = (value: string): value is 'json' | 'jsonl' => {
@@ -152,8 +179,10 @@ cli
   .action(
     withErrorBoundary(async (args: unknown, options: unknown) => {
       const resolved = options as Record<string, unknown>
-      const normalizedPort = Array.isArray(resolved.port) ? resolved.port[0] : resolved.port
-      return runStart({ ...(resolved as any), port: normalizedPort as number | undefined }, args as string[])
+      const port = parseStartPort(process.argv.slice(2))
+      const passthrough = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
+      // cac supplies option fields dynamically; this is the CLI boundary for them.
+      return runStart({ ...(resolved as unknown as StartOptions), port }, passthrough)
     }),
   )
 
@@ -166,7 +195,9 @@ cli
   .option('--all', 'Include all known overlays')
   .action(
     withErrorBoundary(async (args: unknown, options: unknown) => {
-      return runStop(options as any, args as string[])
+      const resolved = options as Record<string, unknown>
+      const passthrough = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
+      return runStop(resolved as unknown as StopOptions, passthrough)
     }),
   )
 
@@ -182,8 +213,10 @@ cli
   )
 
 cli.command('update [...args]', 'Pull latest git changes and restart relay').action(
-  withErrorBoundary(async (args: unknown) => {
-    return runUpdate(args as string[])
+  withErrorBoundary(async (args: unknown, options: unknown) => {
+    const resolved = options as Record<string, unknown>
+    const passthrough = [...((args as string[]) ?? []), ...((resolved['--'] as string[] | undefined) ?? [])]
+    return runUpdate(passthrough)
   }),
 )
 
@@ -512,6 +545,14 @@ cli.help()
 cli.version(packageJson.version)
 
 withErrorBoundary(async () => {
+  // pnpm forwards the `--` in `pnpm run cli -- <command>` (npm strips it) as the first script
+  // argument. cac treats a leading `--` as the end of options, so the command never runs and the
+  // CLI exits 0 silently. Drop leading separators here; a `--` after the command is the command's
+  // own end-of-options marker (e.g. `config set <path> -- -1`) and stays untouched.
+  while (process.argv[2] === '--') {
+    process.argv.splice(2, 1)
+  }
+
   const userArgs = process.argv.slice(2)
   const knownTopLevel = new Set([
     'start',
