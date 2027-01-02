@@ -1,6 +1,6 @@
 # Operations
 
-Running, backing up and maintaining a relay after it is set up.
+Running, administering, backing up and maintaining a relay after it is set up.
 
 ## Running as a service
 
@@ -42,6 +42,80 @@ The logs can be viewed with:
 ```
 journalctl -u nostream
 ```
+
+## Admin console
+
+The relay serves a web console for operators at `/admin` on its own HTTP address, for example
+`https://relay.example.com/admin`. It is off by default; when it is off, every `/admin` path
+answers 404.
+
+It has six views:
+
+- **Metrics**: health, throughput, events and resource use. The charts read from Prometheus
+  (`PROMETHEUS_URL`), and the embedded dashboards come from Grafana (`GRAFANA_URL`). Both come
+  with the source-checkout `docker-compose.yml`, which also wires the relay to its OpenTelemetry
+  collector (`OTEL_EXPORTER_OTLP_ENDPOINT`). The production stack in [Production setup](SETUP.md)
+  runs none of these, so there you need your own: set `OTEL_EXPORTER_OTLP_ENDPOINT` so the relay
+  exports metrics to a collector that Prometheus scrapes (without it the relay sends no metrics
+  and the charts stay empty). The relay exports over OTLP/HTTP, so point it at the collector's
+  HTTP receiver (port 4318 in the bundled `otel-collector-config.yaml`), not the gRPC one (4317), then point `PROMETHEUS_URL` and `GRAFANA_URL` at that Prometheus and
+  at a Grafana that has the `nostream-overview` dashboard (or the UID in `GRAFANA_DASHBOARD_UID`)
+  and a Prometheus data source. The `grafana/` folder of the repository holds the dashboards and
+  provisioning the bundled stack uses. Otherwise leave the panels empty.
+
+  In the source-checkout stack Grafana is published on `127.0.0.1:7777` of the host, which is
+  also the address the console embeds by default, so the dashboards load in a browser on that
+  host or through an SSH tunnel to port 7777. Compose passes `GRAFANA_URL` to Grafana only, not
+  to the relay, so to embed Grafana for a remote browser, serve it over HTTPS and add
+  `GRAFANA_URL` to the `nostream` service's `environment:`. That Grafana allows anonymous
+  viewing (the console embeds it that way) and its administrator password defaults to `admin`.
+  `GRAFANA_ADMIN_PASSWORD` only sets the password the first time Grafana creates its data (the
+  `grafana-data` volume), so if it has already run with the default, change the password in
+  Grafana itself (removing the volume also resets it, but erases every dashboard and user stored
+  there). Before exposing it, also put it behind a proxy that authenticates visitors.
+- **Operations**: background workers, peering and its invoices, Tor/I2P and network probes,
+  NIP-05 verifications, and storage counts.
+- **Notifications**: operator notification targets, a test send, and the delivery history.
+- **Trust**: a diagnostics export and the admin audit log.
+- **Moderation**: quick actions on pubkeys and events, the last seven days' activity, top
+  publishers and client IPs, rate-limit hits, and the pubkey and kind allow and block lists.
+- **Settings**: edit the effective settings, validate them and preview the diff before saving, or
+  restore a backup. A save rewrites `.nostr/settings.yaml`, which keeps values but drops comments.
+
+### Turning it on
+
+1. Turn the console on in `.nostr/settings.yaml`, under the `admin:` key:
+
+   ```yaml
+   admin:
+     enabled: true
+   ```
+
+2. Give it a password, in one of two ways:
+   - Set `ADMIN_PASSWORD` in the relay's environment (`.env`). It is compared as plain text and
+     wins over a hash when both are set.
+   - Or store a scrypt hash as `passwordHash`, next to `enabled` under `admin:`, so no password
+     sits in the environment. This prints one in the format the relay reads:
+
+     ```
+     node -e "const c=require('crypto');const s=c.randomBytes(16);console.log('scrypt:'+s.toString('base64')+':'+c.scryptSync(process.argv[1],s,64).toString('base64'))" 'your-password'
+     ```
+
+     The password ends up in your shell history this way, so clear that line afterwards.
+3. Open `/admin` and sign in. Settings are reloaded while the relay runs, so step 1 needs no
+   restart. A change to `.env` does, and under Docker Compose `docker compose restart` keeps
+   the container's old environment, so recreate the relay container instead with
+   `docker compose up -d nostream`.
+
+With neither a password nor a hash set, every sign-in is refused. The console cannot change
+`admin.passwordHash` itself; edit the file to change it.
+
+A session lasts `admin.sessionTtlSeconds` (24 hours by default), and signing out ends it on every
+worker. Scripts can call the same API with NIP-98 instead of a session; see `admin.nip98.*` in
+[CONFIGURATION.md](../CONFIGURATION.md).
+
+Serve the console only over TLS, behind the same reverse proxy as the relay (see
+[Production setup](SETUP.md)): the session cookie and the password travel on every sign-in.
 
 ## Importing events
 You can import NIP-01 events from `.jsonl` (JSON Lines) or `.json` (JSON array) files directly into the relay database.

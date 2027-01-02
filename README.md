@@ -59,7 +59,7 @@ Start with the guide for what you want to do; the README stays short on purpose.
 | [Configuration](CONFIGURATION.md) | Every environment variable and setting |
 | [CLI](CLI.md) | `nostream` commands, exit codes, config commands, development helpers |
 | [Payments](docs/PAYMENTS.md) | Charging an admission fee with ZEBEDEE, Nodeless, OpenNode, LNbits, LNURL or NWC |
-| [Operations](docs/OPERATIONS.md) | Backups, maintenance, query benchmarking, systemd, troubleshooting |
+| [Operations](docs/OPERATIONS.md) | The admin console, backups, maintenance, query benchmarking, systemd, troubleshooting |
 | [Peering](docs/PEERING.md) | Configuring peers, authenticating, syncing their events |
 | [Redis](docs/REDIS.md) | Why the relay needs Redis, and how to configure it |
 | [Contributing](CONTRIBUTING.md) | Setup, tests, changesets, and how pull requests from outside contributors are merged |
@@ -146,11 +146,7 @@ Install Docker from their [official guide](https://docs.docker.com/engine/instal
 
 ## Quick Start (Docker Compose)
 
-For full command reference and interactive mode documentation, see [CLI.md](CLI.md).
-Non-interactive CLI usage conventions:
-- exit `0` on success
-- exit `1` on runtime/validation errors
-- exit `2` on usage errors (invalid command/options)
+For the full command reference, interactive mode and exit codes, see [CLI.md](CLI.md).
 
 Optional global installation from a source checkout:
 ```

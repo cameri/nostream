@@ -626,4 +626,4 @@ Test a restore before you need one.
 
 - **Monetize with Admission Fees:** See [`Accepting Payments`](PAYMENTS.md) to enable Lightning / LNURL / Zebedee pay-to-relay features.
 - **Onion & I2P Hidden Services:** See [`CLI Reference & Common Workflows`](../CLI.md#common-workflows) to expose your relay anonymously.
-- **Admin Console & Operations:** See [`Configuration`](../CONFIGURATION.md) to enable the web-based Operator Console at `/admin`.
+- **Admin Console & Operations:** See [Admin console](OPERATIONS.md#admin-console) to enable the web-based console at `/admin` and sign in.
