@@ -1,5 +1,13 @@
 # nostream
 
+## 3.20.1
+
+### Patch Changes
+
+- [#1735](https://github.com/cameri/nostream/pull/1735) [`7ccc61b`](https://github.com/cameri/nostream/commit/7ccc61b791a8ad4ad797c711907f7476fd5c46ef) Thanks [@dependabot](https://github.com/apps/dependabot)! - chore(deps): bump ws from 8.23.1 to 8.23.4
+
+- [#1736](https://github.com/cameri/nostream/pull/1736) [`166d9e1`](https://github.com/cameri/nostream/commit/166d9e18fca1fabfe7306136876dbe2efa6e8010) Thanks [@dependabot](https://github.com/apps/dependabot)! - chore(deps): bump js-yaml from 4.3.2 to 4.3.3
+
 ## 3.20.0
 
 ### Minor Changes
